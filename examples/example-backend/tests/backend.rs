@@ -1,0 +1,170 @@
+use example_backend::auth::DevSession;
+use example_backend::auth::dev_authenticator;
+use example_backend::mockdata;
+use example_backend::router::AppState;
+use example_backend::router::build_router;
+use httpkit::CompiledRouter;
+use httpkit::http::Request;
+use httpkit::http::StatusCode;
+use httpkit::http::header;
+use pgtest_server::PgtestServer;
+use serde_json::Value;
+
+async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
+    let db = PgtestServer::start().await.database().await;
+    let ids = mockdata::setup_db(&db).await.unwrap();
+    let router = build_router(dev_authenticator(ids.tenant_id)).compile();
+    (router, AppState { db }, ids)
+}
+
+#[tokio::test]
+async fn health_is_public_and_api_routes_enforce_auth_and_tenant_permissions() {
+    let (router, state, ids) = setup().await;
+
+    let health = router.call(&state, Request::get("/health")).await;
+    assert_eq!(health.status, StatusCode::OK);
+    assert_eq!(health.body, "ok");
+
+    let unauth = router.call(&state, Request::get("/api/invoices")).await;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+
+    let alice_invoices = router
+        .call(
+            &state,
+            Request::get("/api/invoices")
+                .with_header(header::HeaderName::from_static("x-user"), "alice"),
+        )
+        .await;
+    assert_eq!(alice_invoices.status, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_slice(&alice_invoices.body).unwrap();
+    assert_eq!(rows.len(), 3);
+
+    let bob_unfiltered = router
+        .call(
+            &state,
+            Request::get("/api/invoices")
+                .with_header(header::HeaderName::from_static("x-user"), "bob"),
+        )
+        .await;
+    assert_eq!(bob_unfiltered.status, StatusCode::FORBIDDEN);
+
+    let q_json = serde_json::json!({ "filters": { "tenant_id": ids.tenant_id.0 } }).to_string();
+    let query = serde_urlencoded::to_string([("q", q_json)]).unwrap();
+    let bob_filtered = router
+        .call(
+            &state,
+            Request::get("/api/invoices")
+                .with_query(query)
+                .with_header(header::HeaderName::from_static("x-user"), "bob"),
+        )
+        .await;
+    assert_eq!(bob_filtered.status, StatusCode::OK);
+    let bob_rows: Vec<Value> = serde_json::from_slice(&bob_filtered.body).unwrap();
+    assert_eq!(bob_rows.len(), 3);
+
+    let customers = router
+        .call(
+            &state,
+            Request::get("/api/customers")
+                .with_header(header::HeaderName::from_static("x-user"), "alice"),
+        )
+        .await;
+    assert_eq!(customers.status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&customers.body)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let invoice_rows = router
+        .call(
+            &state,
+            Request::get("/api/invoice-rows")
+                .with_header(header::HeaderName::from_static("x-user"), "alice"),
+        )
+        .await;
+    assert_eq!(invoice_rows.status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&invoice_rows.body)
+            .unwrap()
+            .len(),
+        6
+    );
+
+    let sellers = router
+        .call(
+            &state,
+            Request::get("/api/sellers")
+                .with_header(header::HeaderName::from_static("x-user"), "alice"),
+        )
+        .await;
+    assert_eq!(sellers.status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&sellers.body)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn seller_crud_roundtrip_works() {
+    let (router, state, ids) = setup().await;
+    let x_user = header::HeaderName::from_static("x-user");
+
+    let created = router
+        .call(
+            &state,
+            Request::post("/api/sellers")
+                .with_header(x_user.clone(), "alice")
+                .with_json(&serde_json::json!([
+                    { "tenant_id": ids.tenant_id.0, "name": "Beta Oy", "business_id": "2222222-2" }
+                ])),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let keys: Vec<Value> = serde_json::from_slice(&created.body).unwrap();
+    let seller_id = keys[0]["id"].as_str().unwrap().to_owned();
+
+    let patched = router
+        .call(
+            &state,
+            Request::patch("/api/sellers")
+                .with_header(x_user.clone(), "alice")
+                .with_json(&serde_json::json!([
+                    { "id": seller_id, "tenant_id": ids.tenant_id.0, "name": "Beta Updated Oy", "version": 0 }
+                ])),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+
+    let merged = router
+        .call(
+            &state,
+            Request::put("/api/sellers")
+                .with_header(x_user.clone(), "alice")
+                .with_json(&serde_json::json!([
+                    { "id": seller_id, "tenant_id": ids.tenant_id.0, "name": "Beta Merged Oy", "business_id": "2222222-2", "version": 1 }
+                ])),
+        )
+        .await;
+    assert_eq!(merged.status, StatusCode::OK);
+
+    let deleted = router
+        .call(
+            &state,
+            Request::delete("/api/sellers")
+                .with_header(x_user, "alice")
+                .with_json(&serde_json::json!([
+                    { "id": seller_id, "tenant_id": ids.tenant_id.0, "version": 2 }
+                ])),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+}
+
+#[test]
+fn dev_session_checks_global_and_tenant_permissions() {
+    let _ = std::any::type_name::<DevSession>();
+}

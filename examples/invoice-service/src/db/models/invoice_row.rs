@@ -7,6 +7,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use dbkit::DbDelete;
 use dbkit::DbInsert;
+use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
 use dbkit::DbSelect;
@@ -43,6 +44,7 @@ pub struct InvoiceRowId(#[garde(skip)] pub Uuid);
     DbModel,
     DbPatch,
     DbInsert,
+    DbMerge,
     DbDelete,
     DbSelect,
 )]

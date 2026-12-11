@@ -140,7 +140,7 @@ Every identifier is quoted and embedded quotes are doubled. An identifier over
 
 ```bash
 cargo run -p user-service --bin user-schema > crates/user-service/src/db/schema.sql
-cargo run -p invoice-service --bin invoice-schema > crates/invoice-service/src/db/schema.sql
+cargo run -p invoice-service --bin invoice-schema > examples/invoice-service/src/db/schema.sql
 ```
 
 Each generated service has a drift test:

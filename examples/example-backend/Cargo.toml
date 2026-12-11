@@ -1,0 +1,21 @@
+[package]
+name = "example-backend"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+dbkit = { path = "../../crates/dbkit" }
+httpkit = { path = "../../crates/httpkit" }
+invoice-service = { path = "../invoice-service" }
+pgtest-server = { path = "../../crates/pgtest-server" }
+rust_decimal.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+user-service = { path = "../../crates/user-service" }
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+serde_urlencoded.workspace = true
