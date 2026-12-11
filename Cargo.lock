@@ -685,6 +685,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "matchit",
+ "pgtest-server",
  "serde",
  "serde_json",
  "serde_urlencoded",

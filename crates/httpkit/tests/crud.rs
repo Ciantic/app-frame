@@ -1,5 +1,6 @@
 use dbkit::DbDelete;
 use dbkit::DbInsert;
+use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
 use dbkit::DbSelect;
@@ -18,10 +19,13 @@ use httpkit::http::Request;
 use httpkit::http::StatusCode;
 use httpkit::http::header;
 use httpkit::insert_route;
+use httpkit::merge_route;
 use httpkit::patch_route;
 use httpkit::query_route;
+use pgtest_server::PgtestServer;
 use serde::Deserialize;
 use serde::Serialize;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(
@@ -45,6 +49,7 @@ pub struct TenantId(#[garde(skip)] pub Uuid);
     DbModel,
     DbInsert,
     DbPatch,
+    DbMerge,
     DbDelete,
     DbSelect,
 )]
@@ -121,11 +126,12 @@ async fn the_full_router_builds_with_metadata() {
     let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
         .add_route(query_route::<Widget>("/widgets").permission("widget", "read"))
         .add_route(insert_route::<Widget>("/widgets").permission("widget", "create"))
-        .add_route(patch_route::<Widget>("/widgets").permission("widget", "update"))
+        .add_route(patch_route::<Widget>("/widgets").permission("widget", "patch"))
+        .add_route(merge_route::<Widget>("/widgets").permission("widget", "merge"))
         .add_route(delete_route::<Widget>("/widgets").permission("widget", "delete"))
         .with_middleware(authenticate(HeaderAuth));
 
-    assert_eq!(router.routes().len(), 4);
+    assert_eq!(router.routes().len(), 5);
     assert!(router.routes()[0].metadata.require_auth);
     assert_eq!(
         router.routes()[0].metadata.tenant_permissions,
@@ -168,4 +174,135 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
         )
         .await;
     assert_eq!(method_not_allowed.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
+    let db = PgtestServer::start().await.database().await;
+    sqlx::raw_sql(AssertSqlSafe(
+        r#"create table "widget" (
+            "id" uuid primary key,
+            "tenant_id" uuid not null,
+            "name" text not null,
+            "version" bigint not null default 0
+        )"#
+        .to_owned(),
+    ))
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let state = TestState { db };
+    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Widget>("/widgets"))
+        .add_route(insert_route::<Widget>("/widgets"))
+        .add_route(patch_route::<Widget>("/widgets"))
+        .add_route(merge_route::<Widget>("/widgets"))
+        .add_route(delete_route::<Widget>("/widgets"))
+        .with_middleware(authenticate(HeaderAuth))
+        .compile();
+
+    let id1 = Uuid::from_u128(1);
+    let tenant = Uuid::from_u128(10);
+
+    let merge_res = router
+        .call(
+            &state,
+            Request::put("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "name": "Alpha" }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(merge_res.status, StatusCode::OK);
+    let outcomes: Vec<serde_json::Value> = serde_json::from_slice(&merge_res.body).unwrap();
+    assert_eq!(outcomes[0]["action"], "inserted");
+    assert_eq!(outcomes[0]["value"]["version"], 0);
+
+    let empty_patch = router
+        .call(
+            &state,
+            Request::patch("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "version": 0 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(empty_patch.status, StatusCode::BAD_REQUEST);
+
+    let patch_res = router
+        .call(
+            &state,
+            Request::patch("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "version": 0, "name": "Beta" }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(patch_res.status, StatusCode::OK);
+    let patched: Vec<serde_json::Value> = serde_json::from_slice(&patch_res.body).unwrap();
+    assert_eq!(patched[0]["version"], 1);
+
+    let stale_delete = router
+        .call(
+            &state,
+            Request::delete("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "version": 0 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(stale_delete.status, StatusCode::CONFLICT);
+
+    let delete_res = router
+        .call(
+            &state,
+            Request::delete("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "version": 1 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(delete_res.status, StatusCode::OK);
+
+    let missing_delete = router
+        .call(
+            &state,
+            Request::delete("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": id1, "tenant_id": tenant, "version": 1 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(missing_delete.status, StatusCode::NOT_FOUND);
 }

@@ -131,17 +131,17 @@ async fn note_count(db: &PgPool) -> i64 {
 async fn a_batch_deletes_every_row() {
     let db = seeded().await;
 
-    WidgetLive::delete([
-        WidgetLivePKV {
+    let deleted = WidgetLive::delete([
+        WidgetLiveDelete {
+            id: id(3),
+            version: 0,
+        },
+        WidgetLiveDelete {
             id: id(1),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(2),
-            version: 0,
-        },
-        WidgetLivePKV {
-            id: id(3),
             version: 0,
         },
     ])
@@ -149,6 +149,10 @@ async fn a_batch_deletes_every_row() {
     .await
     .unwrap();
 
+    assert_eq!(deleted.len(), 3);
+    assert_eq!(deleted[0].id, id(3));
+    assert_eq!(deleted[1].id, id(1));
+    assert_eq!(deleted[2].id, id(2));
     assert_eq!(count(&db).await, 0);
 }
 
@@ -157,19 +161,19 @@ async fn a_missing_row_rolls_back_the_earlier_deletes() {
     let db = seeded().await;
 
     let error = WidgetLive::delete([
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(1),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(2),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(3),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(4),
             version: 0,
         },
@@ -178,10 +182,7 @@ async fn a_missing_row_rolls_back_the_earlier_deletes() {
     .await
     .unwrap_err();
 
-    assert!(
-        matches!(error, DeleteError::NotDeleted { index: 3 }),
-        "{error}"
-    );
+    assert!(matches!(error, DeleteError::NotFound { .. }), "{error}");
     assert_eq!(
         count(&db).await,
         3,
@@ -194,11 +195,11 @@ async fn a_stale_version_rolls_back_the_earlier_deletes() {
     let db = seeded().await;
 
     let error = WidgetLive::delete([
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(1),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(2),
             version: 99,
         },
@@ -208,7 +209,7 @@ async fn a_stale_version_rolls_back_the_earlier_deletes() {
     .unwrap_err();
 
     assert!(
-        matches!(error, DeleteError::NotDeleted { index: 1 }),
+        matches!(error, DeleteError::VersionConflict { .. }),
         "{error}"
     );
     assert_eq!(count(&db).await, 3);
@@ -219,11 +220,11 @@ async fn a_duplicate_key_rolls_back_the_batch() {
     let db = seeded().await;
 
     let error = WidgetLive::delete([
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(1),
             version: 0,
         },
-        WidgetLivePKV {
+        WidgetLiveDelete {
             id: id(1),
             version: 0,
         },
@@ -232,10 +233,7 @@ async fn a_duplicate_key_rolls_back_the_batch() {
     .await
     .unwrap_err();
 
-    assert!(
-        matches!(error, DeleteError::NotDeleted { index: 1 }),
-        "{error}"
-    );
+    assert!(matches!(error, DeleteError::DuplicateKey { .. }), "{error}");
     assert_eq!(count(&db).await, 3);
 }
 
@@ -244,7 +242,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     let db = seeded().await;
     let mut transaction = db.begin().await.unwrap();
 
-    WidgetLive::delete([WidgetLivePKV {
+    WidgetLive::delete([WidgetLiveDelete {
         id: id(1),
         version: 0,
     }])
@@ -252,7 +250,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     .await
     .unwrap();
 
-    let error = WidgetLive::delete([WidgetLivePKV {
+    let error = WidgetLive::delete([WidgetLiveDelete {
         id: id(2),
         version: 99,
     }])
@@ -260,7 +258,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     .await
     .unwrap_err();
     assert!(
-        matches!(error, DeleteError::NotDeleted { index: 0 }),
+        matches!(error, DeleteError::VersionConflict { .. }),
         "{error}"
     );
 
@@ -282,7 +280,7 @@ async fn a_nested_batch_uses_a_savepoint() {
 async fn an_unversioned_model_deletes_by_key() {
     let db = seeded().await;
 
-    NoteLive::delete([NoteLivePKV { id: id(1) }])
+    NoteLive::delete([NoteLiveDelete { id: id(1) }])
         .execute(&db)
         .await
         .unwrap();
@@ -291,10 +289,34 @@ async fn an_unversioned_model_deletes_by_key() {
 }
 
 #[tokio::test]
-async fn an_empty_batch_is_a_no_op() {
+async fn an_empty_batch_is_rejected() {
     let db = seeded().await;
 
-    WidgetLive::delete([]).execute(&db).await.unwrap();
-
+    let error = WidgetLive::delete([]).execute(&db).await.unwrap_err();
+    assert!(matches!(error, DeleteError::EmptyBatch), "{error}");
     assert_eq!(count(&db).await, 3);
+}
+
+#[tokio::test]
+async fn execute_returning_returns_deleted_rows_in_input_order() {
+    let db = seeded().await;
+
+    let deleted = WidgetLive::delete([
+        WidgetLiveDelete {
+            id: id(2),
+            version: 0,
+        },
+        WidgetLiveDelete {
+            id: id(1),
+            version: 0,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+
+    assert_eq!(deleted.len(), 2);
+    assert_eq!(deleted[0].id, id(2));
+    assert_eq!(deleted[1].id, id(1));
+    assert_eq!(count(&db).await, 1);
 }

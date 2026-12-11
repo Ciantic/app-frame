@@ -3,7 +3,12 @@
 use crate::ApiError;
 use crate::ApiResult;
 use dbkit::DeleteKey;
+use dbkit::DeleteLimits;
 use dbkit::InsertRow;
+use dbkit::MergeLimits;
+use dbkit::MergeOutcome;
+use dbkit::MergeRow;
+use dbkit::PatchLimits;
 use dbkit::PatchRow;
 use dbkit::Query;
 use dbkit::QueryGraph;
@@ -161,37 +166,87 @@ where
     Ok(keys)
 }
 
-pub async fn patch<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<()>
+pub async fn patch<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
 {
-    if entries.is_empty() {
-        return Err(ApiError::bad_request(
-            "a patch batch needs at least one entry",
-        ));
-    }
+    patch_with_limits(pool, entries, PatchLimits::default()).await
+}
 
+pub async fn patch_with_limits<P>(
+    pool: &PgPool,
+    entries: Vec<P>,
+    limits: PatchLimits,
+) -> ApiResult<Vec<P::Result>>
+where
+    P: PatchRow + DeserializeOwned + Validate,
+    <P as Validate>::Context: Default,
+{
+    dbkit::check_patch_preconditions(&entries, limits)?;
     for entry in &entries {
         entry.validate()?;
     }
 
-    dbkit::PatchQuery::new(entries).execute(pool).await?;
+    let results = dbkit::PatchQuery::new(entries)
+        .with_limits(limits)
+        .execute(pool)
+        .await?;
 
-    Ok(())
+    Ok(results)
 }
 
-pub async fn delete<K>(pool: &PgPool, keys: Vec<K>) -> ApiResult<()>
+pub async fn merge<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
+where
+    P: MergeRow + DeserializeOwned + Validate,
+    <P as Validate>::Context: Default,
+{
+    merge_with_limits(pool, entries, MergeLimits::default()).await
+}
+
+pub async fn merge_with_limits<P>(
+    pool: &PgPool,
+    entries: Vec<P>,
+    limits: MergeLimits,
+) -> ApiResult<Vec<MergeOutcome<P::Result>>>
+where
+    P: MergeRow + DeserializeOwned + Validate,
+    <P as Validate>::Context: Default,
+{
+    dbkit::check_merge_preconditions(&entries, limits)?;
+    for entry in &entries {
+        entry.validate()?;
+    }
+
+    let outcomes = dbkit::MergeQuery::new(entries)
+        .with_limits(limits)
+        .execute(pool)
+        .await?;
+
+    Ok(outcomes)
+}
+
+pub async fn delete<K>(pool: &PgPool, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
 where
     K: DeleteKey + DeserializeOwned + Serialize,
 {
-    if keys.is_empty() {
-        return Err(ApiError::bad_request(
-            "a delete batch needs at least one key",
-        ));
-    }
+    delete_with_limits(pool, keys, DeleteLimits::default()).await
+}
 
-    dbkit::DeleteQuery::new(keys).execute(pool).await?;
+pub async fn delete_with_limits<K>(
+    pool: &PgPool,
+    keys: Vec<K>,
+    limits: DeleteLimits,
+) -> ApiResult<Vec<K::Key>>
+where
+    K: DeleteKey + DeserializeOwned + Serialize,
+{
+    dbkit::check_delete_preconditions(&keys, limits)?;
 
-    Ok(())
+    let deleted = dbkit::DeleteQuery::new(keys)
+        .with_limits(limits)
+        .execute(pool)
+        .await?;
+
+    Ok(deleted)
 }

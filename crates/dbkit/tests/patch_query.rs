@@ -108,19 +108,21 @@ fn a_set_and_a_cleared_field_render_one_statement() {
         id: id(),
         name: Patch::Set("Thingie".to_owned()),
         note: Patch::Null,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 3,
     };
 
     let rendered = Widget::patch([patch]).render().unwrap();
 
-    assert_eq!(rendered.len(), 1);
     assert_eq!(
-        rendered[0].sql,
-        "UPDATE \"widget\" SET \"name\" = $1, \"note\" = NULL, \"version\" = \"version\" + 1, \
-         \"updated_at\" = now() WHERE \"id\" = $2 AND \"version\" = $3"
+        rendered.sql,
+        "UPDATE \"widget\" SET \"name\" = $1, \"note\" = NULL, \"updated_at\" = now(), \
+         \"version\" = \"version\" + 1 WHERE \"id\" = $2 AND \"version\" = $3 RETURNING \"id\", \
+         \"version\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![json!("Thingie"), json!(id()), json!(3)]
     );
 }
@@ -131,46 +133,54 @@ fn absent_fields_are_omitted() {
         id: id(),
         name: Patch::Set("Thingie".to_owned()),
         note: Patch::Absent,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 3,
     };
 
     let rendered = Widget::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "UPDATE \"widget\" SET \"name\" = $1, \"version\" = \"version\" + 1, \"updated_at\" = \
-         now() WHERE \"id\" = $2 AND \"version\" = $3"
+        rendered.sql,
+        "UPDATE \"widget\" SET \"name\" = $1, \"updated_at\" = now(), \"version\" = \"version\" + \
+         1 WHERE \"id\" = $2 AND \"version\" = $3 RETURNING \"id\", \"version\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![json!("Thingie"), json!(id()), json!(3)]
     );
 }
 
 #[test]
-fn every_entry_is_its_own_statement() {
+fn multi_row_batch_renders_unnest_statement() {
     let first = WidgetPatch {
-        id: id(),
+        id: WidgetId(Uuid::from_u128(1)),
         name: Patch::Set("one".to_owned()),
         note: Patch::Absent,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 1,
     };
     let second = WidgetPatch {
-        id: id(),
+        id: WidgetId(Uuid::from_u128(2)),
         name: Patch::Absent,
         note: Patch::Null,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 2,
     };
 
     let rendered = Widget::patch([first, second]).render().unwrap();
 
-    assert_eq!(rendered.len(), 2);
     assert_eq!(
-        rendered[1].sql,
-        "UPDATE \"widget\" SET \"note\" = NULL, \"version\" = \"version\" + 1, \"updated_at\" = \
-         now() WHERE \"id\" = $1 AND \"version\" = $2"
+        rendered.sql,
+        "UPDATE \"widget\" AS _t SET \"version\" = _t.\"version\" + 1, \"name\" = CASE WHEN \
+         _v.\"m_0\" THEN _v.\"v_0\" ELSE _t.\"name\" END, \"note\" = CASE WHEN _v.\"m_1\" THEN \
+         _v.\"v_1\" ELSE _t.\"note\" END, \"updated_at\" = now() FROM unnest($1::uuid[], \
+         $2::int8[], $3::boolean[], $4::text[], $5::boolean[], $6::text[]) AS _v(\"k_0\", \
+         \"ver\", \"m_0\", \"v_0\", \"m_1\", \"v_1\") WHERE _t.\"id\" = _v.\"k_0\" AND \
+         _t.\"version\" = _v.\"ver\" RETURNING _t.\"id\", _t.\"version\""
     );
-    assert_eq!(rendered[1].values, vec![json!(id()), json!(2)]);
 }
 
 #[test]
@@ -183,12 +193,12 @@ fn a_composite_key_keeps_declaration_order() {
     let rendered = Translation::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
+        rendered.sql,
         "UPDATE \"translation\" SET \"value\" = $1, \"version\" = \"version\" + 1 WHERE \"lang\" \
-         = $2 AND \"key\" = $3 AND \"version\" = $4"
+         = $2 AND \"key\" = $3 AND \"version\" = $4 RETURNING \"lang\", \"key\", \"version\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![json!("hi"), json!("en"), json!("greeting"), json!(2)]
     );
 }
@@ -198,15 +208,16 @@ fn a_model_without_version_has_no_predicate_or_bump() {
     let patch = AppendOnlyPatch {
         id: id(),
         note: Patch::Set("kept".to_owned()),
+        created_at: Patch::Absent,
     };
 
     let rendered = AppendOnly::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "UPDATE \"append_only\" SET \"note\" = $1 WHERE \"id\" = $2"
+        rendered.sql,
+        "UPDATE \"append_only\" SET \"note\" = $1 WHERE \"id\" = $2 RETURNING \"id\""
     );
-    assert_eq!(rendered[0].values, vec![json!("kept"), json!(id())]);
+    assert_eq!(rendered.values, vec![json!("kept"), json!(id())]);
 }
 
 #[test]
@@ -224,11 +235,11 @@ fn a_flattened_patch_contributes_its_columns() {
     let rendered = Frame::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
+        rendered.sql,
         "UPDATE \"frame\" SET \"width\" = $1, \"note\" = NULL, \"version\" = \"version\" + 1 \
-         WHERE \"id\" = $2 AND \"version\" = $3"
+         WHERE \"id\" = $2 AND \"version\" = $3 RETURNING \"id\", \"version\""
     );
-    assert_eq!(rendered[0].values, vec![json!(640), json!(id()), json!(1)]);
+    assert_eq!(rendered.values, vec![json!(640), json!(id()), json!(1)]);
 }
 
 #[test]
@@ -273,18 +284,19 @@ fn an_entry_without_changes_is_rejected() {
         id: id(),
         name: Patch::Absent,
         note: Patch::Absent,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 3,
     };
 
     let error = Widget::patch([patch]).render().unwrap_err();
 
-    assert!(matches!(error, PatchError::Empty { index: 0 }), "{error}");
-    assert_eq!(error.to_string(), "patch entry 0 changes no column");
+    assert!(matches!(error, PatchError::EmptyPatch { .. }), "{error}");
 }
 
 #[test]
-fn an_empty_batch_renders_nothing() {
-    let rendered = Widget::patch([]).render().unwrap();
+fn an_empty_batch_is_rejected() {
+    let error = Widget::patch([]).render().unwrap_err();
 
-    assert!(rendered.is_empty());
+    assert!(matches!(error, PatchError::EmptyBatch), "{error}");
 }

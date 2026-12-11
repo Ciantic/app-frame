@@ -1,0 +1,292 @@
+use chrono::DateTime;
+use chrono::TimeZone;
+use chrono::Utc;
+use dbkit::DbMerge;
+use dbkit::DbModel;
+use dbkit::MergeAction;
+use dbkit::MergeError;
+use dbkit::Patch;
+use pgtest_server::PgtestServer;
+use sqlx::AssertSqlSafe;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
+#[db(table = "widget_merge_live")]
+struct WidgetLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: Uuid,
+
+    #[db(tenant)]
+    #[db(pgtype = "uuid")]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "text")]
+    name: String,
+
+    #[db(pgtype = "text")]
+    note: Option<String>,
+
+    #[db(pgtype = "text[]")]
+    tags: Vec<String>,
+
+    #[db(created_at)]
+    #[db(pgtype = "timestamptz")]
+    #[db(pgdefault = "now()")]
+    created_at: DateTime<Utc>,
+
+    #[db(updated_at)]
+    #[db(pgtype = "timestamptz")]
+    #[db(pgdefault = "now()")]
+    updated_at: DateTime<Utc>,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    #[db(pgdefault = "0")]
+    version: i64,
+}
+
+#[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
+#[db(table = "translation_merge_live")]
+struct TranslationLive {
+    #[db(primary_key)]
+    #[db(pgtype = "text")]
+    lang: String,
+
+    #[db(primary_key)]
+    #[db(pgtype = "text")]
+    key: String,
+
+    #[db(pgtype = "text")]
+    value: String,
+}
+
+const SCHEMA: &str = r#"
+    create table "widget_merge_live" (
+        "id" uuid not null,
+        "tenant_id" uuid not null,
+        "name" text not null,
+        "note" text,
+        "tags" text[] not null default '{}',
+        "created_at" timestamptz not null default now(),
+        "updated_at" timestamptz not null default now(),
+        "version" bigint not null default 0,
+        primary key ("id")
+    );
+    create unique index "widget_merge_live_name_uq" on "widget_merge_live" ("tenant_id", "name");
+    create table "translation_merge_live" (
+        "lang" text not null,
+        "key" text not null,
+        "value" text not null,
+        primary key ("lang", "key")
+    );
+"#;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn tenant(n: u128) -> Uuid {
+    Uuid::from_u128(100 + n)
+}
+
+fn old_time() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
+}
+
+async fn database() -> PgPool {
+    let db = PgtestServer::start().await.database().await;
+    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
+        .execute(&db)
+        .await
+        .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn merge_inserts_updates_and_preserves_input_order() {
+    let db = database().await;
+
+    let first_insert = WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(1),
+        name: "one".to_owned(),
+        note: Some("initial".to_owned()),
+        tags: vec!["a".to_owned(), "b,c".to_owned()],
+        created_at: Patch::Set(old_time()),
+        updated_at: Patch::Set(old_time()),
+        version: None,
+    };
+
+    let outcomes = WidgetLive::merge([first_insert])
+        .execute_returning(&db)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].action, MergeAction::Inserted);
+    assert_eq!(outcomes[0].value.version, 0);
+    assert_eq!(outcomes[0].value.created_at, old_time());
+    assert_eq!(outcomes[0].value.tags, vec!["a", "b,c"]);
+
+    let mut update_one = outcomes[0].value.to_merge();
+    update_one.name = "one updated".to_owned();
+    update_one.note = None;
+    update_one.tags = vec!["z".to_owned()];
+    update_one.created_at = Patch::Set(Utc::now());
+    update_one.updated_at = Patch::Absent;
+
+    let second_insert = WidgetLiveMerge {
+        id: id(2),
+        tenant_id: tenant(1),
+        name: "two".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: None,
+    };
+
+    let mixed = WidgetLive::merge([second_insert, update_one])
+        .execute_returning(&db)
+        .await
+        .unwrap();
+
+    assert_eq!(mixed.len(), 2);
+    assert_eq!(mixed[0].action, MergeAction::Inserted);
+    assert_eq!(mixed[0].value.id, id(2));
+    assert_eq!(mixed[0].value.version, 0);
+
+    assert_eq!(mixed[1].action, MergeAction::Updated);
+    assert_eq!(mixed[1].value.id, id(1));
+    assert_eq!(mixed[1].value.name, "one updated");
+    assert_eq!(mixed[1].value.note, None);
+    assert_eq!(mixed[1].value.tags, vec!["z"]);
+    assert_eq!(mixed[1].value.version, 1);
+    assert_eq!(mixed[1].value.created_at, old_time());
+    assert!(mixed[1].value.updated_at > old_time());
+}
+
+#[tokio::test]
+async fn cross_tenant_collision_rolls_back_as_not_found() {
+    let db = database().await;
+
+    let seeded = WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(1),
+        name: "tenant1-row".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: None,
+    };
+    WidgetLive::merge_one(seeded).execute(&db).await.unwrap();
+
+    let wrong_tenant_update = WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(2),
+        name: "hijack".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: Some(0),
+    };
+    let err = WidgetLive::merge_one(wrong_tenant_update)
+        .execute(&db)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MergeError::NotFound { .. }), "{err}");
+
+    let wrong_tenant_insert = WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(2),
+        name: "hijack-insert".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: None,
+    };
+    let err = WidgetLive::merge_one(wrong_tenant_insert)
+        .execute(&db)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MergeError::NotFound { .. }), "{err}");
+}
+
+#[tokio::test]
+async fn version_conflict_and_unique_violation_are_classified() {
+    let db = database().await;
+
+    let row1 = WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(1),
+        name: "unique-name".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: None,
+    };
+    WidgetLive::merge_one(row1.clone())
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let stale = WidgetLiveMerge {
+        version: Some(99),
+        ..row1.clone()
+    };
+    let err = WidgetLive::merge_one(stale).execute(&db).await.unwrap_err();
+    assert!(matches!(err, MergeError::VersionConflict { .. }), "{err}");
+
+    let dup_name = WidgetLiveMerge { id: id(2), ..row1 };
+    let err = WidgetLive::merge_one(dup_name)
+        .execute(&db)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MergeError::Conflict { .. }), "{err}");
+}
+
+#[tokio::test]
+async fn unversioned_merge_performs_unconditional_upsert() {
+    let db = database().await;
+
+    let first = TranslationLive::merge([
+        TranslationLiveMerge {
+            lang: "en".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hello".to_owned(),
+        },
+        TranslationLiveMerge {
+            lang: "sv".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hej".to_owned(),
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(first[0].action, MergeAction::Inserted);
+    assert_eq!(first[1].action, MergeAction::Inserted);
+
+    let second = TranslationLive::merge([
+        TranslationLiveMerge {
+            lang: "en".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hello!".to_owned(),
+        },
+        TranslationLiveMerge {
+            lang: "fi".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hei".to_owned(),
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(second[0].action, MergeAction::Updated);
+    assert_eq!(second[1].action, MergeAction::Inserted);
+}

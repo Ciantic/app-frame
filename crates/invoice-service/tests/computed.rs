@@ -1,12 +1,12 @@
 use invoice_service::db::models::invoice::Invoice;
+use invoice_service::db::models::invoice::InvoiceDelete;
 use invoice_service::db::models::invoice::InvoiceId;
 use invoice_service::db::models::invoice::InvoiceInsert;
-use invoice_service::db::models::invoice::InvoicePKV;
 use invoice_service::db::models::invoice::InvoicePatch;
 use invoice_service::db::models::invoice_row::InvoiceRow;
+use invoice_service::db::models::invoice_row::InvoiceRowDelete;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
 use invoice_service::db::models::invoice_row::InvoiceRowInsert;
-use invoice_service::db::models::invoice_row::InvoiceRowPKV;
 use invoice_service::db::models::invoice_row::InvoiceRowPatch;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
@@ -125,7 +125,7 @@ async fn computed_amounts_follow_row_writes() {
     assert_eq!(header.total_amount, money(3953, 2));
     assert_eq!(header.version, 3);
 
-    InvoiceRow::delete([InvoiceRowPKV {
+    InvoiceRow::delete([InvoiceRowDelete {
         id: row_id,
         tenant_id: tenant,
         version: row.version,
@@ -169,7 +169,7 @@ async fn deleting_an_invoice_cascades_its_rows() {
     let row_id = keys[0].id;
 
     let header = invoice(&db, invoice_id).await;
-    Invoice::delete([InvoicePKV {
+    Invoice::delete([InvoiceDelete {
         id: invoice_id,
         tenant_id: tenant,
         version: header.version,

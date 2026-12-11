@@ -51,14 +51,22 @@ fn user_patch_validates_set_values() {
 }
 
 #[test]
-fn user_patch_skips_absent_and_cleared_email() {
+fn user_patch_skips_absent_and_cleared_nullable_fields() {
     let absent: UserPatch =
         serde_json::from_value(json!({ "id": user_id(), "version": 4 })).unwrap();
     assert!(absent.validate().is_ok());
 
     let cleared: UserPatch =
-        serde_json::from_value(json!({ "id": user_id(), "version": 4, "email": null })).unwrap();
+        serde_json::from_value(json!({ "id": user_id(), "version": 4, "email_verified_at": null }))
+            .unwrap();
     assert!(cleared.validate().is_ok());
+
+    assert!(
+        serde_json::from_value::<UserPatch>(
+            json!({ "id": user_id(), "version": 4, "email": null })
+        )
+        .is_err()
+    );
 }
 
 #[test]

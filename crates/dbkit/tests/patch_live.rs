@@ -11,7 +11,6 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbPatch, sqlx::FromRow)]
-#[expect(dead_code, reason = "the fields exist to derive the table metadata")]
 #[db(table = "widget_live")]
 struct WidgetLive {
     #[db(primary_key)]
@@ -99,19 +98,26 @@ async fn a_batch_updates_every_row() {
         id: id(1),
         name: Patch::Set("one updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 0,
     };
     let second = WidgetLivePatch {
         id: id(2),
         name: Patch::Absent,
         note: Patch::Null,
+        updated_at: Patch::Absent,
         version: 0,
     };
 
-    WidgetLive::patch([first, second])
+    let results = WidgetLive::patch([first, second])
         .execute(&db)
         .await
         .unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].id, id(1));
+    assert_eq!(results[0].version, 1);
+    assert_eq!(results[1].id, id(2));
+    assert_eq!(results[1].version, 1);
 
     let mut connection = db.acquire().await.unwrap();
     let first = row(&mut connection, id(1)).await;
@@ -135,12 +141,14 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
         id: id(1),
         name: Patch::Set("one updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 0,
     };
     let second = WidgetLivePatch {
         id: id(2),
         name: Patch::Set("two updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 99,
     };
 
@@ -150,7 +158,7 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
         .unwrap_err();
 
     assert!(
-        matches!(error, PatchError::NotUpdated { index: 1 }),
+        matches!(error, PatchError::VersionConflict { .. }),
         "{error}"
     );
 
@@ -173,12 +181,14 @@ async fn a_nested_batch_uses_a_savepoint() {
         id: id(1),
         name: Patch::Set("one updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 0,
     };
     let stale = WidgetLivePatch {
         id: id(2),
         name: Patch::Set("two updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 99,
     };
 
@@ -192,7 +202,7 @@ async fn a_nested_batch_uses_a_savepoint() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, PatchError::NotUpdated { index: 0 }),
+        matches!(error, PatchError::VersionConflict { .. }),
         "{error}"
     );
 
@@ -222,20 +232,44 @@ async fn a_deleted_row_is_not_updated() {
         id: id(2),
         name: Patch::Set("two updated".to_owned()),
         note: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 0,
     };
 
     let error = WidgetLive::patch([patch]).execute(&db).await.unwrap_err();
 
-    assert!(
-        matches!(error, PatchError::NotUpdated { index: 0 }),
-        "{error}"
-    );
+    assert!(matches!(error, PatchError::NotFound { .. }), "{error}");
 }
 
 #[tokio::test]
-async fn an_empty_batch_is_a_no_op() {
+async fn an_empty_batch_is_rejected() {
     let db = seeded().await;
 
-    WidgetLive::patch([]).execute(&db).await.unwrap();
+    let error = WidgetLive::patch([]).execute(&db).await.unwrap_err();
+    assert!(matches!(error, PatchError::EmptyBatch), "{error}");
+}
+
+#[tokio::test]
+async fn empty_patch_and_execute_returning_preserve_input_order() {
+    let db = seeded().await;
+    let mut connection = db.acquire().await.unwrap();
+    let row1 = row(&mut connection, id(1)).await;
+    let row2 = row(&mut connection, id(2)).await;
+
+    let mut p2 = row2.empty_patch();
+    p2.name = Patch::Set("two returning".to_owned());
+    let mut p1 = row1.empty_patch();
+    p1.note = Patch::Set("added".to_owned());
+
+    let returned = WidgetLive::patch([p2, p1])
+        .execute_returning(&db)
+        .await
+        .unwrap();
+    assert_eq!(returned.len(), 2);
+    assert_eq!(returned[0].id, id(2));
+    assert_eq!(returned[0].name, "two returning");
+    assert_eq!(returned[0].version, 1);
+    assert_eq!(returned[1].id, id(1));
+    assert_eq!(returned[1].note.as_deref(), Some("added"));
+    assert_eq!(returned[1].version, 1);
 }

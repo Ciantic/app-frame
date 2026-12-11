@@ -111,6 +111,8 @@ fn patch_round_trips_all_states() {
         name: Patch::Set("Thingie".to_owned()),
         label: Patch::Set(Label("label".to_owned())),
         note: Patch::Null,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 3,
     };
 
@@ -136,6 +138,8 @@ fn absent_fields_are_omitted_from_responses() {
         name: Patch::Absent,
         label: Patch::Absent,
         note: Patch::Absent,
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
         version: 3,
     };
 
@@ -153,11 +157,19 @@ fn patch_validates_only_set_values() {
     let cleared: WidgetPatch = serde_json::from_value(json!({
         "id": id(),
         "version": 3,
-        "label": null,
         "note": null,
     }))
     .unwrap();
     assert!(cleared.validate().is_ok());
+
+    assert!(
+        serde_json::from_value::<WidgetPatch>(json!({
+            "id": id(),
+            "version": 3,
+            "label": null,
+        }))
+        .is_err()
+    );
 }
 
 #[test]

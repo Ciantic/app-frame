@@ -19,9 +19,13 @@ use crate::http::StatusCode;
 use crate::ops;
 use crate::respond;
 use dbkit::Deletable;
+use dbkit::DeleteLimits;
 use dbkit::InsertRow;
 use dbkit::Insertable;
+use dbkit::MergeLimits;
+use dbkit::Mergeable;
 use dbkit::Model;
+use dbkit::PatchLimits;
 use dbkit::Patchable;
 use dbkit::Query;
 use dbkit::QueryGraph;
@@ -285,6 +289,7 @@ pub struct PatchRoute<M> {
     path: String,
     scope: &'static str,
     action: &'static str,
+    limits: PatchLimits,
     batchable: bool,
     operation_id: Option<String>,
     _marker: PhantomData<fn() -> M>,
@@ -295,7 +300,8 @@ pub fn patch_route<M: Patchable>(path: impl Into<String>) -> PatchRoute<M> {
     PatchRoute {
         path: path.into(),
         scope: default_scope::<M>(),
-        action: "update",
+        action: "patch",
+        limits: PatchLimits::default(),
         batchable: true,
         operation_id: None,
         _marker: PhantomData,
@@ -306,6 +312,16 @@ impl<M> PatchRoute<M> {
     pub fn permission(mut self, scope: &'static str, action: &'static str) -> Self {
         self.scope = scope;
         self.action = action;
+        self
+    }
+
+    pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
+        self.limits.max_batch_size = max_batch_size;
+        self
+    }
+
+    pub fn limits(mut self, limits: PatchLimits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -332,10 +348,15 @@ where
     fn into_route(self) -> Route<S, S> {
         let scope = self.scope;
         let action = self.action;
+        let limits = self.limits;
         let has_tenant = M::meta().tenant().is_some();
 
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Patch>>(&req.body)?;
+            for entry in &entries {
+                entry.validate()?;
+            }
+            dbkit::check_patch_preconditions(&entries, limits)?;
             Ok(Validated(entries))
         });
 
@@ -343,8 +364,8 @@ where
             Arc::new(move |w, _req| {
                 Box::pin(async move {
                     let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
-                    match ops::patch::<M::Patch>(pool, w.ctx.0).await {
-                        Ok(()) => Response::empty(StatusCode::NO_CONTENT),
+                    match ops::patch_with_limits::<M::Patch>(pool, w.ctx.0, limits).await {
+                        Ok(results) => Response::json(StatusCode::OK, &results),
                         Err(error) => error.into_response(),
                     }
                 })
@@ -375,11 +396,124 @@ where
     }
 }
 
+/// Builder for a `PUT` merge route on a `Mergeable` model `M`.
+pub struct MergeRoute<M> {
+    path: String,
+    scope: &'static str,
+    action: &'static str,
+    limits: MergeLimits,
+    batchable: bool,
+    operation_id: Option<String>,
+    _marker: PhantomData<fn() -> M>,
+}
+
+/// Creates a `PUT` merge route builder for `M`.
+pub fn merge_route<M: Mergeable>(path: impl Into<String>) -> MergeRoute<M> {
+    MergeRoute {
+        path: path.into(),
+        scope: default_scope::<M>(),
+        action: "merge",
+        limits: MergeLimits::default(),
+        batchable: true,
+        operation_id: None,
+        _marker: PhantomData,
+    }
+}
+
+impl<M> MergeRoute<M> {
+    pub fn permission(mut self, scope: &'static str, action: &'static str) -> Self {
+        self.scope = scope;
+        self.action = action;
+        self
+    }
+
+    pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
+        self.limits.max_batch_size = max_batch_size;
+        self
+    }
+
+    pub fn limits(mut self, limits: MergeLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub fn not_batchable(mut self) -> Self {
+        self.batchable = false;
+        self
+    }
+
+    pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
+        self.operation_id = Some(operation_id.into());
+        self
+    }
+}
+
+impl<M, S, DbIdx> IntoRoute<S, DbIdx> for MergeRoute<M>
+where
+    M: Mergeable,
+    M::Merge: DeserializeOwned + Validate + Send + Sync + 'static,
+    <M::Merge as Validate>::Context: Default,
+    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    <S::Session as Session>::TenantId: DeserializeOwned,
+    DbIdx: 'static,
+{
+    fn into_route(self) -> Route<S, S> {
+        let scope = self.scope;
+        let action = self.action;
+        let limits = self.limits;
+        let has_tenant = M::meta().tenant().is_some();
+
+        let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
+            let entries = respond::parse_json_body::<Vec<M::Merge>>(&req.body)?;
+            for entry in &entries {
+                entry.validate()?;
+            }
+            dbkit::check_merge_preconditions(&entries, limits)?;
+            Ok(Validated(entries))
+        });
+
+        let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Merge>>, S>> =
+            Arc::new(move |w, _req| {
+                Box::pin(async move {
+                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    match ops::merge_with_limits::<M::Merge>(pool, w.ctx.0, limits).await {
+                        Ok(outcomes) => Response::json(StatusCode::OK, &outcomes),
+                        Err(error) => error.into_response(),
+                    }
+                })
+            });
+
+        let mut route = Route::new(Method::PUT, self.path, middleware, handle)
+            .with_batchable(self.batchable)
+            .with_transactional(true)
+            .with_meta(move |mut meta| {
+                let perm = format!("{scope}:{action}");
+                if has_tenant {
+                    meta.add_tenant_permission(perm);
+                } else {
+                    meta.add_permission(perm);
+                }
+                meta
+            })
+            .with_after_validation_guard(move |state, _req, entries| {
+                let result = authorize_rows(state.session(), entries, scope, action);
+                async move { result.err().map(ApiError::into_response) }
+            });
+
+        if let Some(op_id) = self.operation_id {
+            route = route.with_operation_id(op_id);
+        }
+
+        route.seal()
+    }
+}
+
 /// Builder for a `DELETE` route on a `Deletable` model `M`.
 pub struct DeleteRoute<M> {
     path: String,
     scope: &'static str,
     action: &'static str,
+    limits: DeleteLimits,
     batchable: bool,
     operation_id: Option<String>,
     _marker: PhantomData<fn() -> M>,
@@ -391,6 +525,7 @@ pub fn delete_route<M: Deletable>(path: impl Into<String>) -> DeleteRoute<M> {
         path: path.into(),
         scope: default_scope::<M>(),
         action: "delete",
+        limits: DeleteLimits::default(),
         batchable: true,
         operation_id: None,
         _marker: PhantomData,
@@ -401,6 +536,16 @@ impl<M> DeleteRoute<M> {
     pub fn permission(mut self, scope: &'static str, action: &'static str) -> Self {
         self.scope = scope;
         self.action = action;
+        self
+    }
+
+    pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
+        self.limits.max_batch_size = max_batch_size;
+        self
+    }
+
+    pub fn limits(mut self, limits: DeleteLimits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -426,10 +571,12 @@ where
     fn into_route(self) -> Route<S, S> {
         let scope = self.scope;
         let action = self.action;
+        let limits = self.limits;
         let has_tenant = M::meta().tenant().is_some();
 
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let keys = respond::parse_json_body::<Vec<M::DeleteKey>>(&req.body)?;
+            dbkit::check_delete_preconditions(&keys, limits)?;
             Ok(Validated(keys))
         });
 
@@ -437,8 +584,8 @@ where
             Arc::new(move |w, _req| {
                 Box::pin(async move {
                     let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
-                    match ops::delete::<M::DeleteKey>(pool, w.ctx.0).await {
-                        Ok(()) => Response::empty(StatusCode::NO_CONTENT),
+                    match ops::delete_with_limits::<M::DeleteKey>(pool, w.ctx.0, limits).await {
+                        Ok(keys) => Response::json(StatusCode::OK, &keys),
                         Err(error) => error.into_response(),
                     }
                 })

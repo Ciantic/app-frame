@@ -2,6 +2,7 @@
 
 mod query;
 
+pub use query::Assignment;
 pub use query::InsertError;
 pub use query::InsertQuery;
 pub use query::InsertRow;

@@ -1,33 +1,81 @@
-//! Deleting rows by key: one `DELETE` per entry, all in one transaction.
+//! Hard-deleting rows by key: single-row `DELETE` or set-based `DELETE ... USING unnest(...)` with `RETURNING`.
 
 use crate::Meta;
 use crate::Model;
 use crate::TableMeta;
-use crate::query::Bind;
+use crate::batch::PgConstraintError;
+use crate::batch::classify_pg_error;
+use crate::batch::key_string;
 use crate::query::render::push_identifier;
+use serde::Serialize;
 use sqlx::Acquire;
 use sqlx::AssertSqlSafe;
+use sqlx::FromRow;
 use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
+use sqlx::postgres::PgRow;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 
-/// The delete view of a key from `#[derive(DbDelete)]`; it pairs with `TableMeta::primary_key` and `version`.
-pub trait DeleteKey: crate::TenantRow {
-    type Model: Model;
-
-    /// Primary key values, in `TableMeta::primary_key` order.
-    fn key(&self) -> Vec<&dyn Bind>;
-
-    /// The version the delete expects, when the model has one.
-    fn version(&self) -> Option<&dyn Bind>;
+/// Safety bounds applied to batch deletes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteLimits {
+    pub max_batch_size: usize,
 }
 
-/// A batch of deletes: one `DELETE` per entry in one transaction, and every entry must delete exactly one row.
+impl Default for DeleteLimits {
+    fn default() -> Self {
+        Self {
+            max_batch_size: 1000,
+        }
+    }
+}
+
+/// The delete key contract of `{Model}Delete` from `#[derive(DbDelete)]`.
+pub trait DeleteKey: crate::TenantRow + Sized {
+    type Model: Model;
+    type Key: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
+
+    fn identity_columns() -> Vec<(&'static str, &'static str)>;
+
+    fn extract_key(&self) -> Self::Key;
+
+    fn key_from_model(model: &Self::Model) -> Self::Key;
+
+    fn bind_single_identity(
+        &self,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_single_version(
+        &self,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
+    fn bind_identity_column(
+        entries: &[Self],
+        col_idx: usize,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_version_column(
+        entries: &[Self],
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+}
+
+/// A batch of hard deletes executed in one transaction, returning `PK` or full rows in input order.
 pub struct DeleteQuery<K: DeleteKey> {
     entries: Vec<K>,
+    limits: DeleteLimits,
 }
 
-/// One rendered `DELETE` of a key entry.
+/// One rendered `DELETE ... RETURNING` statement of a delete batch.
 #[derive(Debug)]
 pub struct RenderedDelete {
     pub sql: String,
@@ -40,66 +88,448 @@ impl<K: DeleteKey> DeleteQuery<K> {
     pub fn new(entries: impl IntoIterator<Item = K>) -> Self {
         Self {
             entries: entries.into_iter().collect(),
+            limits: DeleteLimits::default(),
         }
     }
 
-    /// One statement per entry, in entry order.
-    pub fn render(&self) -> Result<Vec<RenderedDelete>, DeleteError> {
-        let meta = match K::Model::meta() {
-            Meta::Table(meta) => meta,
-            Meta::SubQuery(_) | Meta::Fragment(_) => return Err(DeleteError::NotATable),
-        };
-
-        self.entries
-            .iter()
-            .map(|key| render_entry(meta, key))
-            .collect()
+    pub fn with_limits(mut self, limits: DeleteLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
-    /// Renders first, then runs one transaction (`&mut Transaction` nests a savepoint); a failure rolls all back.
-    pub async fn execute<'c, A>(self, acquirer: A) -> Result<(), DeleteError>
+    /// Renders the `DELETE ... RETURNING` statement returning `K::Key` (`PK`).
+    pub fn render(&self) -> Result<RenderedDelete, DeleteError> {
+        let meta = table_meta::<K>()?;
+        render_delete(&self.entries, meta.primary_key, self.limits)
+    }
+
+    /// Renders the `DELETE ... RETURNING` statement returning all model columns.
+    pub fn render_returning(&self) -> Result<RenderedDelete, DeleteError> {
+        let meta = table_meta::<K>()?;
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name()).collect();
+        render_delete(&self.entries, &returning, self.limits)
+    }
+
+    /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
+    pub async fn execute<'c, A>(self, acquirer: A) -> Result<Vec<K::Key>, DeleteError>
     where
         A: Acquire<'c, Database = Postgres>,
     {
-        let statements = self.render()?;
-        let mut transaction = acquirer.begin().await?;
+        let meta = table_meta::<K>()?;
+        let rendered = self.render()?;
+        let expected_keys: Vec<String> = self
+            .entries
+            .iter()
+            .map(|e| key_string(&e.extract_key()))
+            .collect();
+        execute_plan(
+            acquirer,
+            meta,
+            &self.entries,
+            rendered,
+            &expected_keys,
+            |row| {
+                let key_val = K::Key::from_row(row)?;
+                let key = key_string(&key_val);
+                Ok((key, key_val))
+            },
+        )
+        .await
+    }
 
-        for (index, statement) in statements.into_iter().enumerate() {
-            let result = sqlx::query_with(AssertSqlSafe(statement.sql), statement.arguments)
-                .execute(&mut *transaction)
+    /// Executes a single-row delete and returns its `K::Key` (`PK`).
+    pub async fn execute_one<'c, A>(self, acquirer: A) -> Result<K::Key, DeleteError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+    {
+        let mut results = self.execute(acquirer).await?;
+        results
+            .pop()
+            .ok_or_else(|| DeleteError::SqlError("delete_one returned no result".to_owned()))
+    }
+
+    /// Executes the delete batch and returns full deleted `K::Model` rows in input order.
+    pub async fn execute_returning<'c, A>(self, acquirer: A) -> Result<Vec<K::Model>, DeleteError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+        K::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        let meta = table_meta::<K>()?;
+        let rendered = self.render_returning()?;
+        let expected_keys: Vec<String> = self
+            .entries
+            .iter()
+            .map(|e| key_string(&e.extract_key()))
+            .collect();
+        execute_plan(
+            acquirer,
+            meta,
+            &self.entries,
+            rendered,
+            &expected_keys,
+            |row| {
+                let model = K::Model::from_row(row)?;
+                let key = key_string(&K::key_from_model(&model));
+                Ok((key, model))
+            },
+        )
+        .await
+    }
+
+    /// Executes a single-row delete and returns the full deleted `K::Model` row.
+    pub async fn execute_one_returning<'c, A>(self, acquirer: A) -> Result<K::Model, DeleteError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+        K::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        let mut rows = self.execute_returning(acquirer).await?;
+        rows.pop()
+            .ok_or_else(|| DeleteError::SqlError("delete_one_returning returned no row".to_owned()))
+    }
+}
+
+fn table_meta<K: DeleteKey>() -> Result<&'static TableMeta, DeleteError> {
+    match K::Model::meta() {
+        Meta::Table(meta) => Ok(meta),
+        Meta::SubQuery(_) | Meta::Fragment(_) => Err(DeleteError::NotATable),
+    }
+}
+
+async fn execute_plan<'c, A, K, R>(
+    acquirer: A,
+    meta: &'static TableMeta,
+    entries: &[K],
+    rendered: RenderedDelete,
+    expected_keys: &[String],
+    decode_row: impl Fn(&PgRow) -> Result<(String, R), sqlx::Error>,
+) -> Result<Vec<R>, DeleteError>
+where
+    A: Acquire<'c, Database = Postgres>,
+    K: DeleteKey,
+{
+    let mut transaction = acquirer.begin().await?;
+    let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
+        .fetch_all(&mut *transaction)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            return Err(match classify_pg_error(&error) {
+                Some(PgConstraintError::ForeignKeyViolation(msg)) => {
+                    DeleteError::ForeignKeyViolation { detail: msg }
+                }
+                _ => DeleteError::Sqlx(error),
+            });
+        }
+    };
+
+    let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let (key, val) = decode_row(row)?;
+        returned.insert(key, val);
+    }
+
+    if returned.len() == expected_keys.len() {
+        let mut ordered = Vec::with_capacity(expected_keys.len());
+        for key in expected_keys {
+            let val = returned.remove(key).ok_or_else(|| {
+                DeleteError::SqlError(format!("delete RETURNING missing expected key {key}"))
+            })?;
+            ordered.push(val);
+        }
+        transaction.commit().await?;
+        return Ok(ordered);
+    }
+
+    let missing_indices: Vec<usize> = expected_keys
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| !returned.contains_key(key.as_str()))
+        .map(|(idx, _)| idx)
+        .collect();
+    let missing_detail = missing_indices
+        .iter()
+        .map(|&idx| expected_keys[idx].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if meta.version.is_some() {
+        let id_cols = K::identity_columns();
+        if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+            let mut select_sql = String::new();
+            for (idx, col) in meta.primary_key.iter().enumerate() {
+                if idx > 0 {
+                    select_sql.push_str(", ");
+                }
+                push_identifier(&mut select_sql, col);
+            }
+            let mut table_sql = String::new();
+            push_identifier(&mut table_sql, meta.table);
+
+            let mut args = PgArguments::default();
+            let mut dummy = Vec::new();
+            let diag_sql = if missing_indices.len() == 1 {
+                entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
+                let mut where_sql = String::new();
+                for (idx, (col, _)) in id_cols.iter().enumerate() {
+                    if idx > 0 {
+                        where_sql.push_str(" AND ");
+                    }
+                    push_identifier(&mut where_sql, col);
+                    where_sql.push_str(&format!(" = ${}", idx + 1));
+                }
+                format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
+            } else if id_cols.len() == 1 {
+                K::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
+                let mut col_sql = String::new();
+                push_identifier(&mut col_sql, id_cols[0].0);
+                format!(
+                    "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
+                    id_cols[0].1
+                )
+            } else {
+                let mut col_list = String::new();
+                let mut unnest_args = String::new();
+                for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                    if idx > 0 {
+                        col_list.push_str(", ");
+                        unnest_args.push_str(", ");
+                    }
+                    push_identifier(&mut col_list, col);
+                    K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                    unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                }
+                format!(
+                    "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * FROM \
+                     unnest({unnest_args}))"
+                )
+            };
+
+            let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
+                .fetch_all(&mut *transaction)
                 .await?;
-
-            if result.rows_affected() != 1 {
-                return Err(DeleteError::NotDeleted { index });
+            let existing_keys: HashSet<String> = existing
+                .iter()
+                .map(|row| {
+                    let pk = K::Key::from_row(row)?;
+                    Ok(key_string(&pk))
+                })
+                .collect::<Result<_, sqlx::Error>>()?;
+            if missing_indices
+                .iter()
+                .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+            {
+                return Err(DeleteError::VersionConflict {
+                    detail: missing_detail,
+                });
             }
         }
-
-        transaction.commit().await?;
-
-        Ok(())
     }
+
+    Err(DeleteError::NotFound {
+        detail: missing_detail,
+    })
+}
+
+/// Validates batch preconditions: non-empty, `max_batch_size`, and no duplicate keys.
+pub fn check_batch_preconditions<K: DeleteKey>(
+    entries: &[K],
+    limits: DeleteLimits,
+) -> Result<(), DeleteError> {
+    if entries.is_empty() {
+        return Err(DeleteError::EmptyBatch);
+    }
+    if entries.len() > limits.max_batch_size {
+        return Err(DeleteError::BatchTooLarge {
+            actual: entries.len(),
+            max: limits.max_batch_size,
+        });
+    }
+
+    let mut seen = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        let key = key_string(&entry.extract_key());
+        if !seen.insert(key.clone()) {
+            return Err(DeleteError::DuplicateKey { detail: key });
+        }
+    }
+
+    Ok(())
+}
+
+/// Renders a single-row `DELETE ... RETURNING` or multi-row `DELETE ... USING unnest(...) RETURNING`.
+pub fn render_delete<K: DeleteKey>(
+    entries: &[K],
+    returning_cols: &[&str],
+    limits: DeleteLimits,
+) -> Result<RenderedDelete, DeleteError> {
+    let meta = table_meta::<K>()?;
+    check_batch_preconditions(entries, limits)?;
+
+    let id_cols = K::identity_columns();
+    if id_cols.is_empty() {
+        return Err(DeleteError::SqlError(format!(
+            "model '{}' has no identity columns",
+            meta.table
+        )));
+    }
+    if returning_cols.is_empty() {
+        return Err(DeleteError::SqlError(format!(
+            "model '{}' has no RETURNING columns",
+            meta.table
+        )));
+    }
+
+    let mut sql = String::new();
+    let mut arguments = PgArguments::default();
+    let mut values = Vec::new();
+    let mut placeholders = 0usize;
+
+    if entries.len() == 1 {
+        let entry = &entries[0];
+        sql.push_str("DELETE FROM ");
+        push_identifier(&mut sql, meta.table);
+        sql.push_str(" WHERE ");
+
+        let before_id = values.len();
+        entry.bind_single_identity(&mut arguments, &mut values)?;
+        let bound_ids = values.len() - before_id;
+        if bound_ids != id_cols.len() {
+            return Err(DeleteError::KeyColumns {
+                expected: id_cols.len(),
+                actual: bound_ids,
+            });
+        }
+
+        for (idx, (col, _)) in id_cols.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(" AND ");
+            }
+            placeholders += 1;
+            push_identifier(&mut sql, col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+
+        if let Some(version_col) = meta.version {
+            if !entry.bind_single_version(&mut arguments, &mut values)? {
+                return Err(DeleteError::VersionColumns);
+            }
+            placeholders += 1;
+            sql.push_str(" AND ");
+            push_identifier(&mut sql, version_col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+
+        if placeholders > 65535 {
+            return Err(DeleteError::SqlError(
+                "delete exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+            ));
+        }
+
+        sql.push_str(" RETURNING ");
+        for (idx, col) in returning_cols.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(", ");
+            }
+            push_identifier(&mut sql, col);
+        }
+
+        return Ok(RenderedDelete {
+            sql,
+            arguments,
+            values,
+        });
+    }
+
+    let mut unnest_args = Vec::new();
+    let mut values_cols = Vec::new();
+    let mut where_clauses = Vec::new();
+
+    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+        let alias = format!("k_{idx}");
+        K::bind_identity_column(entries, idx, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
+        values_cols.push(quoted(&alias));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+    }
+
+    if let Some(version_col) = meta.version {
+        K::bind_version_column(entries, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::int8[]"));
+        values_cols.push(quoted("ver"));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(version_col), quoted("ver")));
+    }
+
+    if placeholders > 65535 {
+        return Err(DeleteError::SqlError(
+            "delete exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+        ));
+    }
+
+    let ret_sql: String = returning_cols
+        .iter()
+        .map(|c| format!("_t.{}", quoted(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    sql.push_str("DELETE FROM ");
+    push_identifier(&mut sql, meta.table);
+    sql.push_str(" AS _t USING unnest(");
+    sql.push_str(&unnest_args.join(", "));
+    sql.push_str(") AS _v(");
+    sql.push_str(&values_cols.join(", "));
+    sql.push_str(") WHERE ");
+    sql.push_str(&where_clauses.join(" AND "));
+    sql.push_str(" RETURNING ");
+    sql.push_str(&ret_sql);
+
+    Ok(RenderedDelete {
+        sql,
+        arguments,
+        values,
+    })
+}
+
+fn quoted(ident: &str) -> String {
+    let mut out = String::new();
+    push_identifier(&mut out, ident);
+    out
 }
 
 /// Everything a delete batch can be rejected for.
 #[derive(Debug)]
 pub enum DeleteError {
-    /// The generated key values do not match `TableMeta::primary_key`.
+    EmptyBatch,
+    BatchTooLarge { actual: usize, max: usize },
+    DuplicateKey { detail: String },
     KeyColumns { expected: usize, actual: usize },
-    /// `TableMeta::version` and `DeleteKey::version()` disagree.
     VersionColumns,
-    /// `TableMeta::tenant` and `TenantRow::tenant()` disagree.
     TenantColumns,
-    /// A delete model is a fragment or subquery and has no table.
     NotATable,
-    /// `rows_affected` was not exactly one on this entry.
-    NotDeleted { index: usize },
-    /// Encode, execute, savepoint or commit failure.
+    NotFound { detail: String },
+    VersionConflict { detail: String },
+    ForeignKeyViolation { detail: String },
+    SqlError(String),
     Sqlx(sqlx::Error),
 }
 
 impl fmt::Display for DeleteError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            DeleteError::EmptyBatch => {
+                formatter.write_str("delete request must contain at least one record")
+            }
+            DeleteError::BatchTooLarge { actual, max } => write!(
+                formatter,
+                "delete batch size {actual} exceeds maximum allowed {max}"
+            ),
+            DeleteError::DuplicateKey { detail } => {
+                write!(formatter, "duplicate key in delete request: {detail}")
+            }
             DeleteError::KeyColumns { expected, actual } => write!(
                 formatter,
                 "delete carries {actual} primary key values, the model has {expected}"
@@ -111,11 +541,16 @@ impl fmt::Display for DeleteError {
             }
             DeleteError::NotATable => formatter
                 .write_str("a delete batch needs a table model, not a fragment or subquery"),
-            DeleteError::NotDeleted { index } => write!(
-                formatter,
-                "delete entry {index} did not delete exactly one row; the row is missing or its \
-                 version changed, and the batch was rolled back"
-            ),
+            DeleteError::NotFound { detail } => {
+                write!(formatter, "delete target not found: {detail}")
+            }
+            DeleteError::VersionConflict { detail } => {
+                write!(formatter, "version conflict while deleting: {detail}")
+            }
+            DeleteError::ForeignKeyViolation { detail } => {
+                write!(formatter, "foreign key violation: {detail}")
+            }
+            DeleteError::SqlError(msg) => write!(formatter, "delete SQL error: {msg}"),
             DeleteError::Sqlx(error) => error.fmt(formatter),
         }
     }
@@ -133,81 +568,5 @@ impl std::error::Error for DeleteError {
 impl From<sqlx::Error> for DeleteError {
     fn from(error: sqlx::Error) -> Self {
         DeleteError::Sqlx(error)
-    }
-}
-
-fn render_entry<K: DeleteKey>(meta: &TableMeta, key: &K) -> Result<RenderedDelete, DeleteError> {
-    let key_values = key.key();
-    if key_values.len() != meta.primary_key.len() {
-        return Err(DeleteError::KeyColumns {
-            expected: meta.primary_key.len(),
-            actual: key_values.len(),
-        });
-    }
-
-    let expected_version = match (meta.version, key.version()) {
-        (Some(_), Some(version)) => Some(version),
-        (None, None) => None,
-        _ => return Err(DeleteError::VersionColumns),
-    };
-
-    let mut renderer = DeleteRenderer::default();
-
-    renderer.sql.push_str("DELETE FROM ");
-    push_identifier(&mut renderer.sql, meta.table);
-    renderer.sql.push_str(" WHERE ");
-
-    for (position, (column, value)) in meta.primary_key.iter().zip(key_values).enumerate() {
-        if position > 0 {
-            renderer.sql.push_str(" AND ");
-        }
-
-        push_identifier(&mut renderer.sql, column);
-        renderer.sql.push_str(" = ");
-        renderer.push(value)?;
-    }
-
-    if let Some(tenant_column) = meta.tenant
-        && !meta.primary_key.contains(&tenant_column)
-    {
-        let tenant = key.tenant().ok_or(DeleteError::TenantColumns)?;
-
-        renderer.sql.push_str(" AND ");
-        push_identifier(&mut renderer.sql, tenant_column);
-        renderer.sql.push_str(" = ");
-        renderer.push(tenant)?;
-    }
-
-    if let (Some(version), Some(expected)) = (meta.version, expected_version) {
-        renderer.sql.push_str(" AND ");
-        push_identifier(&mut renderer.sql, version);
-        renderer.sql.push_str(" = ");
-        renderer.push(expected)?;
-    }
-
-    Ok(RenderedDelete {
-        sql: renderer.sql,
-        arguments: renderer.arguments,
-        values: renderer.values,
-    })
-}
-
-#[derive(Default)]
-struct DeleteRenderer {
-    sql: String,
-    arguments: PgArguments,
-    values: Vec<serde_json::Value>,
-    placeholders: usize,
-}
-
-impl DeleteRenderer {
-    fn push(&mut self, value: &dyn Bind) -> Result<(), DeleteError> {
-        self.placeholders += 1;
-        self.sql.push('$');
-        self.sql.push_str(&self.placeholders.to_string());
-        value.bind(&mut self.arguments)?;
-        self.values.push(value.as_json());
-
-        Ok(())
     }
 }

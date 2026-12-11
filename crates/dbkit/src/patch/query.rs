@@ -1,43 +1,117 @@
-//! Applying a batch of patches: one `UPDATE` per entry, all in one transaction.
+//! Applying a batch of patches: single-row `UPDATE` or set-based `UPDATE ... FROM unnest(...)` with `RETURNING`.
 
 use crate::Meta;
 use crate::Model;
 use crate::TableMeta;
-use crate::query::Bind;
+use crate::batch::ColPresence;
+use crate::batch::PgConstraintError;
+use crate::batch::classify_pg_error;
+use crate::batch::is_array_pg_type;
+use crate::batch::key_string;
 use crate::query::render::push_identifier;
+use serde::Serialize;
 use sqlx::Acquire;
+use sqlx::Arguments;
 use sqlx::AssertSqlSafe;
+use sqlx::FromRow;
 use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
+use sqlx::postgres::PgRow;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 
-/// One written column of a patch or an insert. `None` means SQL `NULL`.
-#[derive(Debug, Clone, Copy)]
-pub struct Assignment<'a> {
-    pub column: &'static str,
-    pub value: Option<&'a dyn Bind>,
+/// Safety bounds applied to batch patches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchLimits {
+    pub max_batch_size: usize,
 }
 
-/// The update view of a patch from `#[derive(DbPatch)]`; it pairs with `TableMeta::primary_key` and `version`.
-pub trait PatchRow: crate::TenantRow {
+impl Default for PatchLimits {
+    fn default() -> Self {
+        Self {
+            max_batch_size: 1000,
+        }
+    }
+}
+
+/// Metadata describing a patchable column included in `UPDATE` statements for a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchColumnSpec {
+    pub name: &'static str,
+    pub pg_type: &'static str,
+    pub nullable: bool,
+    pub is_updated_at: bool,
+    pub updated_at_default_sql: Option<&'static str>,
+}
+
+/// The update contract of a patch from `#[derive(DbPatch)]`.
+pub trait PatchRow: crate::TenantRow + Sized {
     type Model: Model;
+    type Key: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
+    type Result: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
 
-    /// Changed business columns, in declaration order.
-    fn assignments(&self) -> Vec<Assignment<'_>>;
+    fn patch_columns() -> Vec<PatchColumnSpec>;
 
-    /// Primary key values, in `TableMeta::primary_key` order.
-    fn key(&self) -> Vec<&dyn Bind>;
+    fn identity_columns() -> Vec<(&'static str, &'static str)>;
 
-    /// The version the update expects, when the model has one.
-    fn version(&self) -> Option<&dyn Bind>;
+    fn extract_key(&self) -> Self::Key;
+
+    fn key_from_result(result: &Self::Result) -> Self::Key;
+
+    fn key_from_model(model: &Self::Model) -> Self::Key;
+
+    fn cell_presences(&self) -> Vec<bool>;
+
+    fn has_invalid_null(&self) -> Option<&'static str>;
+
+    fn bind_single_cell(
+        &self,
+        col_idx: usize,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
+    fn bind_single_identity(
+        &self,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_single_version(
+        &self,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
+    fn bind_identity_column(
+        entries: &[Self],
+        col_idx: usize,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_version_column(
+        entries: &[Self],
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_patch_column(
+        entries: &[Self],
+        col_idx: usize,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
 }
 
-/// A batch of patches: one `UPDATE` per entry in one transaction, and every entry must update exactly one row.
+/// A batch of patches executed in one transaction, returning `PK`/`PKV` or full rows in input order.
 pub struct PatchQuery<P: PatchRow> {
     entries: Vec<P>,
+    limits: PatchLimits,
 }
 
-/// One rendered `UPDATE` of a patch entry.
+/// One rendered `UPDATE ... RETURNING` statement of a patch batch.
 #[derive(Debug)]
 pub struct RenderedPatch {
     pub sql: String,
@@ -50,71 +124,608 @@ impl<P: PatchRow> PatchQuery<P> {
     pub fn new(entries: impl IntoIterator<Item = P>) -> Self {
         Self {
             entries: entries.into_iter().collect(),
+            limits: PatchLimits::default(),
         }
     }
 
-    /// One statement per entry, in entry order.
-    pub fn render(&self) -> Result<Vec<RenderedPatch>, PatchError> {
-        let meta = match P::Model::meta() {
-            Meta::Table(meta) => meta,
-            Meta::SubQuery(_) | Meta::Fragment(_) => return Err(PatchError::NotATable),
-        };
-
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(index, patch)| render_entry(meta, patch, index))
-            .collect()
+    pub fn with_limits(mut self, limits: PatchLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
-    /// Renders first, then runs one transaction (`&mut Transaction` nests a savepoint); a failure rolls all back.
-    pub async fn execute<'c, A>(self, acquirer: A) -> Result<(), PatchError>
+    /// Renders the `UPDATE ... RETURNING` statement returning `P::Result` (`PKV` or `PK`).
+    pub fn render(&self) -> Result<RenderedPatch, PatchError> {
+        let meta = table_meta::<P>()?;
+        let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
+        if let Some(version) = meta.version {
+            returning.push(version);
+        }
+        render_patch(&self.entries, &returning, self.limits)
+    }
+
+    /// Renders the `UPDATE ... RETURNING` statement returning all model columns.
+    pub fn render_returning(&self) -> Result<RenderedPatch, PatchError> {
+        let meta = table_meta::<P>()?;
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name()).collect();
+        render_patch(&self.entries, &returning, self.limits)
+    }
+
+    /// Executes the patch batch in one transaction and returns `P::Result` in input order.
+    pub async fn execute<'c, A>(self, acquirer: A) -> Result<Vec<P::Result>, PatchError>
     where
         A: Acquire<'c, Database = Postgres>,
     {
-        let statements = self.render()?;
-        let mut transaction = acquirer.begin().await?;
+        let meta = table_meta::<P>()?;
+        let rendered = self.render()?;
+        let expected_keys: Vec<String> = self
+            .entries
+            .iter()
+            .map(|e| key_string(&e.extract_key()))
+            .collect();
+        execute_plan(
+            acquirer,
+            meta,
+            &self.entries,
+            rendered,
+            &expected_keys,
+            |row| {
+                let res = P::Result::from_row(row)?;
+                let key = key_string(&P::key_from_result(&res));
+                Ok((key, res))
+            },
+        )
+        .await
+    }
 
-        for (index, statement) in statements.into_iter().enumerate() {
-            let result = sqlx::query_with(AssertSqlSafe(statement.sql), statement.arguments)
-                .execute(&mut *transaction)
+    /// Executes a single-row patch and returns its `P::Result`.
+    pub async fn execute_one<'c, A>(self, acquirer: A) -> Result<P::Result, PatchError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+    {
+        let mut results = self.execute(acquirer).await?;
+        results
+            .pop()
+            .ok_or_else(|| PatchError::SqlError("patch_one returned no result".to_owned()))
+    }
+
+    /// Executes the patch batch and returns full `P::Model` rows in input order.
+    pub async fn execute_returning<'c, A>(self, acquirer: A) -> Result<Vec<P::Model>, PatchError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+        P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        let meta = table_meta::<P>()?;
+        let rendered = self.render_returning()?;
+        let expected_keys: Vec<String> = self
+            .entries
+            .iter()
+            .map(|e| key_string(&e.extract_key()))
+            .collect();
+        execute_plan(
+            acquirer,
+            meta,
+            &self.entries,
+            rendered,
+            &expected_keys,
+            |row| {
+                let model = P::Model::from_row(row)?;
+                let key = key_string(&P::key_from_model(&model));
+                Ok((key, model))
+            },
+        )
+        .await
+    }
+
+    /// Executes a single-row patch and returns the full updated `P::Model` row.
+    pub async fn execute_one_returning<'c, A>(self, acquirer: A) -> Result<P::Model, PatchError>
+    where
+        A: Acquire<'c, Database = Postgres>,
+        P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        let mut rows = self.execute_returning(acquirer).await?;
+        rows.pop()
+            .ok_or_else(|| PatchError::SqlError("patch_one_returning returned no row".to_owned()))
+    }
+}
+
+fn table_meta<P: PatchRow>() -> Result<&'static TableMeta, PatchError> {
+    match P::Model::meta() {
+        Meta::Table(meta) => Ok(meta),
+        Meta::SubQuery(_) | Meta::Fragment(_) => Err(PatchError::NotATable),
+    }
+}
+
+async fn execute_plan<'c, A, P, R>(
+    acquirer: A,
+    meta: &'static TableMeta,
+    entries: &[P],
+    rendered: RenderedPatch,
+    expected_keys: &[String],
+    decode_row: impl Fn(&PgRow) -> Result<(String, R), sqlx::Error>,
+) -> Result<Vec<R>, PatchError>
+where
+    A: Acquire<'c, Database = Postgres>,
+    P: PatchRow,
+{
+    let mut transaction = acquirer.begin().await?;
+    let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
+        .fetch_all(&mut *transaction)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            return Err(match classify_pg_error(&error) {
+                Some(PgConstraintError::UniqueViolation(msg)) => {
+                    PatchError::Conflict { detail: msg }
+                }
+                Some(PgConstraintError::ForeignKeyViolation(msg)) => {
+                    PatchError::ForeignKeyViolation { detail: msg }
+                }
+                None => PatchError::Sqlx(error),
+            });
+        }
+    };
+
+    let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let (key, val) = decode_row(row)?;
+        returned.insert(key, val);
+    }
+
+    if returned.len() == expected_keys.len() {
+        let mut ordered = Vec::with_capacity(expected_keys.len());
+        for key in expected_keys {
+            let val = returned.remove(key).ok_or_else(|| {
+                PatchError::SqlError(format!("patch RETURNING missing expected key {key}"))
+            })?;
+            ordered.push(val);
+        }
+        transaction.commit().await?;
+        return Ok(ordered);
+    }
+
+    let missing_indices: Vec<usize> = expected_keys
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| !returned.contains_key(key.as_str()))
+        .map(|(idx, _)| idx)
+        .collect();
+    let missing_detail = missing_indices
+        .iter()
+        .map(|&idx| expected_keys[idx].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if meta.version.is_some() {
+        let id_cols = P::identity_columns();
+        if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+            let mut select_sql = String::new();
+            for (idx, col) in meta.primary_key.iter().enumerate() {
+                if idx > 0 {
+                    select_sql.push_str(", ");
+                }
+                push_identifier(&mut select_sql, col);
+            }
+            let mut table_sql = String::new();
+            push_identifier(&mut table_sql, meta.table);
+
+            let mut args = PgArguments::default();
+            let mut dummy = Vec::new();
+            let diag_sql = if missing_indices.len() == 1 {
+                entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
+                let mut where_sql = String::new();
+                for (idx, (col, _)) in id_cols.iter().enumerate() {
+                    if idx > 0 {
+                        where_sql.push_str(" AND ");
+                    }
+                    push_identifier(&mut where_sql, col);
+                    where_sql.push_str(&format!(" = ${}", idx + 1));
+                }
+                format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
+            } else if id_cols.len() == 1 {
+                P::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
+                let mut col_sql = String::new();
+                push_identifier(&mut col_sql, id_cols[0].0);
+                format!(
+                    "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
+                    id_cols[0].1
+                )
+            } else {
+                let mut col_list = String::new();
+                let mut unnest_args = String::new();
+                for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                    if idx > 0 {
+                        col_list.push_str(", ");
+                        unnest_args.push_str(", ");
+                    }
+                    push_identifier(&mut col_list, col);
+                    P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                    unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                }
+                format!(
+                    "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * FROM \
+                     unnest({unnest_args}))"
+                )
+            };
+
+            let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
+                .fetch_all(&mut *transaction)
                 .await?;
+            let existing_keys: HashSet<String> = existing
+                .iter()
+                .map(|row| {
+                    let pk = P::Key::from_row(row)?;
+                    Ok(key_string(&pk))
+                })
+                .collect::<Result<_, sqlx::Error>>()?;
+            if missing_indices
+                .iter()
+                .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+            {
+                return Err(PatchError::VersionConflict {
+                    detail: missing_detail,
+                });
+            }
+        }
+    }
 
-            if result.rows_affected() != 1 {
-                return Err(PatchError::NotUpdated { index });
+    Err(PatchError::NotFound {
+        detail: missing_detail,
+    })
+}
+
+/// Validates batch preconditions: non-empty, `max_batch_size`, no duplicate keys, non-empty patches, valid nulls.
+pub fn check_batch_preconditions<P: PatchRow>(
+    entries: &[P],
+    limits: PatchLimits,
+) -> Result<(), PatchError> {
+    if entries.is_empty() {
+        return Err(PatchError::EmptyBatch);
+    }
+    if entries.len() > limits.max_batch_size {
+        return Err(PatchError::BatchTooLarge {
+            actual: entries.len(),
+            max: limits.max_batch_size,
+        });
+    }
+
+    let mut seen = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(column) = entry.has_invalid_null() {
+            return Err(PatchError::NullForNonNullable { column });
+        }
+        let key = key_string(&entry.extract_key());
+        if !seen.insert(key.clone()) {
+            return Err(PatchError::DuplicateKey { detail: key });
+        }
+        if !entry.cell_presences().into_iter().any(|present| present) {
+            return Err(PatchError::EmptyPatch { detail: key });
+        }
+    }
+
+    Ok(())
+}
+
+/// Renders a single-row `UPDATE ... RETURNING` or multi-row `UPDATE ... FROM unnest(...) RETURNING`.
+pub fn render_patch<P: PatchRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: PatchLimits,
+) -> Result<RenderedPatch, PatchError> {
+    let meta = table_meta::<P>()?;
+    check_batch_preconditions(entries, limits)?;
+
+    let id_cols = P::identity_columns();
+    let patch_cols = P::patch_columns();
+    if id_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no identity columns",
+            meta.table
+        )));
+    }
+    if patch_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no patchable columns",
+            meta.table
+        )));
+    }
+    if returning_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no RETURNING columns",
+            meta.table
+        )));
+    }
+
+    let mut sql = String::new();
+    let mut arguments = PgArguments::default();
+    let mut values = Vec::new();
+    let mut placeholders = 0usize;
+
+    if entries.len() == 1 {
+        let entry = &entries[0];
+        let presences = entry.cell_presences();
+        if presences.len() != patch_cols.len() {
+            return Err(PatchError::SqlError(format!(
+                "encoded patch length {} does not match patch column count {}",
+                presences.len(),
+                patch_cols.len()
+            )));
+        }
+
+        sql.push_str("UPDATE ");
+        push_identifier(&mut sql, meta.table);
+        sql.push_str(" SET ");
+
+        let mut first_set = true;
+        for (col_idx, spec) in patch_cols.iter().enumerate() {
+            if presences[col_idx] {
+                if !first_set {
+                    sql.push_str(", ");
+                }
+                first_set = false;
+                push_identifier(&mut sql, spec.name);
+                sql.push_str(" = ");
+                if entry.bind_single_cell(col_idx, &mut arguments, &mut values)? {
+                    placeholders += 1;
+                    sql.push('$');
+                    sql.push_str(&placeholders.to_string());
+                } else {
+                    sql.push_str("NULL");
+                }
+            } else if spec.is_updated_at {
+                if !first_set {
+                    sql.push_str(", ");
+                }
+                first_set = false;
+                push_identifier(&mut sql, spec.name);
+                sql.push_str(" = ");
+                sql.push_str(spec.updated_at_default_sql.unwrap_or("now()"));
             }
         }
 
-        transaction.commit().await?;
+        if let Some(version_col) = meta.version {
+            if !first_set {
+                sql.push_str(", ");
+            }
+            push_identifier(&mut sql, version_col);
+            sql.push_str(" = ");
+            push_identifier(&mut sql, version_col);
+            sql.push_str(" + 1");
+        }
 
-        Ok(())
+        sql.push_str(" WHERE ");
+        let before_id = values.len();
+        entry.bind_single_identity(&mut arguments, &mut values)?;
+        let bound_ids = values.len() - before_id;
+        if bound_ids != id_cols.len() {
+            return Err(PatchError::KeyColumns {
+                expected: id_cols.len(),
+                actual: bound_ids,
+            });
+        }
+        for (idx, (col, _)) in id_cols.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(" AND ");
+            }
+            placeholders += 1;
+            push_identifier(&mut sql, col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+
+        if let Some(version_col) = meta.version {
+            if !entry.bind_single_version(&mut arguments, &mut values)? {
+                return Err(PatchError::VersionColumns);
+            }
+            placeholders += 1;
+            sql.push_str(" AND ");
+            push_identifier(&mut sql, version_col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+
+        if placeholders > 65535 {
+            return Err(PatchError::SqlError(
+                "patch exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+            ));
+        }
+
+        sql.push_str(" RETURNING ");
+        for (idx, col) in returning_cols.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(", ");
+            }
+            push_identifier(&mut sql, col);
+        }
+
+        return Ok(RenderedPatch {
+            sql,
+            arguments,
+            values,
+        });
     }
+
+    let row_presences: Vec<Vec<bool>> = entries.iter().map(PatchRow::cell_presences).collect();
+    let col_presences: Vec<ColPresence> = (0..patch_cols.len())
+        .map(|col_idx| {
+            let has_present = row_presences.iter().any(|r| r[col_idx]);
+            let has_absent = row_presences.iter().any(|r| !r[col_idx]);
+            match (has_present, has_absent) {
+                (false, _) => ColPresence::AllAbsent,
+                (true, false) => ColPresence::AllPresent,
+                (true, true) => ColPresence::Mixed,
+            }
+        })
+        .collect();
+
+    let mut unnest_args = Vec::new();
+    let mut values_cols = Vec::new();
+    let mut set_clauses = Vec::new();
+    let mut where_clauses = Vec::new();
+
+    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+        let alias = format!("k_{idx}");
+        P::bind_identity_column(entries, idx, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
+        values_cols.push(quoted(&alias));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+    }
+
+    if let Some(version_col) = meta.version {
+        P::bind_version_column(entries, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::int8[]"));
+        values_cols.push(quoted("ver"));
+        set_clauses.push(format!(
+            "{} = _t.{} + 1",
+            quoted(version_col),
+            quoted(version_col)
+        ));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(version_col), quoted("ver")));
+    }
+
+    for (col_idx, (spec, presence)) in patch_cols.iter().zip(col_presences).enumerate() {
+        match presence {
+            ColPresence::AllAbsent => {
+                if spec.is_updated_at {
+                    let def_sql = spec.updated_at_default_sql.unwrap_or("now()");
+                    set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
+                }
+            }
+            ColPresence::AllPresent => {
+                let v_alias = format!("v_{col_idx}");
+                P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
+                placeholders += 1;
+                let bind_ty = if is_array_pg_type(spec.pg_type) {
+                    "text"
+                } else {
+                    spec.pg_type
+                };
+                unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
+                values_cols.push(quoted(&v_alias));
+                let val_expr = if is_array_pg_type(spec.pg_type) {
+                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                } else {
+                    format!("_v.{}", quoted(&v_alias))
+                };
+                set_clauses.push(format!("{} = {val_expr}", quoted(spec.name)));
+            }
+            ColPresence::Mixed => {
+                let m_alias = format!("m_{col_idx}");
+                let v_alias = format!("v_{col_idx}");
+                let mask: Vec<bool> = row_presences.iter().map(|r| r[col_idx]).collect();
+                values.push(serde_json::to_value(&mask).expect("bool slice serializes"));
+                arguments.add(mask).map_err(sqlx::Error::Encode)?;
+                placeholders += 1;
+                unnest_args.push(format!("${placeholders}::boolean[]"));
+                values_cols.push(quoted(&m_alias));
+
+                P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
+                placeholders += 1;
+                let bind_ty = if is_array_pg_type(spec.pg_type) {
+                    "text"
+                } else {
+                    spec.pg_type
+                };
+                unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
+                values_cols.push(quoted(&v_alias));
+
+                let val_expr = if is_array_pg_type(spec.pg_type) {
+                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                } else {
+                    format!("_v.{}", quoted(&v_alias))
+                };
+                let else_expr = if spec.is_updated_at {
+                    spec.updated_at_default_sql.unwrap_or("now()").to_owned()
+                } else {
+                    format!("_t.{}", quoted(spec.name))
+                };
+                set_clauses.push(format!(
+                    "{} = CASE WHEN _v.{} THEN {val_expr} ELSE {else_expr} END",
+                    quoted(spec.name),
+                    quoted(&m_alias),
+                ));
+            }
+        }
+    }
+
+    if placeholders > 65535 {
+        return Err(PatchError::SqlError(
+            "patch exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+        ));
+    }
+
+    let ret_sql: String = returning_cols
+        .iter()
+        .map(|c| format!("_t.{}", quoted(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    sql.push_str("UPDATE ");
+    push_identifier(&mut sql, meta.table);
+    sql.push_str(" AS _t SET ");
+    sql.push_str(&set_clauses.join(", "));
+    sql.push_str(" FROM unnest(");
+    sql.push_str(&unnest_args.join(", "));
+    sql.push_str(") AS _v(");
+    sql.push_str(&values_cols.join(", "));
+    sql.push_str(") WHERE ");
+    sql.push_str(&where_clauses.join(" AND "));
+    sql.push_str(" RETURNING ");
+    sql.push_str(&ret_sql);
+
+    Ok(RenderedPatch {
+        sql,
+        arguments,
+        values,
+    })
+}
+
+fn quoted(ident: &str) -> String {
+    let mut out = String::new();
+    push_identifier(&mut out, ident);
+    out
 }
 
 /// Everything a patch batch can be rejected for.
 #[derive(Debug)]
 pub enum PatchError {
-    /// An entry has no changed business column.
-    Empty { index: usize },
-    /// The generated key values do not match `TableMeta::primary_key`.
+    EmptyBatch,
+    BatchTooLarge { actual: usize, max: usize },
+    DuplicateKey { detail: String },
+    EmptyPatch { detail: String },
+    NullForNonNullable { column: &'static str },
     KeyColumns { expected: usize, actual: usize },
-    /// `TableMeta::version` and `PatchRow::version()` disagree.
     VersionColumns,
-    /// `TableMeta::tenant` and `TenantRow::tenant()` disagree.
     TenantColumns,
-    /// A patch model is a fragment or subquery and has no table.
     NotATable,
-    /// `rows_affected` was not exactly one on this entry.
-    NotUpdated { index: usize },
-    /// Encode, execute, savepoint or commit failure.
+    NotFound { detail: String },
+    VersionConflict { detail: String },
+    Conflict { detail: String },
+    ForeignKeyViolation { detail: String },
+    SqlError(String),
     Sqlx(sqlx::Error),
 }
 
 impl fmt::Display for PatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PatchError::Empty { index } => {
-                write!(formatter, "patch entry {index} changes no column")
+            PatchError::EmptyBatch => {
+                formatter.write_str("patch request must contain at least one record")
+            }
+            PatchError::BatchTooLarge { actual, max } => write!(
+                formatter,
+                "patch batch size {actual} exceeds maximum allowed {max}"
+            ),
+            PatchError::DuplicateKey { detail } => {
+                write!(formatter, "duplicate key in patch request: {detail}")
+            }
+            PatchError::EmptyPatch { detail } => {
+                write!(formatter, "patch entry for {detail} changes no column")
+            }
+            PatchError::NullForNonNullable { column } => {
+                write!(formatter, "non-nullable column `{column}` cannot be null")
             }
             PatchError::KeyColumns { expected, actual } => write!(
                 formatter,
@@ -127,11 +738,17 @@ impl fmt::Display for PatchError {
             PatchError::NotATable => {
                 formatter.write_str("a patch batch needs a table model, not a fragment or subquery")
             }
-            PatchError::NotUpdated { index } => write!(
-                formatter,
-                "patch entry {index} did not update exactly one row; the row is missing or its \
-                 version changed"
-            ),
+            PatchError::NotFound { detail } => {
+                write!(formatter, "patch target not found: {detail}")
+            }
+            PatchError::VersionConflict { detail } => {
+                write!(formatter, "version conflict while patching: {detail}")
+            }
+            PatchError::Conflict { detail } => write!(formatter, "patch conflict: {detail}"),
+            PatchError::ForeignKeyViolation { detail } => {
+                write!(formatter, "foreign key violation: {detail}")
+            }
+            PatchError::SqlError(msg) => write!(formatter, "patch SQL error: {msg}"),
             PatchError::Sqlx(error) => error.fmt(formatter),
         }
     }
@@ -149,119 +766,5 @@ impl std::error::Error for PatchError {
 impl From<sqlx::Error> for PatchError {
     fn from(error: sqlx::Error) -> Self {
         PatchError::Sqlx(error)
-    }
-}
-
-fn render_entry<P: PatchRow>(
-    meta: &TableMeta,
-    patch: &P,
-    index: usize,
-) -> Result<RenderedPatch, PatchError> {
-    let assignments = patch.assignments();
-    if assignments.is_empty() {
-        return Err(PatchError::Empty { index });
-    }
-
-    let key = patch.key();
-    if key.len() != meta.primary_key.len() {
-        return Err(PatchError::KeyColumns {
-            expected: meta.primary_key.len(),
-            actual: key.len(),
-        });
-    }
-
-    let expected_version = match (meta.version, patch.version()) {
-        (Some(_), Some(version)) => Some(version),
-        (None, None) => None,
-        _ => return Err(PatchError::VersionColumns),
-    };
-
-    let mut renderer = PatchRenderer::default();
-
-    renderer.sql.push_str("UPDATE ");
-    push_identifier(&mut renderer.sql, meta.table);
-    renderer.sql.push_str(" SET ");
-
-    for (position, assignment) in assignments.iter().enumerate() {
-        if position > 0 {
-            renderer.sql.push_str(", ");
-        }
-
-        push_identifier(&mut renderer.sql, assignment.column);
-        renderer.sql.push_str(" = ");
-        match assignment.value {
-            Some(value) => renderer.push(value)?,
-            None => renderer.sql.push_str("NULL"),
-        }
-    }
-
-    if let Some(version) = meta.version {
-        renderer.sql.push_str(", ");
-        push_identifier(&mut renderer.sql, version);
-        renderer.sql.push_str(" = ");
-        push_identifier(&mut renderer.sql, version);
-        renderer.sql.push_str(" + 1");
-    }
-
-    if let Some(updated_at) = meta.updated_at {
-        renderer.sql.push_str(", ");
-        push_identifier(&mut renderer.sql, updated_at);
-        renderer.sql.push_str(" = now()");
-    }
-
-    renderer.sql.push_str(" WHERE ");
-
-    for (position, (column, value)) in meta.primary_key.iter().zip(key).enumerate() {
-        if position > 0 {
-            renderer.sql.push_str(" AND ");
-        }
-
-        push_identifier(&mut renderer.sql, column);
-        renderer.sql.push_str(" = ");
-        renderer.push(value)?;
-    }
-
-    if let Some(tenant_column) = meta.tenant
-        && !meta.primary_key.contains(&tenant_column)
-    {
-        let tenant = patch.tenant().ok_or(PatchError::TenantColumns)?;
-
-        renderer.sql.push_str(" AND ");
-        push_identifier(&mut renderer.sql, tenant_column);
-        renderer.sql.push_str(" = ");
-        renderer.push(tenant)?;
-    }
-
-    if let (Some(version), Some(expected)) = (meta.version, expected_version) {
-        renderer.sql.push_str(" AND ");
-        push_identifier(&mut renderer.sql, version);
-        renderer.sql.push_str(" = ");
-        renderer.push(expected)?;
-    }
-
-    Ok(RenderedPatch {
-        sql: renderer.sql,
-        arguments: renderer.arguments,
-        values: renderer.values,
-    })
-}
-
-#[derive(Default)]
-struct PatchRenderer {
-    sql: String,
-    arguments: PgArguments,
-    values: Vec<serde_json::Value>,
-    placeholders: usize,
-}
-
-impl PatchRenderer {
-    fn push(&mut self, value: &dyn Bind) -> Result<(), PatchError> {
-        self.placeholders += 1;
-        self.sql.push('$');
-        self.sql.push_str(&self.placeholders.to_string());
-        value.bind(&mut self.arguments)?;
-        self.values.push(value.as_json());
-
-        Ok(())
     }
 }

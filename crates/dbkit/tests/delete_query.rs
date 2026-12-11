@@ -54,24 +54,23 @@ fn id(number: u128) -> Uuid {
 
 #[test]
 fn a_versioned_key_renders_key_and_version_predicates() {
-    let rendered = Widget::delete([WidgetPKV {
+    let rendered = Widget::delete([WidgetDelete {
         id: id(1),
         version: 3,
     }])
     .render()
     .unwrap();
 
-    assert_eq!(rendered.len(), 1);
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"version\" = $2"
+        rendered.sql,
+        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"version\" = $2 RETURNING \"id\""
     );
-    assert_eq!(rendered[0].values, vec![json!(id(1)), json!(3)]);
+    assert_eq!(rendered.values, vec![json!(id(1)), json!(3)]);
 }
 
 #[test]
 fn a_composite_key_keeps_declaration_order() {
-    let key = TranslationPKV {
+    let key = TranslationDelete {
         lang: "en".to_owned(),
         key: "greeting".to_owned(),
         version: 2,
@@ -80,44 +79,45 @@ fn a_composite_key_keeps_declaration_order() {
     let rendered = Translation::delete([key]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"translation\" WHERE \"lang\" = $1 AND \"key\" = $2 AND \"version\" = $3"
+        rendered.sql,
+        "DELETE FROM \"translation\" WHERE \"lang\" = $1 AND \"key\" = $2 AND \"version\" = $3 \
+         RETURNING \"lang\", \"key\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![json!("en"), json!("greeting"), json!(2)]
     );
 }
 
 #[test]
 fn a_model_without_version_deletes_by_key_only() {
-    let rendered = AppendOnly::delete([AppendOnlyPKV { id: id(1) }])
+    let rendered = AppendOnly::delete([AppendOnlyDelete { id: id(1) }])
         .render()
         .unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"append_only\" WHERE \"id\" = $1"
+        rendered.sql,
+        "DELETE FROM \"append_only\" WHERE \"id\" = $1 RETURNING \"id\""
     );
-    assert_eq!(rendered[0].values, vec![json!(id(1))]);
+    assert_eq!(rendered.values, vec![json!(id(1))]);
 
-    let key: AppendOnlyPK = AppendOnlyPKV { id: id(1) };
+    let key: AppendOnlyPK = AppendOnlyDelete { id: id(1) };
     let rendered = AppendOnly::delete([key]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"append_only\" WHERE \"id\" = $1"
+        rendered.sql,
+        "DELETE FROM \"append_only\" WHERE \"id\" = $1 RETURNING \"id\""
     );
 }
 
 #[test]
-fn every_entry_is_its_own_statement() {
+fn multi_row_batch_renders_unnest_statement() {
     let rendered = Widget::delete([
-        WidgetPKV {
+        WidgetDelete {
             id: id(1),
             version: 0,
         },
-        WidgetPKV {
+        WidgetDelete {
             id: id(2),
             version: 4,
         },
@@ -125,22 +125,16 @@ fn every_entry_is_its_own_statement() {
     .render()
     .unwrap();
 
-    assert_eq!(rendered.len(), 2);
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"version\" = $2"
+        rendered.sql,
+        "DELETE FROM \"widget\" AS _t USING unnest($1::uuid[], $2::int8[]) AS _v(\"k_0\", \
+         \"ver\") WHERE _t.\"id\" = _v.\"k_0\" AND _t.\"version\" = _v.\"ver\" RETURNING _t.\"id\""
     );
-    assert_eq!(
-        rendered[1].sql,
-        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"version\" = $2"
-    );
-    assert_eq!(rendered[0].values, vec![json!(id(1)), json!(0)]);
-    assert_eq!(rendered[1].values, vec![json!(id(2)), json!(4)]);
 }
 
 #[test]
-fn an_empty_batch_renders_nothing() {
-    let rendered = Widget::delete([]).render().unwrap();
+fn an_empty_batch_is_rejected() {
+    let error = Widget::delete([]).render().unwrap_err();
 
-    assert!(rendered.is_empty());
+    assert!(matches!(error, dbkit::DeleteError::EmptyBatch), "{error}");
 }

@@ -12,6 +12,7 @@ mod derive_columns;
 mod derive_delete;
 mod derive_insert;
 mod derive_keys;
+mod derive_merge;
 mod derive_patch;
 mod derive_projection;
 mod derive_select;
@@ -45,6 +46,17 @@ pub fn derive_db_patch(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
 
     match derive_patch::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `<Model>Merge` and `Model::merge` for PostgreSQL `MERGE` upserts.
+#[proc_macro_derive(DbMerge, attributes(db))]
+pub fn derive_db_merge(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as DeriveInput);
+
+    match derive_merge::expand(&input) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

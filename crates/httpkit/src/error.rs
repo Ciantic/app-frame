@@ -203,15 +203,38 @@ impl From<dbkit::InsertError> for ApiError {
 impl From<dbkit::PatchError> for ApiError {
     fn from(error: dbkit::PatchError) -> Self {
         match error {
-            dbkit::PatchError::Empty { .. } => Self::bad_request("a patch changes no column"),
-            dbkit::PatchError::NotUpdated { .. } => Self::conflict(
-                "a patch did not update exactly one row; the row is missing or its version changed",
-            ),
+            dbkit::PatchError::EmptyBatch
+            | dbkit::PatchError::BatchTooLarge { .. }
+            | dbkit::PatchError::DuplicateKey { .. }
+            | dbkit::PatchError::EmptyPatch { .. }
+            | dbkit::PatchError::NullForNonNullable { .. } => Self::bad_request(error.to_string()),
+            dbkit::PatchError::NotFound { .. } => Self::NotFound,
+            dbkit::PatchError::VersionConflict { .. }
+            | dbkit::PatchError::Conflict { .. }
+            | dbkit::PatchError::ForeignKeyViolation { .. } => Self::conflict(error.to_string()),
             dbkit::PatchError::KeyColumns { .. }
             | dbkit::PatchError::VersionColumns
             | dbkit::PatchError::TenantColumns
-            | dbkit::PatchError::NotATable => Self::internal(error),
+            | dbkit::PatchError::NotATable
+            | dbkit::PatchError::SqlError(_) => Self::internal(error),
             dbkit::PatchError::Sqlx(error) => Self::from(error),
+        }
+    }
+}
+
+impl From<dbkit::MergeError> for ApiError {
+    fn from(error: dbkit::MergeError) -> Self {
+        match error {
+            dbkit::MergeError::EmptyBatch
+            | dbkit::MergeError::BatchTooLarge { .. }
+            | dbkit::MergeError::DuplicateKey { .. }
+            | dbkit::MergeError::NullForNonNullable { .. } => Self::bad_request(error.to_string()),
+            dbkit::MergeError::NotFound { .. } => Self::NotFound,
+            dbkit::MergeError::VersionConflict { .. }
+            | dbkit::MergeError::Conflict { .. }
+            | dbkit::MergeError::ForeignKeyViolation { .. } => Self::conflict(error.to_string()),
+            dbkit::MergeError::NotATable | dbkit::MergeError::SqlError(_) => Self::internal(error),
+            dbkit::MergeError::Sqlx(error) => Self::from(error),
         }
     }
 }
@@ -219,14 +242,17 @@ impl From<dbkit::PatchError> for ApiError {
 impl From<dbkit::DeleteError> for ApiError {
     fn from(error: dbkit::DeleteError) -> Self {
         match error {
-            dbkit::DeleteError::NotDeleted { .. } => Self::conflict(
-                "a delete did not remove exactly one row; the row is missing or its version \
-                 changed",
-            ),
+            dbkit::DeleteError::EmptyBatch
+            | dbkit::DeleteError::BatchTooLarge { .. }
+            | dbkit::DeleteError::DuplicateKey { .. } => Self::bad_request(error.to_string()),
+            dbkit::DeleteError::NotFound { .. } => Self::NotFound,
+            dbkit::DeleteError::VersionConflict { .. }
+            | dbkit::DeleteError::ForeignKeyViolation { .. } => Self::conflict(error.to_string()),
             dbkit::DeleteError::KeyColumns { .. }
             | dbkit::DeleteError::VersionColumns
             | dbkit::DeleteError::TenantColumns
-            | dbkit::DeleteError::NotATable => Self::internal(error),
+            | dbkit::DeleteError::NotATable
+            | dbkit::DeleteError::SqlError(_) => Self::internal(error),
             dbkit::DeleteError::Sqlx(error) => Self::from(error),
         }
     }

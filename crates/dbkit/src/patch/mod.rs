@@ -2,11 +2,14 @@
 
 mod query;
 
-pub use query::Assignment;
+pub use query::PatchColumnSpec;
 pub use query::PatchError;
+pub use query::PatchLimits;
 pub use query::PatchQuery;
 pub use query::PatchRow;
 pub use query::RenderedPatch;
+pub use query::check_batch_preconditions;
+pub use query::render_patch;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
@@ -57,6 +60,18 @@ impl<T> Patch<T> {
     }
 }
 
+/// Deserializes a non-nullable `Patch<T>` field, rejecting explicit JSON `null`.
+pub fn deserialize_non_null<'de, D, T>(deserializer: D) -> Result<Patch<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    match Option::<T>::deserialize(deserializer)? {
+        Some(value) => Ok(Patch::Set(value)),
+        None => Err(serde::de::Error::custom("field must not be null")),
+    }
+}
+
 impl<T: garde::Validate> garde::Validate for Patch<T> {
     type Context = T::Context;
 
@@ -101,7 +116,12 @@ mod tests {
         name: Patch<String>,
     }
 
-    /// A newtype whose rule is stricter than any primitive's.
+    #[derive(Debug, Deserialize)]
+    struct NonNullSample {
+        #[serde(default, deserialize_with = "deserialize_non_null")]
+        name: Patch<String>,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, garde::Validate)]
     #[serde(transparent)]
     #[garde(transparent)]
@@ -125,6 +145,15 @@ mod tests {
         let sample: Sample = serde_json::from_str(r#"{"name":null}"#).unwrap();
 
         assert!(sample.name.is_null());
+    }
+
+    #[test]
+    fn non_null_field_rejects_json_null() {
+        let missing: NonNullSample = serde_json::from_str("{}").unwrap();
+        assert!(missing.name.is_absent());
+
+        let err = serde_json::from_str::<NonNullSample>(r#"{"name":null}"#).unwrap_err();
+        assert!(err.to_string().contains("must not be null"), "{err}");
     }
 
     #[test]

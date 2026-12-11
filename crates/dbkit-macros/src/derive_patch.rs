@@ -1,11 +1,13 @@
-//! Derive of `<Model>Patch`: key and version as-is, other columns as `Patch<T>` so a missing key leaves them alone.
+//! Derive of `<Model>Patch`, `Model::empty_patch`, and `PatchRow` with set-based column-array binding.
 
 use crate::annotations;
 use crate::annotations::Column;
+use crate::annotations::PgDefault;
 use proc_macro2::TokenStream;
 use quote::format_ident;
 use quote::quote;
 use syn::DeriveInput;
+use syn::Ident;
 use syn::Type;
 
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -27,31 +29,42 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let patch = format_ident!("{name}Patch");
     let doc = format!(
         "Patch input of [`{name}`]. The primary key is required, as is `version` when the model \
-         has one; every other column is a [`dbkit::Patch`] field. `new` takes the required fields \
-         and starts every other column absent; `set_` and `clear_` methods change one column."
+         has one; every other column is a [`dbkit::Patch`] field."
     );
     let generics = &input.generics;
 
     let mut definitions = Vec::new();
-    let mut assignments = Vec::new();
-    let mut keys = Vec::new();
-    let mut expected_version = quote!(::core::option::Option::None);
     let mut initializers = Vec::new();
+    let mut empty_patch_fields = Vec::new();
     let mut setters = Vec::new();
     let mut key_parameters = Vec::new();
     let mut tenant_parameter = None;
     let mut version_parameter = None;
 
+    let mut patch_col_pushes = Vec::new();
+    let mut cell_presence_pushes = Vec::new();
+    let mut invalid_null_checks = Vec::new();
+    let mut single_cell_arms = Vec::new();
+    let mut batch_cell_arms = Vec::new();
+
+    let mut id_fields: Vec<(&Ident, TokenStream)> = Vec::new();
+    let mut separate_tenant: Option<(&Ident, TokenStream)> = None;
+    let mut version_field: Option<&Ident> = None;
+
     for column in &annotations.columns {
-        let (field_name, ty, nullable, generated, triggers) = match column {
+        let (field_name, ty, nullable, pg_type, pg_default, generated, triggers) = match column {
             Column::Scalar {
                 name,
                 ty,
                 nullable,
+                pg_type,
+                pg_default,
                 generated,
                 triggers,
                 ..
-            } => (name, ty, *nullable, generated, triggers),
+            } => (
+                name, ty, *nullable, pg_type, pg_default, generated, triggers,
+            ),
             Column::Flattened { name, ty } => {
                 let nested = patch_type(ty);
                 definitions.push(quote! {
@@ -59,12 +72,49 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #[garde(dive)]
                     pub #name: #nested
                 });
-                assignments.push(quote! {
-                    assignments.extend(
-                        <#nested as ::dbkit::PatchRow>::assignments(&self.#name),
-                    );
-                });
                 initializers.push(quote!(#name: <#nested>::new()));
+                empty_patch_fields.push(quote!(#name: <#nested>::new()));
+
+                patch_col_pushes.push(quote! {
+                    cols.extend(<#nested as ::dbkit::PatchRow>::patch_columns());
+                });
+                cell_presence_pushes.push(quote! {
+                    out.extend(<#nested as ::dbkit::PatchRow>::cell_presences(&self.#name));
+                });
+                invalid_null_checks.push(quote! {
+                    if let ::core::option::Option::Some(col) =
+                        <#nested as ::dbkit::PatchRow>::has_invalid_null(&self.#name)
+                    {
+                        return ::core::option::Option::Some(col);
+                    }
+                });
+                single_cell_arms.push(quote! {
+                    let count = <#nested as ::dbkit::PatchRow>::patch_columns().len();
+                    if col_idx < offset + count {
+                        return <#nested as ::dbkit::PatchRow>::bind_single_cell(
+                            &self.#name,
+                            col_idx - offset,
+                            args,
+                            values,
+                        );
+                    }
+                    offset += count;
+                });
+                batch_cell_arms.push(quote! {
+                    let count = <#nested as ::dbkit::PatchRow>::patch_columns().len();
+                    if col_idx < offset + count {
+                        let sub: ::std::vec::Vec<#nested> =
+                            entries.iter().map(|e| e.#name.clone()).collect();
+                        return <#nested as ::dbkit::PatchRow>::bind_patch_column(
+                            &sub,
+                            col_idx - offset,
+                            args,
+                            values,
+                        );
+                    }
+                    offset += count;
+                });
+
                 let field = field_text(name);
                 let setter = format_ident!("set_{field}");
                 let doc = format!("Sets the flattened `{field}` patch.");
@@ -83,20 +133,22 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
 
-        if annotations.created_at.as_ref() == Some(field_name)
-            || annotations.updated_at.as_ref() == Some(field_name)
-        {
-            continue;
-        }
+        let inner = non_optional(ty);
+        let underlying = annotations::underlying(ty);
+        let pg_type_expr = match pg_type {
+            annotations::PgType::Declared(s) => quote!(#s),
+            annotations::PgType::Inherited => quote!(<#underlying as ::dbkit::DbType>::PG_TYPE),
+        };
 
         if annotations.primary_key.contains(field_name) {
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
             });
-            keys.push(quote!(&self.#field_name));
             initializers.push(quote!(#field_name));
+            empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             key_parameters.push(quote!(#field_name: #ty));
+            id_fields.push((field_name, pg_type_expr));
             continue;
         }
 
@@ -105,9 +157,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #[garde(skip)]
                 pub #field_name: #ty
             });
-            expected_version = quote!(::core::option::Option::Some(&self.#field_name));
             initializers.push(quote!(#field_name));
+            empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             version_parameter = Some(quote!(#field_name: #ty));
+            version_field = Some(field_name);
             continue;
         }
 
@@ -117,37 +170,119 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 pub #field_name: #ty
             });
             initializers.push(quote!(#field_name));
+            empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             tenant_parameter = Some(quote!(#field_name: #ty));
+            separate_tenant = Some((field_name, pg_type_expr));
             continue;
         }
 
-        let inner = non_optional(ty);
-        let garde = if carries_rules(inner) {
-            quote!(#[garde(dive)])
-        } else {
+        let is_created_at = annotations.created_at.as_ref() == Some(field_name);
+        let is_updated_at = annotations.updated_at.as_ref() == Some(field_name);
+
+        let garde = if is_created_at || is_updated_at || !carries_rules(inner) {
             quote!(#[garde(skip)])
+        } else {
+            quote!(#[garde(dive)])
         };
+
+        let serde_attr = if nullable {
+            quote!(#[serde(default, skip_serializing_if = "::dbkit::Patch::is_absent")])
+        } else {
+            quote!(
+                #[serde(
+                    default,
+                    deserialize_with = "::dbkit::patch::deserialize_non_null",
+                    skip_serializing_if = "::dbkit::Patch::is_absent"
+                )]
+            )
+        };
+
         definitions.push(quote! {
-            #[serde(default, skip_serializing_if = "::dbkit::Patch::is_absent")]
+            #serde_attr
             #garde
             pub #field_name: ::dbkit::Patch<#inner>
         });
         initializers.push(quote!(#field_name: ::dbkit::Patch::Absent));
+        empty_patch_fields.push(quote!(#field_name: ::dbkit::Patch::Absent));
 
         let field = field_text(field_name);
-        let column = syn::LitStr::new(&field, field_name.span());
-        assignments.push(quote! {
-            match &self.#field_name {
-                ::dbkit::Patch::Absent => {}
-                ::dbkit::Patch::Set(value) => assignments.push(::dbkit::Assignment {
-                    column: #column,
-                    value: ::core::option::Option::Some(value),
-                }),
-                ::dbkit::Patch::Null => assignments.push(::dbkit::Assignment {
-                    column: #column,
-                    value: ::core::option::Option::None,
-                }),
+        let col_lit = syn::LitStr::new(&field, field_name.span());
+
+        let updated_at_default_sql = if is_updated_at {
+            match pg_default {
+                PgDefault::Declared(s) => quote!(::core::option::Option::Some(#s)),
+                PgDefault::Inherited => quote!(<#underlying as ::dbkit::DbType>::PG_DEFAULT),
+                PgDefault::None => quote!(::core::option::Option::None),
             }
+        } else {
+            quote!(::core::option::Option::None)
+        };
+
+        patch_col_pushes.push(quote! {
+            cols.push(::dbkit::PatchColumnSpec {
+                name: #col_lit,
+                pg_type: #pg_type_expr,
+                nullable: #nullable,
+                is_updated_at: #is_updated_at,
+                updated_at_default_sql: #updated_at_default_sql,
+            });
+        });
+
+        cell_presence_pushes.push(quote! {
+            out.push(!self.#field_name.is_absent());
+        });
+
+        if !nullable {
+            invalid_null_checks.push(quote! {
+                if self.#field_name.is_null() {
+                    return ::core::option::Option::Some(#col_lit);
+                }
+            });
+        }
+
+        let is_pg_array = matches!(pg_type, annotations::PgType::Declared(s) if s.trim().ends_with("[]"))
+            || is_vec_type(inner);
+
+        let bind_single_body = quote! {
+            match &self.#field_name {
+                ::dbkit::Patch::Set(v) => {
+                    ::dbkit::batch::bind_single_value(v, args, values)?;
+                    ::core::result::Result::Ok(true)
+                }
+                ::dbkit::Patch::Null | ::dbkit::Patch::Absent => ::core::result::Result::Ok(false),
+            }
+        };
+        single_cell_arms.push(quote! {
+            if col_idx == offset {
+                return { #bind_single_body };
+            }
+            offset += 1;
+        });
+
+        let bind_batch_body = if is_pg_array {
+            quote! {
+                ::dbkit::batch::bind_column_pg_array(
+                    entries.iter().map(|e| e.#field_name.as_set()),
+                    args,
+                )?;
+                values.push(::dbkit::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
+            }
+        } else {
+            quote! {
+                ::dbkit::batch::bind_column_scalar(
+                    entries.iter().map(|e| e.#field_name.as_set()),
+                    args,
+                )?;
+                values.push(::dbkit::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
+            }
+        };
+        batch_cell_arms.push(quote! {
+            if col_idx == offset {
+                return { #bind_batch_body };
+            }
+            offset += 1;
         });
 
         let setter = format_ident!("set_{field}");
@@ -208,18 +343,111 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         },
     };
 
-    let patch_method = match annotations.shape {
-        annotations::Shape::Table(_) => quote! {
+    let is_table = matches!(annotations.shape, annotations::Shape::Table(_));
+    let (key_ty, result_ty, extract_key_expr, key_from_result_expr, key_from_model_expr) =
+        if is_table {
+            let pk_ident = format_ident!("{name}PK");
+            let pkv_ident = format_ident!("{name}PKV");
+            let pk_fields: Vec<&Ident> = id_fields.iter().map(|(f, _)| *f).collect();
+            (
+                quote!(#pk_ident),
+                quote!(#pkv_ident),
+                quote!(#pk_ident { #(#pk_fields: self.#pk_fields.clone()),* }),
+                quote!(#pk_ident { #(#pk_fields: result.#pk_fields.clone()),* }),
+                quote!(model.pk()),
+            )
+        } else {
+            (quote!(()), quote!(()), quote!(()), quote!(()), quote!(()))
+        };
+
+    let mut all_identity: Vec<(&Ident, TokenStream)> = id_fields;
+    if let Some(t) = separate_tenant {
+        all_identity.push(t);
+    }
+
+    let id_col_entries: Vec<TokenStream> = all_identity
+        .iter()
+        .map(|(f, pg_ty)| {
+            let col = field_text(f);
+            let lit = syn::LitStr::new(&col, f.span());
+            quote!((#lit, #pg_ty))
+        })
+        .collect();
+
+    let single_id_binds: Vec<TokenStream> = all_identity
+        .iter()
+        .map(|(f, _)| {
+            quote! {
+                ::dbkit::batch::bind_single_value(&self.#f, args, values)?;
+            }
+        })
+        .collect();
+
+    let batch_id_arms: Vec<TokenStream> = all_identity
+        .iter()
+        .enumerate()
+        .map(|(idx, (f, _))| {
+            quote! {
+                #idx => {
+                    ::dbkit::batch::bind_column_scalar(
+                        entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
+                        args,
+                    )?;
+                    values.push(::dbkit::serde_json::Value::Null);
+                    ::core::result::Result::Ok(())
+                }
+            }
+        })
+        .collect();
+
+    let (single_ver_bind, batch_ver_bind) = match version_field {
+        Some(v) => (
+            quote! {
+                ::dbkit::batch::bind_single_value(&self.#v, args, values)?;
+                ::core::result::Result::Ok(true)
+            },
+            quote! {
+                ::dbkit::batch::bind_column_scalar(
+                    entries.iter().map(|e| ::core::option::Option::Some(&e.#v)),
+                    args,
+                )?;
+                values.push(::dbkit::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
+            },
+        ),
+        None => (
+            quote!(::core::result::Result::Ok(false)),
+            quote!(::core::result::Result::Ok(())),
+        ),
+    };
+
+    let patch_methods = if is_table {
+        quote! {
             impl #impl_generics #name #type_generics #where_clause {
+                #[doc = "Starts an empty patch from this row's identity and version."]
+                #[allow(dead_code)]
+                pub fn empty_patch(&self) -> #patch #type_generics {
+                    #patch {
+                        #(#empty_patch_fields),*
+                    }
+                }
+
                 #[doc = "A transaction that applies the given patches."]
                 pub fn patch(
                     entries: impl ::core::iter::IntoIterator<Item = #patch #type_generics>,
                 ) -> ::dbkit::PatchQuery<#patch #type_generics> {
                     ::dbkit::PatchQuery::new(entries)
                 }
+
+                #[doc = "A transaction that applies a single patch."]
+                #[allow(dead_code)]
+                pub fn patch_one(entry: #patch #type_generics) -> ::dbkit::PatchQuery<#patch #type_generics> {
+                    ::dbkit::PatchQuery::new(::core::iter::once(entry))
+                }
             }
-        },
-        annotations::Shape::SubQuery(_) | annotations::Shape::Fragment => quote!(),
+        }
+    } else {
+        quote!()
     };
 
     Ok(quote! {
@@ -234,19 +462,107 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #[automatically_derived]
         impl #impl_generics ::dbkit::PatchRow for #patch #type_generics #where_clause {
             type Model = #name #type_generics;
+            type Key = #key_ty;
+            type Result = #result_ty;
 
-            fn assignments(&self) -> ::std::vec::Vec<::dbkit::Assignment<'_>> {
-                let mut assignments = ::std::vec::Vec::new();
-                #(#assignments)*
-                assignments
+            fn patch_columns() -> ::std::vec::Vec<::dbkit::PatchColumnSpec> {
+                let mut cols = ::std::vec::Vec::new();
+                #(#patch_col_pushes)*
+                cols
             }
 
-            fn key(&self) -> ::std::vec::Vec<&dyn ::dbkit::Bind> {
-                ::std::vec![#(#keys),*]
+            fn identity_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+                ::std::vec![#(#id_col_entries),*]
             }
 
-            fn version(&self) -> ::core::option::Option<&dyn ::dbkit::Bind> {
-                #expected_version
+            fn extract_key(&self) -> Self::Key {
+                #extract_key_expr
+            }
+
+            fn key_from_result(result: &Self::Result) -> Self::Key {
+                let _ = result;
+                #key_from_result_expr
+            }
+
+            fn key_from_model(model: &Self::Model) -> Self::Key {
+                let _ = model;
+                #key_from_model_expr
+            }
+
+            fn cell_presences(&self) -> ::std::vec::Vec<bool> {
+                let mut out = ::std::vec::Vec::new();
+                #(#cell_presence_pushes)*
+                out
+            }
+
+            fn has_invalid_null(&self) -> ::core::option::Option<&'static str> {
+                #(#invalid_null_checks)*
+                ::core::option::Option::None
+            }
+
+            #[allow(unused_variables)]
+            fn bind_single_cell(
+                &self,
+                col_idx: usize,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<bool, ::sqlx::Error> {
+                let mut offset = 0usize;
+                #(#single_cell_arms)*
+                ::core::result::Result::Ok(false)
+            }
+
+            #[allow(unused_variables)]
+            fn bind_single_identity(
+                &self,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<(), ::sqlx::Error> {
+                #(#single_id_binds)*
+                ::core::result::Result::Ok(())
+            }
+
+            #[allow(unused_variables)]
+            fn bind_single_version(
+                &self,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<bool, ::sqlx::Error> {
+                #single_ver_bind
+            }
+
+            #[allow(unused_variables)]
+            fn bind_identity_column(
+                entries: &[Self],
+                col_idx: usize,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<(), ::sqlx::Error> {
+                match col_idx {
+                    #(#batch_id_arms)*
+                    _ => ::core::result::Result::Ok(()),
+                }
+            }
+
+            #[allow(unused_variables)]
+            fn bind_version_column(
+                entries: &[Self],
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<(), ::sqlx::Error> {
+                #batch_ver_bind
+            }
+
+            #[allow(unused_variables)]
+            fn bind_patch_column(
+                entries: &[Self],
+                col_idx: usize,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::dbkit::serde_json::Value>,
+            ) -> ::core::result::Result<(), ::sqlx::Error> {
+                let mut offset = 0usize;
+                #(#batch_cell_arms)*
+                ::core::result::Result::Ok(())
             }
         }
 
@@ -257,16 +573,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         #tenant_row
 
-        #patch_method
+        #patch_methods
     })
 }
 
-/// The field name as a column and method suffix: a raw identifier loses `r#`.
 fn field_text(name: &syn::Ident) -> String {
     name.to_string().trim_start_matches("r#").to_owned()
 }
 
-/// The patch type of a flattened field: its last path segment plus `Patch`.
 fn patch_type(ty: &Type) -> Type {
     let Type::Path(path) = ty else {
         return ty.clone();
@@ -280,7 +594,6 @@ fn patch_type(ty: &Type) -> Type {
     Type::Path(path)
 }
 
-/// The type inside `Option<...>`, or the type itself; a nullable column's patch is `Patch<T>`, not `Patch<Option<T>>`.
 fn non_optional(ty: &Type) -> &Type {
     let Type::Path(path) = ty else {
         return ty;
@@ -300,7 +613,16 @@ fn non_optional(ty: &Type) -> &Type {
     }
 }
 
-/// Whether a payload type can carry rules: a local type with `garde::Validate`, so `Patch<T>` validates or not.
+fn is_vec_type(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    path.path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "Vec")
+}
+
 fn carries_rules(ty: &Type) -> bool {
     let Type::Path(path) = ty else {
         return true;
@@ -327,6 +649,8 @@ fn carries_rules(ty: &Type) -> bool {
             | "f64"
             | "Uuid"
             | "DateTime"
+            | "NaiveDate"
+            | "Vec"
     )
 }
 

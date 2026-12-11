@@ -2,7 +2,6 @@ use dbkit::DbDelete;
 use dbkit::DbInsert;
 use dbkit::DbModel;
 use dbkit::DbPatch;
-use dbkit::DeleteKey;
 use dbkit::Model;
 use dbkit::TenantOwned;
 use dbkit::TenantRow;
@@ -81,13 +80,12 @@ fn metadata_names_the_tenant_column() {
 
 #[test]
 fn the_key_carries_the_tenant() {
-    let key = WidgetPKV {
+    let key = WidgetPKTV {
         id: id(),
         tenant_id: tenant(),
         version: 3,
     };
 
-    assert_eq!(key.key().len(), 1);
     assert!(key.tenant().is_some());
 }
 
@@ -104,12 +102,12 @@ fn patch_requires_the_tenant_and_renders_a_predicate() {
     let rendered = Widget::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
+        rendered.sql,
         "UPDATE \"widget\" SET \"name\" = $1, \"version\" = \"version\" + 1 WHERE \"id\" = $2 AND \
-         \"tenant_id\" = $3 AND \"version\" = $4"
+         \"tenant_id\" = $3 AND \"version\" = $4 RETURNING \"id\", \"version\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![
             serde_json::json!("sample"),
             serde_json::json!(id()),
@@ -121,7 +119,7 @@ fn patch_requires_the_tenant_and_renders_a_predicate() {
 
 #[test]
 fn delete_renders_a_tenant_predicate() {
-    let key = WidgetPKV {
+    let key = WidgetDelete {
         id: id(),
         tenant_id: tenant(),
         version: 3,
@@ -129,11 +127,12 @@ fn delete_renders_a_tenant_predicate() {
     let rendered = Widget::delete([key]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"tenant_id\" = $2 AND \"version\" = $3"
+        rendered.sql,
+        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"tenant_id\" = $2 AND \"version\" = $3 \
+         RETURNING \"id\""
     );
     assert_eq!(
-        rendered[0].values,
+        rendered.values,
         vec![
             serde_json::json!(id()),
             serde_json::json!(tenant()),
@@ -144,7 +143,7 @@ fn delete_renders_a_tenant_predicate() {
 
 #[test]
 fn a_tenant_primary_key_is_not_rendered_twice() {
-    let key = MembershipPKV {
+    let key = MembershipDelete {
         tenant_id: tenant(),
         key: "sample".to_owned(),
         version: 3,
@@ -152,8 +151,9 @@ fn a_tenant_primary_key_is_not_rendered_twice() {
     let rendered = Membership::delete([key]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
-        "DELETE FROM \"membership\" WHERE \"tenant_id\" = $1 AND \"key\" = $2 AND \"version\" = $3"
+        rendered.sql,
+        "DELETE FROM \"membership\" WHERE \"tenant_id\" = $1 AND \"key\" = $2 AND \"version\" = \
+         $3 RETURNING \"tenant_id\", \"key\""
     );
 }
 
@@ -163,8 +163,9 @@ fn a_tenant_primary_key_patch_does_not_repeat_the_predicate() {
     let rendered = Membership::patch([patch]).render().unwrap();
 
     assert_eq!(
-        rendered[0].sql,
+        rendered.sql,
         "UPDATE \"membership\" SET \"value\" = $1, \"version\" = \"version\" + 1 WHERE \
-         \"tenant_id\" = $2 AND \"key\" = $3 AND \"version\" = $4"
+         \"tenant_id\" = $2 AND \"key\" = $3 AND \"version\" = $4 RETURNING \"tenant_id\", \
+         \"key\", \"version\""
     );
 }

@@ -568,7 +568,12 @@ pub trait Patchable: Model {
     type Patch: crate::PatchRow<Model = Self>;
 }
 
-/// A model that accepts batch deletes via `<Model>PKV`.
+/// A model that accepts batch deletes via `<Model>Delete`.
 pub trait Deletable: Model {
     type DeleteKey: crate::DeleteKey<Model = Self>;
+}
+
+/// A model that accepts batch merges via `<Model>Merge`.
+pub trait Mergeable: Model {
+    type Merge: crate::MergeRow<Model = Self>;
 }
