@@ -1,6 +1,7 @@
+use httpkit::Stateful;
 use sqlx::PgPool;
 
-#[derive(Clone)]
+#[derive(Clone, Stateful)]
 pub struct AppState {
     pub db: PgPool,
 }
@@ -8,11 +9,5 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: PgPool) -> Self {
         Self { db }
-    }
-}
-
-impl httpkit::DbState for AppState {
-    fn pool(&self) -> &PgPool {
-        &self.db
     }
 }

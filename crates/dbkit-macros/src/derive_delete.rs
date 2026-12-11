@@ -50,6 +50,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        #[automatically_derived]
+        impl ::dbkit::Deletable for #name {
+            type DeleteKey = #key;
+        }
+
         impl #impl_generics #name #type_generics #where_clause {
             #[doc = "A transaction that deletes the rows the given keys name."]
             pub fn delete(

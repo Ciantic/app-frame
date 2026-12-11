@@ -1,10 +1,7 @@
-//! The generic query, insert, patch and delete operations behind the generated handlers.
+//! The generic query, insert, patch and delete operations behind the CRUD routes.
 
 use crate::ApiError;
 use crate::ApiResult;
-use crate::DbState;
-use axum::Json;
-use axum::http::StatusCode;
 use dbkit::Column;
 use dbkit::DeleteKey;
 use dbkit::InsertRow;
@@ -14,6 +11,7 @@ use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::FromRow;
+use sqlx::PgPool;
 use sqlx::postgres::PgRow;
 
 /// The largest page a query endpoint returns when the request names no `limit`.
@@ -27,6 +25,14 @@ pub struct ListParams {
 
 /// Parses the query payload, rejects projections and applies the default page size.
 pub fn parse_query<C: Column>(q: Option<&str>) -> ApiResult<Query<C>> {
+    parse_query_with_limit(q, DEFAULT_LIMIT)
+}
+
+/// Parses the query payload, rejects projections and applies `default_limit` when `limit` is omitted.
+pub fn parse_query_with_limit<C: Column>(
+    q: Option<&str>,
+    default_limit: u32,
+) -> ApiResult<Query<C>> {
     let mut query = Query::<C>::parse(q.unwrap_or("{}"))?;
 
     if query.select.is_some() {
@@ -36,29 +42,24 @@ pub fn parse_query<C: Column>(q: Option<&str>) -> ApiResult<Query<C>> {
     }
 
     if query.limit.is_none() {
-        query.limit = Some(DEFAULT_LIMIT);
+        query.limit = Some(default_limit);
     }
 
     Ok(query)
 }
 
-pub async fn query<S, C>(state: &S, query: Query<C>) -> ApiResult<Json<Vec<C::Model>>>
+pub async fn query<C>(pool: &PgPool, query: Query<C>) -> ApiResult<Vec<C::Model>>
 where
-    S: DbState,
     C: Column,
     C::Model: Serialize + Send + Unpin + for<'r> FromRow<'r, PgRow>,
 {
-    let rows = query.build()?.fetch_all(state.pool()).await?;
+    let rows = query.build()?.fetch_all(pool).await?;
 
-    Ok(Json(rows))
+    Ok(rows)
 }
 
-pub async fn insert<S, P>(
-    state: &S,
-    entries: Vec<P>,
-) -> ApiResult<(StatusCode, Json<Vec<<P as InsertRow>::Key>>)>
+pub async fn insert<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
 where
-    S: DbState,
     P: InsertRow + DeserializeOwned + Validate,
     P::Key: Serialize,
     <P as Validate>::Context: Default,
@@ -73,16 +74,13 @@ where
         entry.validate()?;
     }
 
-    let keys = dbkit::InsertQuery::new(entries)
-        .execute(state.pool())
-        .await?;
+    let keys = dbkit::InsertQuery::new(entries).execute(pool).await?;
 
-    Ok((StatusCode::CREATED, Json(keys)))
+    Ok(keys)
 }
 
-pub async fn patch<S, P>(state: &S, entries: Vec<P>) -> ApiResult<StatusCode>
+pub async fn patch<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<()>
 where
-    S: DbState,
     P: PatchRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
 {
@@ -96,16 +94,13 @@ where
         entry.validate()?;
     }
 
-    dbkit::PatchQuery::new(entries)
-        .execute(state.pool())
-        .await?;
+    dbkit::PatchQuery::new(entries).execute(pool).await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
-pub async fn delete<S, K>(state: &S, keys: Vec<K>) -> ApiResult<StatusCode>
+pub async fn delete<K>(pool: &PgPool, keys: Vec<K>) -> ApiResult<()>
 where
-    S: DbState,
     K: DeleteKey + DeserializeOwned + Serialize,
 {
     if keys.is_empty() {
@@ -114,7 +109,7 @@ where
         ));
     }
 
-    dbkit::DeleteQuery::new(keys).execute(state.pool()).await?;
+    dbkit::DeleteQuery::new(keys).execute(pool).await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

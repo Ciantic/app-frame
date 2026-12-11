@@ -1,26 +1,17 @@
-use axum::extract::FromRequestParts;
-use axum::http::header;
-use axum::http::request::Parts;
 use chrono::Duration;
 use chrono::Utc;
+use http::header;
+use httpkit::Authenticator;
+use httpkit::http::Request;
 use pgtest_server::PgtestServer;
 use sha2::Digest;
 use sha2::Sha256;
-use user_service::auth::CurrentSession;
+use user_service::auth::SessionAuthenticator;
 use user_service::db::schema::SCHEMA;
 use user_service::state::AppState;
 use uuid::Uuid;
 
 const TOKEN: &str = "secret-session-token";
-
-fn parts(header: header::HeaderName, value: &str) -> Parts {
-    axum::http::Request::builder()
-        .header(header, value)
-        .body(())
-        .unwrap()
-        .into_parts()
-        .0
-}
 
 async fn state() -> (AppState, Uuid) {
     let db = PgtestServer::start().await.database().await;
@@ -55,9 +46,10 @@ async fn state() -> (AppState, Uuid) {
 #[tokio::test]
 async fn reads_the_session_from_a_cookie() {
     let (state, session_id) = state().await;
-    let mut parts = parts(header::COOKIE, &format!("other=1; session={TOKEN}"));
+    let req = Request::get("/").with_header(header::COOKIE, &format!("other=1; session={TOKEN}"));
 
-    let session = CurrentSession::from_request_parts(&mut parts, &state)
+    let session = SessionAuthenticator
+        .authenticate(&state, &req)
         .await
         .unwrap();
 
@@ -67,9 +59,10 @@ async fn reads_the_session_from_a_cookie() {
 #[tokio::test]
 async fn falls_back_to_a_bearer_token() {
     let (state, session_id) = state().await;
-    let mut parts = parts(header::AUTHORIZATION, &format!("Bearer {TOKEN}"));
+    let req = Request::get("/").with_header(header::AUTHORIZATION, &format!("Bearer {TOKEN}"));
 
-    let session = CurrentSession::from_request_parts(&mut parts, &state)
+    let session = SessionAuthenticator
+        .authenticate(&state, &req)
         .await
         .unwrap();
 
@@ -79,10 +72,11 @@ async fn falls_back_to_a_bearer_token() {
 #[tokio::test]
 async fn rejects_an_unknown_token() {
     let (state, _) = state().await;
-    let mut parts = parts(header::COOKIE, "session=wrong");
+    let req = Request::get("/").with_header(header::COOKIE, "session=wrong");
 
     assert!(
-        CurrentSession::from_request_parts(&mut parts, &state)
+        SessionAuthenticator
+            .authenticate(&state, &req)
             .await
             .is_err()
     );

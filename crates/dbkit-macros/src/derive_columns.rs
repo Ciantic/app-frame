@@ -233,6 +233,11 @@ pub(crate) fn expand(
             #(#variants),*
         }
 
+        #[automatically_derived]
+        impl ::dbkit::Queryable for #name {
+            type Column = #columns;
+        }
+
         impl #columns {
             #[doc = #all_doc]
             #all

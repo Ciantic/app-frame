@@ -9,16 +9,22 @@ members = [
 edition = "2024"
 
 [workspace.dependencies]
-axum = "0.8"
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 garde = { version = "0.23", features = ["derive", "email"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 indexmap = { version = "2", features = ["serde"] }
+matchit = "0.8"
 proc-macro2 = "1"
 quote = "1"
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_urlencoded = "0.7"
 syn = "2"
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",

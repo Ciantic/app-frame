@@ -250,6 +250,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        #[automatically_derived]
+        impl #impl_generics ::dbkit::Patchable for #name #type_generics #where_clause {
+            type Patch = #patch #type_generics;
+        }
+
         #tenant_row
 
         #patch_method

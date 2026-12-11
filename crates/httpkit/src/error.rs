@@ -1,10 +1,8 @@
 //! The HTTP error type: one response shape and the dbkit/sqlx mappings.
 
-use axum::Json;
-use axum::http::StatusCode;
-use axum::http::header;
-use axum::response::IntoResponse;
-use axum::response::Response;
+use crate::http::Bytes;
+use crate::http::Response;
+use crate::http::StatusCode;
 use serde::Serialize;
 use sqlx::Error as SqlxError;
 use std::error::Error as StdError;
@@ -134,22 +132,18 @@ impl ApiError {
             ),
         }
     }
-}
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+    pub fn into_response(self) -> Response {
         if let Self::Internal { source } = &self {
             tracing::error!(error = %source, "httpkit internal error");
         }
 
         let (status, problem) = self.problem();
+        let body = serde_json::to_vec(&problem).unwrap_or_else(|_| {
+            br#"{"type":"about:blank","title":"Internal Server Error","status":500}"#.to_vec()
+        });
 
-        (
-            status,
-            [(header::CONTENT_TYPE, "application/problem+json")],
-            Json(problem),
-        )
-            .into_response()
+        Response::problem(status, Bytes::from(body))
     }
 }
 

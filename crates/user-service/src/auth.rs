@@ -2,45 +2,19 @@ use crate::db::models::tenant::TenantId;
 use crate::db::models::user_session::UserSession;
 use crate::db::primitives::session_token::SessionToken;
 use crate::state::AppState;
-use axum::extract::FromRequestParts;
-use axum::http::header;
-use axum::http::request::Parts;
 use chrono::Utc;
-use httpkit::DbState;
+use http::header;
+use httpkit::Authenticator;
+use httpkit::http::BoxFuture;
+use httpkit::http::Request;
 use sha2::Digest;
 use sha2::Sha256;
 
 /// The cookie that carries the raw session token; a bearer token is the fallback.
 pub const SESSION_COOKIE: &str = "session";
 
+#[derive(Debug, Clone)]
 pub struct CurrentSession(pub UserSession);
-
-impl FromRequestParts<AppState> for CurrentSession {
-    type Rejection = httpkit::ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let token = session_token(parts).ok_or(httpkit::ApiError::Unauthorized)?;
-        let hash = hex::encode(Sha256::digest(token.as_bytes()));
-
-        let session = UserSession::query()
-            .filters([UserSession::columns().token_hash.eq(SessionToken(hash))])
-            .limit(1)
-            .build()?
-            .fetch_optional(state.pool())
-            .await
-            .map_err(httpkit::ApiError::from)?;
-
-        match session {
-            Some(session) if session.revoked_at.is_none() && session.expires_at > Utc::now() => {
-                Ok(Self(session))
-            }
-            _ => Err(httpkit::ApiError::Unauthorized),
-        }
-    }
-}
 
 impl httpkit::Session for CurrentSession {
     type TenantId = TenantId;
@@ -50,12 +24,44 @@ impl httpkit::Session for CurrentSession {
     }
 }
 
-fn session_token(parts: &Parts) -> Option<&str> {
-    if let Some(cookie) = parts
-        .headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-    {
+/// Authenticates incoming requests via session cookie or bearer token against PostgreSQL.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionAuthenticator;
+
+impl Authenticator<AppState> for SessionAuthenticator {
+    type Session = CurrentSession;
+
+    fn authenticate<'a>(
+        &'a self,
+        state: &'a AppState,
+        req: &'a Request,
+    ) -> BoxFuture<'a, Result<Self::Session, httpkit::ApiError>> {
+        Box::pin(async move {
+            let token = session_token(req).ok_or(httpkit::ApiError::Unauthorized)?;
+            let hash = hex::encode(Sha256::digest(token.as_bytes()));
+
+            let session = UserSession::query()
+                .filters([UserSession::columns().token_hash.eq(SessionToken(hash))])
+                .limit(1)
+                .build()?
+                .fetch_optional(&state.db)
+                .await
+                .map_err(httpkit::ApiError::from)?;
+
+            match session {
+                Some(session)
+                    if session.revoked_at.is_none() && session.expires_at > Utc::now() =>
+                {
+                    Ok(CurrentSession(session))
+                }
+                _ => Err(httpkit::ApiError::Unauthorized),
+            }
+        })
+    }
+}
+
+fn session_token(req: &Request) -> Option<&str> {
+    if let Some(cookie) = req.header(&header::COOKIE) {
         for part in cookie.split(';') {
             let mut pair = part.trim().splitn(2, '=');
             let Some(name) = pair.next() else {
@@ -71,10 +77,7 @@ fn session_token(parts: &Parts) -> Option<&str> {
         }
     }
 
-    let value = parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())?;
+    let value = req.header(&header::AUTHORIZATION)?;
 
     value
         .strip_prefix("Bearer ")

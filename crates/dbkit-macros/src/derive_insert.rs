@@ -241,6 +241,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        #[automatically_derived]
+        impl #impl_generics ::dbkit::Insertable for #name #type_generics #where_clause {
+            type Insert = #insert #type_generics;
+        }
+
         #tenant_row
 
         #insert_method

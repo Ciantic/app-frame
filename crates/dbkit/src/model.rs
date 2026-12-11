@@ -474,3 +474,23 @@ pub trait TenantOwned: Model {
 pub trait TenantRow {
     fn tenant(&self) -> Option<&dyn crate::query::Bind>;
 }
+
+/// A model whose columns can be queried via `<Model>Column`.
+pub trait Queryable: Model {
+    type Column: crate::Column<Model = Self>;
+}
+
+/// A model that accepts batch inserts via `<Model>Insert`.
+pub trait Insertable: Model {
+    type Insert: crate::InsertRow<Model = Self>;
+}
+
+/// A model that accepts batch patches via `<Model>Patch`.
+pub trait Patchable: Model {
+    type Patch: crate::PatchRow<Model = Self>;
+}
+
+/// A model that accepts batch deletes via `<Model>PKV`.
+pub trait Deletable: Model {
+    type DeleteKey: crate::DeleteKey<Model = Self>;
+}

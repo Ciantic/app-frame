@@ -1,0 +1,381 @@
+//! `#[http_route(...)]` attribute macro: preserves the function and emits `<fn_name>::route()`.
+
+use proc_macro2::Span;
+use proc_macro2::TokenStream;
+use quote::format_ident;
+use quote::quote;
+use syn::FnArg;
+use syn::ItemFn;
+use syn::LitStr;
+use syn::Pat;
+use syn::PatType;
+use syn::Token;
+use syn::Type;
+use syn::parse::Parse;
+use syn::parse::ParseStream;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    Json,
+    Text,
+}
+
+struct RouteArgs {
+    codec: Codec,
+    method: syn::Ident,
+    path: LitStr,
+    not_batchable: bool,
+    transactional: bool,
+    operation_id: Option<LitStr>,
+    permission: Option<(LitStr, LitStr)>,
+}
+
+impl Parse for RouteArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut codec = None;
+        let mut method = None;
+        let mut path = None;
+        let mut not_batchable = false;
+        let mut transactional = false;
+        let mut operation_id = None;
+        let mut permission = None;
+
+        while !input.is_empty() {
+            if input.peek(LitStr) {
+                if path.is_some() {
+                    return Err(input.error("duplicate route path literal"));
+                }
+                path = Some(input.parse()?);
+            } else {
+                let ident: syn::Ident = input.parse()?;
+                let name = ident.to_string();
+                match name.as_str() {
+                    "json" if codec.is_none() && method.is_none() => codec = Some(Codec::Json),
+                    "text" if codec.is_none() && method.is_none() => codec = Some(Codec::Text),
+                    "get" | "post" | "put" | "patch" | "delete" if method.is_none() => {
+                        method = Some(ident);
+                    }
+                    "not_batchable" => not_batchable = true,
+                    "transactional" => transactional = true,
+                    "operation_id" => {
+                        input.parse::<Token![=]>()?;
+                        operation_id = Some(input.parse()?);
+                    }
+                    "permission" => {
+                        input.parse::<Token![=]>()?;
+                        let lit: LitStr = input.parse()?;
+                        let value = lit.value();
+                        let Some((scope, action)) = value.split_once(':') else {
+                            return Err(syn::Error::new_spanned(
+                                lit,
+                                "permission must be formatted as `\"scope:action\"`",
+                            ));
+                        };
+                        if scope.is_empty() || action.is_empty() {
+                            return Err(syn::Error::new_spanned(
+                                lit,
+                                "permission scope and action must not be empty",
+                            ));
+                        }
+                        permission = Some((
+                            LitStr::new(scope, lit.span()),
+                            LitStr::new(action, lit.span()),
+                        ));
+                    }
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            ident,
+                            format!("unexpected `#[http_route]` argument `{name}`"),
+                        ));
+                    }
+                }
+            }
+
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+
+        let Some(method) = method else {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "missing HTTP method (`get`, `post`, `put`, `patch`, or `delete`)",
+            ));
+        };
+        let Some(path) = path else {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "missing route path literal",
+            ));
+        };
+
+        Ok(Self {
+            codec: codec.unwrap_or(Codec::Json),
+            method,
+            path,
+            not_batchable,
+            transactional,
+            operation_id,
+            permission,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    Dep,
+    Query,
+    Path,
+    Req,
+    Body,
+}
+
+pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
+    let args = syn::parse2::<RouteArgs>(args)?;
+    let fn_vis = &func.vis;
+    let fn_ident = &func.sig.ident;
+    let is_async = func.sig.asyncness.is_some();
+
+    let method_expr = match args.method.to_string().as_str() {
+        "get" => quote!(::httpkit::http::Method::GET),
+        "post" => quote!(::httpkit::http::Method::POST),
+        "put" => quote!(::httpkit::http::Method::PUT),
+        "patch" => quote!(::httpkit::http::Method::PATCH),
+        "delete" => quote!(::httpkit::http::Method::DELETE),
+        _ => unreachable!(),
+    };
+
+    let mut dep_generics = Vec::new();
+    let mut dep_bounds = Vec::new();
+    let mut extract_stmts = Vec::new();
+    let mut validated_types = Vec::new();
+    let mut validated_vars = Vec::new();
+    let mut call_args = Vec::new();
+
+    for (index, input) in func.sig.inputs.iter_mut().enumerate() {
+        let FnArg::Typed(pat_type) = input else {
+            return Err(syn::Error::new_spanned(
+                input,
+                "`#[http_route]` does not support `self` parameters",
+            ));
+        };
+
+        let kind = take_param_kind(pat_type)?;
+        let ty = &pat_type.ty;
+        let param_name = param_ident(pat_type)?;
+
+        match kind {
+            ParamKind::Dep => {
+                let idx_ident = format_ident!("Idx{index}");
+                let (inner_ty, is_ref) = match &**ty {
+                    Type::Reference(reference) => (&*reference.elem, true),
+                    other => (other, false),
+                };
+                dep_generics.push(quote!(#idx_ident));
+                dep_bounds.push(quote!(S: ::httpkit::FromState<#inner_ty, #idx_ident>));
+                if is_ref {
+                    call_args.push(quote! {
+                        ::httpkit::FromState::<#inner_ty, #idx_ident>::from_state(&w.inner)
+                    });
+                } else {
+                    call_args.push(quote! {
+                        ::core::clone::Clone::clone(
+                            ::httpkit::FromState::<#inner_ty, #idx_ident>::from_state(&w.inner)
+                        )
+                    });
+                }
+            }
+            ParamKind::Req => {
+                let is_ref = matches!(&**ty, Type::Reference(_));
+                if is_ref {
+                    call_args.push(quote!(&req));
+                } else {
+                    call_args.push(quote!(req.clone()));
+                }
+            }
+            ParamKind::Query => {
+                let var = format_ident!("__arg_{index}");
+                extract_stmts.push(quote! {
+                    let #var = ::httpkit::respond::parse_query_params::<#ty>(&req.query)?;
+                });
+                validated_types.push(quote!(#ty));
+                validated_vars.push(var.clone());
+                call_args.push(quote!(#var));
+            }
+            ParamKind::Path => {
+                let var = format_ident!("__arg_{index}");
+                let key = param_name.to_string();
+                extract_stmts.push(quote! {
+                    let #var = ::httpkit::respond::parse_path_param::<#ty>(&req, #key)?;
+                });
+                validated_types.push(quote!(#ty));
+                validated_vars.push(var.clone());
+                call_args.push(quote!(#var));
+            }
+            ParamKind::Body => {
+                let var = format_ident!("__arg_{index}");
+                let parser = match args.codec {
+                    Codec::Json => quote!(::httpkit::respond::parse_json_body::<#ty>(&req.body)?),
+                    Codec::Text => quote!(::httpkit::respond::parse_text_body::<#ty>(&req.body)?),
+                };
+                extract_stmts.push(quote! {
+                    let #var = #parser;
+                });
+                validated_types.push(quote!(#ty));
+                validated_vars.push(var.clone());
+                call_args.push(quote!(#var));
+            }
+        }
+    }
+
+    let validated_tuple_ty = if validated_types.is_empty() {
+        quote!(())
+    } else {
+        quote!((#(#validated_types,)*))
+    };
+    let validated_tuple_expr = if validated_vars.is_empty() {
+        quote!(())
+    } else {
+        quote!((#(#validated_vars,)*))
+    };
+    let validated_destruct = if validated_vars.is_empty() {
+        quote!(let _ = w.ctx.0;)
+    } else {
+        quote!(let (#(#validated_vars,)*) = w.ctx.0;)
+    };
+
+    let call_expr = if is_async {
+        quote!(super::#fn_ident(#(#call_args),*).await)
+    } else {
+        quote!(super::#fn_ident(#(#call_args),*))
+    };
+
+    let respond_expr = match args.codec {
+        Codec::Json => quote! {
+            {
+                use ::httpkit::respond::*;
+                let __wrap = ::httpkit::respond::Wrap::new(__result);
+                (&&&&&&&__wrap).respond_json()
+            }
+        },
+        Codec::Text => quote! {
+            {
+                use ::httpkit::respond::*;
+                let __wrap = ::httpkit::respond::Wrap::new(__result);
+                (&&&&&__wrap).respond_text()
+            }
+        },
+    };
+
+    let path_lit = &args.path;
+    let op_id = args
+        .operation_id
+        .unwrap_or_else(|| LitStr::new(&fn_ident.to_string(), fn_ident.span()));
+    let batchable = !args.not_batchable;
+    let transactional = args.transactional;
+
+    let permission_bound = if args.permission.is_some() {
+        quote!(S: ::httpkit::HasSession,)
+    } else {
+        quote!()
+    };
+
+    let permission_wrap = match &args.permission {
+        Some((scope, action)) => {
+            quote!(.with_middleware(::httpkit::require_permission(#scope, #action)))
+        }
+        None => quote!(),
+    };
+
+    Ok(quote! {
+        #func
+
+        #fn_vis mod #fn_ident {
+            #[allow(unused_imports)]
+            use super::*;
+
+            pub fn route<S, #(#dep_generics),*>()
+                -> ::httpkit::Route<S, ::httpkit::WithCtx<::httpkit::Validated<#validated_tuple_ty>, S>>
+            where
+                S: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
+                #permission_bound
+                #(#dep_bounds,)*
+            {
+                let middleware = ::httpkit::Middleware::provide_sync(
+                    |_state: &S, req: &::httpkit::http::Request| -> ::httpkit::ApiResult<::httpkit::Validated<#validated_tuple_ty>> {
+                        #(#extract_stmts)*
+                        ::core::result::Result::Ok(::httpkit::Validated(#validated_tuple_expr))
+                    },
+                );
+
+                let handle: ::httpkit::http::Handler<::httpkit::WithCtx<::httpkit::Validated<#validated_tuple_ty>, S>> =
+                    ::std::sync::Arc::new(|w, req| {
+                        ::std::boxed::Box::pin(async move {
+                            let _ = &req;
+                            #validated_destruct
+                            let __result = #call_expr;
+                            #respond_expr
+                        })
+                    });
+
+                ::httpkit::Route::new(#method_expr, #path_lit, middleware, handle)
+                    .with_operation_id(#op_id)
+                    .with_batchable(#batchable)
+                    .with_transactional(#transactional)
+                    #permission_wrap
+            }
+        }
+    })
+}
+
+fn take_param_kind(pat_type: &mut PatType) -> syn::Result<ParamKind> {
+    let mut found = None;
+    let mut kept = Vec::with_capacity(pat_type.attrs.len());
+
+    for attr in pat_type.attrs.drain(..) {
+        let kind = if attr.path().is_ident("dep") {
+            Some(ParamKind::Dep)
+        } else if attr.path().is_ident("query") {
+            Some(ParamKind::Query)
+        } else if attr.path().is_ident("path") {
+            Some(ParamKind::Path)
+        } else if attr.path().is_ident("req") {
+            Some(ParamKind::Req)
+        } else if attr.path().is_ident("body") {
+            Some(ParamKind::Body)
+        } else {
+            None
+        };
+
+        if let Some(kind) = kind {
+            if !matches!(attr.meta, syn::Meta::Path(_)) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "parameter marker attribute takes no arguments",
+                ));
+            }
+            if found.is_some() {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "a parameter may have at most one `http_route` source attribute",
+                ));
+            }
+            found = Some(kind);
+        } else {
+            kept.push(attr);
+        }
+    }
+
+    pat_type.attrs = kept;
+    Ok(found.unwrap_or(ParamKind::Body))
+}
+
+fn param_ident(pat_type: &PatType) -> syn::Result<&syn::Ident> {
+    match &*pat_type.pat {
+        Pat::Ident(pat_ident) => Ok(&pat_ident.ident),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "`#[http_route]` parameters must be simple identifiers",
+        )),
+    }
+}

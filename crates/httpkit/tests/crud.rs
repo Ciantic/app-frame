@@ -1,12 +1,24 @@
-use axum::extract::FromRequestParts;
-use axum::http::request::Parts;
 use dbkit::DbDelete;
 use dbkit::DbInsert;
 use dbkit::DbModel;
 use dbkit::DbPatch;
-use httpkit::DbState;
+use httpkit::ApiError;
+use httpkit::Auth;
+use httpkit::Authenticator;
 use httpkit::Permission;
+use httpkit::Router;
 use httpkit::Session;
+use httpkit::Stateful;
+use httpkit::WithCtx;
+use httpkit::authenticate;
+use httpkit::delete_route;
+use httpkit::http::BoxFuture;
+use httpkit::http::Request;
+use httpkit::http::StatusCode;
+use httpkit::http::header;
+use httpkit::insert_route;
+use httpkit::patch_route;
+use httpkit::query_route;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;
@@ -46,58 +58,43 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Stateful)]
 struct TestState {
     db: sqlx::PgPool,
 }
 
-impl DbState for TestState {
-    fn pool(&self) -> &sqlx::PgPool {
-        &self.db
-    }
-}
-
 #[derive(Clone)]
-struct TestSession;
+struct TestSession {
+    allow: bool,
+}
 
 impl Session for TestSession {
     type TenantId = TenantId;
 
     fn has_permission(&self, _permission: &Permission<TenantId>) -> bool {
-        true
+        self.allow
     }
 }
 
-impl FromRequestParts<TestState> for TestSession {
-    type Rejection = httpkit::ApiError;
+#[derive(Clone, Copy)]
+struct HeaderAuth;
 
-    async fn from_request_parts(
-        _parts: &mut Parts,
-        _state: &TestState,
-    ) -> Result<Self, Self::Rejection> {
-        Ok(Self)
+impl Authenticator<TestState> for HeaderAuth {
+    type Session = TestSession;
+
+    fn authenticate<'a>(
+        &'a self,
+        _state: &'a TestState,
+        req: &'a Request,
+    ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
+        Box::pin(async move {
+            match req.header(&header::AUTHORIZATION) {
+                Some("allow") => Ok(TestSession { allow: true }),
+                Some("deny") => Ok(TestSession { allow: false }),
+                _ => Err(ApiError::Unauthorized),
+            }
+        })
     }
-}
-
-httpkit::crud! {
-    model = Widget,
-    path = "/widgets",
-    state = TestState,
-    session = TestSession,
-
-    query { scope = "widget", action = "read" },
-    insert { scope = "widget", action = "create" },
-    patch { scope = "widget", action = "update" },
-    delete { scope = "widget", action = "delete" },
-}
-
-httpkit::crud! {
-    model = Widget,
-    path = "/widgets-readonly",
-    state = TestState,
-    session = TestSession,
-
-    query { scope = "widget", action = "read" },
 }
 
 fn state() -> TestState {
@@ -109,11 +106,48 @@ fn state() -> TestState {
 }
 
 #[tokio::test]
-async fn the_full_router_builds() {
-    let _: axum::Router = httpkit_routes_widgets::routes(state());
+async fn the_full_router_builds_with_metadata() {
+    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Widget>("/widgets").permission("widget", "read"))
+        .add_route(insert_route::<Widget>("/widgets").permission("widget", "create"))
+        .add_route(patch_route::<Widget>("/widgets").permission("widget", "update"))
+        .add_route(delete_route::<Widget>("/widgets").permission("widget", "delete"))
+        .with_middleware(authenticate(HeaderAuth));
+
+    assert_eq!(router.routes().len(), 4);
+    assert!(router.routes()[0].metadata.require_auth);
+    assert_eq!(
+        router.routes()[0].metadata.tenant_permissions,
+        vec!["widget:read"]
+    );
+    assert!(router.routes()[0].metadata.transactional);
 }
 
 #[tokio::test]
-async fn an_omitted_operation_generates_only_the_declared_route() {
-    let _: axum::Router = httpkit_routes_widgets_readonly::routes(state());
+async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or_forbidden() {
+    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Widget>("/widgets-readonly"))
+        .with_middleware(authenticate(HeaderAuth))
+        .compile();
+
+    let unauth = router
+        .call(&state(), Request::get("/widgets-readonly"))
+        .await;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+
+    let forbidden = router
+        .call(
+            &state(),
+            Request::get("/widgets-readonly").with_header(header::AUTHORIZATION, "deny"),
+        )
+        .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let method_not_allowed = router
+        .call(
+            &state(),
+            Request::post("/widgets-readonly").with_header(header::AUTHORIZATION, "allow"),
+        )
+        .await;
+    assert_eq!(method_not_allowed.status, StatusCode::METHOD_NOT_ALLOWED);
 }
