@@ -68,9 +68,18 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Selected<T> {
     }
 }
 
+/// Map of included relation payloads attached to a projected row.
+pub type IncludedMap = indexmap::IndexMap<String, serde_json::Value>;
+
 /// A projected row; empty when every column is absent, so a flattened fragment with no selection writes nothing.
-pub trait SelectRow {
+pub trait SelectRow: Sized {
     fn is_empty(&self) -> bool;
+
+    fn from_row_selected(
+        row: &PgRow,
+        selected: Option<&[&str]>,
+        included: IncludedMap,
+    ) -> Result<Self, sqlx::Error>;
 }
 
 /// One column of a row by name; a column absent from the result decodes to `Selected::Absent` instead of failing.
@@ -83,6 +92,24 @@ where
     }
 
     row.try_get::<T, _>(column).map(Selected::Set)
+}
+
+/// Like [`selected`], but returns `Selected::Absent` when `requested` is `Some` and omits `column`.
+pub fn selected_if<'r, T>(
+    row: &'r PgRow,
+    column: &str,
+    requested: Option<&[&str]>,
+) -> Result<Selected<T>, sqlx::Error>
+where
+    T: Decode<'r, Postgres> + Type<Postgres>,
+{
+    if let Some(cols) = requested
+        && !cols.contains(&column)
+    {
+        return Ok(Selected::Absent);
+    }
+
+    selected(row, column)
 }
 
 #[cfg(test)]

@@ -159,3 +159,18 @@ end;"#
     #[db(pgdefault = "0")]
     pub version: i64,
 }
+
+impl Invoice {
+    pub const CUSTOMER: dbkit::Relation<Invoice, Customer> = dbkit::Relation::new(
+        "customer",
+        dbkit::Cardinality::OptionalOne,
+        &["tenant_id", "customer_id"],
+        &["tenant_id", "id"],
+    );
+    pub const ROWS: dbkit::Relation<Invoice, InvoiceRow> = dbkit::Relation::new(
+        "rows",
+        dbkit::Cardinality::Many,
+        &["tenant_id", "id"],
+        &["tenant_id", "invoice_id"],
+    );
+}

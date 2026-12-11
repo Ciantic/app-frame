@@ -1,204 +1,416 @@
-//! A `WHERE` clause as data, built from typed handles or JSON and rendered to the `(sql, params)` pair `sqlx` runs.
+//! A `WHERE` clause, `ORDER BY`, `select`, and `include` navigation as data, rendered to `(sql, params)`.
 
 use crate::Column;
 use crate::Columns;
 use crate::FilterOperator;
+use crate::Queryable;
 use crate::Selectable;
+use indexmap::IndexMap;
 use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgRow;
 use sqlx::postgres::Postgres;
 use sqlx::query::QueryAs;
 use std::fmt;
+use std::marker::PhantomData;
 
 pub mod capability;
 mod filter;
+pub mod graph;
 mod order;
+pub mod plan;
+pub mod projection;
+pub mod relation;
 pub(crate) mod render;
 mod serde;
+pub mod spec;
 mod value;
 
 pub use filter::ColumnRef;
 pub use filter::Combinator;
 pub use filter::Filter;
-pub use filter::Group;
 pub use filter::IntoColumns;
-pub use filter::Leaf;
 pub use filter::Operand;
+pub use filter::RawFilter;
+pub use filter::RawGroup;
+pub use filter::RawLeaf;
+pub use graph::GraphRelation;
+pub use graph::GraphTable;
+pub use graph::HasQueryGraph;
+pub use graph::QueryGraph;
 pub use order::OrderDirection;
 pub use order::OrderTerm;
+pub use order::RawOrderTerm;
+pub use plan::PlannedChildQuery;
+pub use plan::PlannedChildSql;
+pub use plan::QueryPlan;
+pub use projection::QueryProjection;
+pub use relation::Relation;
 pub use render::Rendered;
+pub use spec::QueryEntitySpec;
+pub use spec::QueryFieldSpec;
+pub use spec::QueryRelationSpec;
+pub use spec::QueryRouteSpec;
 pub use value::Bind;
+pub use value::JoinKeyVal;
+pub use value::decode_json_list;
+pub use value::decode_json_scalar;
 
-/// The largest `LIMIT` a request may ask for.
+/// The largest `LIMIT` a request may ask for by default.
 pub const MAX_LIMIT: u32 = 1000;
 
-/// How many `ORDER BY` terms one query may hold.
+/// How many `ORDER BY` terms one query may hold by default.
 pub const MAX_ORDER: usize = 16;
 
-/// How deeply `and`/`or` may nest.
+/// How deeply `and`/`or` may nest by default.
 pub const MAX_DEPTH: usize = 8;
 
-/// How many filter nodes one query may hold.
+/// How many filter nodes one query may hold by default.
 pub const MAX_NODES: usize = 64;
 
-/// How many values one list operand may hold.
+/// How many values one list operand may hold by default.
 pub const MAX_LIST: usize = 100;
 
-/// The statement `build_selected` returns: SQL and arguments ready to run, decoding into the select type.
-pub type SelectedQuery<C> =
-    QueryAs<'static, Postgres, <<C as Column>::Model as Selectable>::Select, PgArguments>;
+/// How deeply `include`s may nest by default.
+pub const MAX_INCLUDE_DEPTH: usize = 3;
 
-/// One query of one model; `filters` is the top-level conjunction, appended and never nested.
-#[derive(Clone)]
-pub struct Query<C: Column> {
-    pub select: Option<Columns<C>>,
-    pub filters: Vec<Filter<C>>,
-    /// `ORDER BY` terms in the order they were given; empty means no ordering.
-    pub order: Vec<OrderTerm<C>>,
-    /// `None` means no `LIMIT`: every row the filters match.
+/// Safety bounds applied to parsed, planned, and rendered queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryLimits {
+    pub default_limit: u32,
+    pub max_limit: u32,
+    pub max_filter_depth: usize,
+    pub max_filter_nodes: usize,
+    pub max_order_terms: usize,
+    pub max_list_len: usize,
+    pub max_include_depth: usize,
+}
+
+impl Default for QueryLimits {
+    fn default() -> Self {
+        Self {
+            default_limit: 50,
+            max_limit: MAX_LIMIT,
+            max_filter_depth: MAX_DEPTH,
+            max_filter_nodes: MAX_NODES,
+            max_order_terms: MAX_ORDER,
+            max_list_len: MAX_LIST,
+            max_include_depth: MAX_INCLUDE_DEPTH,
+        }
+    }
+}
+
+/// Type-erased include specification for either a reference (`One`/`OptionalOne`) or a collection (`Many`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawInclude {
+    Ref {
+        select: Option<Vec<String>>,
+        includes: IndexMap<String, RawInclude>,
+    },
+    Many(RawQuery),
+}
+
+/// Type-erased query AST shared by the typed `Query<M>` builder, nested `include_many`, and JSON serde.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawQuery {
+    pub select: Option<Vec<String>>,
+    pub includes: IndexMap<String, RawInclude>,
+    pub filters: Vec<RawFilter>,
+    pub order: Vec<RawOrderTerm>,
     pub limit: Option<u32>,
-    /// `None` and `0` both mean no `OFFSET`.
     pub offset: Option<u32>,
 }
 
-impl<C: Column> Query<C> {
-    pub const fn new() -> Self {
+/// The statement `build_selected` returns: SQL and arguments ready to run, decoding into the select type.
+pub type SelectedQuery<M> = QueryAs<'static, Postgres, <M as Selectable>::Select, PgArguments>;
+
+/// One query of one model `M`, backed by [`RawQuery`].
+pub struct Query<M: Queryable> {
+    raw: RawQuery,
+    _marker: PhantomData<fn() -> M>,
+}
+
+impl<M: Queryable> Clone for Query<M> {
+    fn clone(&self) -> Self {
         Self {
-            select: None,
-            filters: Vec::new(),
-            order: Vec::new(),
-            limit: None,
-            offset: None,
+            raw: self.raw.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<M: Queryable> Query<M> {
+    pub fn new() -> Self {
+        Self {
+            raw: RawQuery {
+                select: None,
+                includes: IndexMap::new(),
+                filters: Vec::new(),
+                order: Vec::new(),
+                limit: None,
+                offset: None,
+            },
+            _marker: PhantomData,
         }
     }
 
+    pub(crate) fn from_raw(raw: RawQuery) -> Self {
+        Self {
+            raw,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn as_raw(&self) -> &RawQuery {
+        &self.raw
+    }
+
+    pub fn into_raw(self) -> RawQuery {
+        self.raw
+    }
+
+    pub fn select_cols(&self) -> Option<&[String]> {
+        self.raw.select.as_deref()
+    }
+
+    pub fn includes(&self) -> &IndexMap<String, RawInclude> {
+        &self.raw.includes
+    }
+
+    pub fn filter_nodes(&self) -> &[RawFilter] {
+        &self.raw.filters
+    }
+
+    pub fn order_terms(&self) -> &[RawOrderTerm] {
+        &self.raw.order
+    }
+
+    pub fn limit_val(&self) -> Option<u32> {
+        self.raw.limit
+    }
+
+    pub fn offset_val(&self) -> Option<u32> {
+        self.raw.offset
+    }
+
+    pub fn set_limit(&mut self, limit: Option<u32>) {
+        self.raw.limit = limit;
+    }
+
     /// Selects these columns instead of every column; a later call replaces the selection.
-    pub fn select(mut self, columns: impl IntoColumns<C>) -> Self {
-        self.select = Some(columns.into_columns());
+    pub fn select(mut self, columns: impl IntoColumns<M::Column>) -> Self {
+        let cols: Columns<M::Column> = columns.into_columns();
+        self.raw.select = Some(cols.names().map(str::to_owned).collect());
         self
     }
 
     /// Appends to the top-level conjunction.
-    pub fn filters(mut self, filters: impl IntoIterator<Item = Filter<C>>) -> Self {
-        self.filters.extend(filters);
+    pub fn filters(mut self, filters: impl IntoIterator<Item = Filter<M>>) -> Self {
+        self.raw
+            .filters
+            .extend(filters.into_iter().map(Filter::into_raw));
         self
     }
 
     /// Appends to the `ORDER BY` list.
-    pub fn order_by(mut self, order: impl IntoIterator<Item = OrderTerm<C>>) -> Self {
-        self.order.extend(order);
+    pub fn order_by(mut self, order: impl IntoIterator<Item = OrderTerm<M>>) -> Self {
+        self.raw
+            .order
+            .extend(order.into_iter().map(OrderTerm::into_raw));
         self
     }
 
     pub fn limit(mut self, limit: u32) -> Self {
-        self.limit = Some(limit);
+        self.raw.limit = Some(limit);
         self
     }
 
     pub fn offset(mut self, offset: u32) -> Self {
-        self.offset = Some(offset);
+        self.raw.offset = Some(offset);
+        self
+    }
+
+    /// Includes a `One` or `OptionalOne` relation with optional column selection and nested includes.
+    pub fn include_ref<Dst: Queryable>(
+        mut self,
+        rel: Relation<M, Dst>,
+        select: Option<impl IntoColumns<Dst::Column>>,
+        nested: impl IntoIterator<Item = (String, RawInclude)>,
+    ) -> Self {
+        let select = select.map(|cols| cols.into_columns().names().map(str::to_owned).collect());
+        let includes: IndexMap<String, RawInclude> = nested.into_iter().collect();
+        self.raw
+            .includes
+            .insert(rel.name.to_owned(), RawInclude::Ref { select, includes });
+        self
+    }
+
+    /// Includes a `Many` collection relation with a nested child `Query<Dst>`.
+    pub fn include_many<Dst: Queryable>(
+        mut self,
+        rel: Relation<M, Dst>,
+        child: Query<Dst>,
+    ) -> Self {
+        self.raw
+            .includes
+            .insert(rel.name.to_owned(), RawInclude::Many(child.raw));
         self
     }
 
     /// Flattens same-combinator nesting and drops one-child groups; a top-level `and` joins the conjunction.
     pub fn normalize(mut self) -> Self {
-        let mut filters = Vec::with_capacity(self.filters.len());
+        let mut filters = Vec::with_capacity(self.raw.filters.len());
 
-        for filter in self.filters {
+        for filter in self.raw.filters {
             match filter.normalize() {
-                Filter::Group(group) if group.combinator == Combinator::And => {
+                RawFilter::Group(group) if group.combinator == Combinator::And => {
                     filters.extend(group.filters);
                 }
                 other => filters.push(other),
             }
         }
 
-        self.filters = filters;
+        self.raw.filters = filters;
         self
     }
 
-    /// Reads the JSON form; a broken payload is `Error::Json`, a rejected one keeps its own variant.
+    /// Reads the JSON form using a single-table graph and default limits.
     pub fn parse(json: &str) -> Result<Self, Error> {
-        serde::parse(json)
+        let graph = QueryGraph::for_model::<M>();
+        serde::parse_with::<M>(json, &graph, &QueryLimits::default())
+    }
+
+    /// Reads the JSON form, validating `include`s against `graph` and bounds against `limits`.
+    pub fn parse_with(json: &str, graph: &QueryGraph, limits: &QueryLimits) -> Result<Self, Error> {
+        serde::parse_with::<M>(json, graph, limits)
     }
 
     /// The SQL and its parameters, or the first problem; `build` and `build_selected` take it straight to a query.
     pub fn render(&self) -> Result<Rendered, Error> {
-        render::render(self)
+        render::render_model::<M>(&self.raw, &QueryLimits::default(), &[], false)
     }
 
-    /// The statement as a `QueryAs` decoding into the model; it must read every column and `C::Model: FromRow`.
-    pub fn build(&self) -> Result<QueryAs<'static, Postgres, C::Model, PgArguments>, Error>
+    /// Renders SQL with explicit limits, extra join columns, and optional default limit.
+    pub fn render_with(
+        &self,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, Error> {
+        render::render_model::<M>(&self.raw, limits, extra_select, apply_default_limit)
+    }
+
+    /// Plans full `M` row decoding, rejecting partial `select` or `include`.
+    pub fn plan_models(&self, limits: &QueryLimits) -> Result<QueryPlan<M>, Error>
     where
-        C::Model: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
+        M: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
     {
+        plan::plan_models::<M>(self, limits)
+    }
+
+    /// Plans dynamic `M::Select` projection decoding, supporting `select` and batched split-query `include`s.
+    pub fn plan_projections(
+        &self,
+        graph: &QueryGraph,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<M::Select>, Error>
+    where
+        M: Selectable,
+        M::Select: ::serde::Serialize + Send + Unpin,
+    {
+        plan::plan_projections::<M>(self, graph, limits)
+    }
+
+    /// Plans static DTO projection (`#[derive(DbProjection)]`), loading nested relations in batched split-queries.
+    pub fn plan_into<Dto: QueryProjection<M>>(
+        &self,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<Dto>, Error> {
+        projection::plan_into::<M, Dto>(self, limits)
+    }
+
+    /// The statement as a `QueryAs` decoding into the model; it must read every column and `M: FromRow`.
+    pub fn build(&self) -> Result<QueryAs<'static, Postgres, M, PgArguments>, Error>
+    where
+        M: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
+    {
+        if !self.raw.includes.is_empty() {
+            return Err(Error::UnsupportedQueryOp {
+                message: "`build` does not support `include`; use `plan_projections` or \
+                          `plan_into`"
+                    .to_owned(),
+            });
+        }
+
         let rendered = self.render()?;
 
-        if let Some(select) = &self.select
-            && !C::all().iter().all(|column| select.contains(*column))
+        if let Some(select) = &self.raw.select
+            && !M::Column::all()
+                .iter()
+                .all(|column| select.iter().any(|s| s == column.name()))
         {
             return Err(Error::ProjectedModel);
         }
 
         let Rendered { sql, arguments, .. } = rendered;
 
-        Ok(sqlx::query_as_with::<_, C::Model, _>(
+        Ok(sqlx::query_as_with::<_, M, _>(
             AssertSqlSafe(sql),
             arguments,
         ))
     }
 
     /// The statement decoding into `{Model}Select`; it needs an explicit `select`, else `Error::MissingSelection`.
-    pub fn build_selected(&self) -> Result<SelectedQuery<C>, Error>
+    pub fn build_selected(&self) -> Result<SelectedQuery<M>, Error>
     where
-        C::Model: Selectable,
+        M: Selectable,
     {
-        if self.select.is_none() {
+        if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
+        }
+        if !self.raw.includes.is_empty() {
+            return Err(Error::UnsupportedQueryOp {
+                message: "`build_selected` does not support `include`; use `plan_projections`"
+                    .to_owned(),
+            });
         }
 
         let Rendered { sql, arguments, .. } = self.render()?;
 
-        Ok(
-            sqlx::query_as_with::<_, <C::Model as Selectable>::Select, _>(
-                AssertSqlSafe(sql),
-                arguments,
-            ),
-        )
+        Ok(sqlx::query_as_with::<_, M::Select, _>(
+            AssertSqlSafe(sql),
+            arguments,
+        ))
     }
 }
 
-impl<C: Column> Default for Query<C> {
+impl<M: Queryable> Default for Query<M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<C: Column> fmt::Debug for Query<C> {
+impl<M: Queryable> fmt::Debug for Query<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Query")
-            .field("select", &self.select)
-            .field("filters", &self.filters)
-            .field("order", &self.order)
-            .field("limit", &self.limit)
-            .field("offset", &self.offset)
+            .field("select", &self.raw.select)
+            .field("includes", &self.raw.includes)
+            .field("filters", &self.raw.filters)
+            .field("order", &self.raw.order)
+            .field("limit", &self.raw.limit)
+            .field("offset", &self.raw.offset)
             .finish()
     }
 }
 
-impl<C: Column> PartialEq for Query<C> {
+impl<M: Queryable> PartialEq for Query<M> {
     fn eq(&self, other: &Self) -> bool {
-        self.select == other.select
-            && self.filters == other.filters
-            && self.order == other.order
-            && self.limit == other.limit
-            && self.offset == other.offset
+        self.raw == other.raw
     }
 }
 
-impl<C: Column> Eq for Query<C> {}
+impl<M: Queryable> Eq for Query<M> {}
 
 /// Everything a request can be rejected for; Display names the column and the problem.
 #[derive(Debug)]
@@ -255,8 +467,13 @@ pub enum Error {
     NotTrue {
         operator: FilterOperator,
     },
-    /// `contains` and friends need an array column.
+    /// `contains` and friends need an array column (or text column for `contains`).
     ArrayRequired {
+        column: &'static str,
+        operator: FilterOperator,
+    },
+    /// `starts_with` / `ends_with` / `like` need a text column.
+    TextRequired {
         column: &'static str,
         operator: FilterOperator,
     },
@@ -274,15 +491,15 @@ pub enum Error {
     CombinatorShadowed {
         combinator: Combinator,
     },
-    /// A top-level key that is not `filters`, `limit` or `offset`.
+    /// A top-level key that is not `select`, `include`, `filters`, `order_by`, `limit` or `offset`.
     UnknownKey {
         key: String,
     },
-    /// More than [`MAX_DEPTH`] nested groups.
+    /// More than `max_filter_depth` nested groups.
     Depth,
-    /// More than [`MAX_NODES`] filter nodes.
+    /// More than `max_filter_nodes` filter nodes.
     Nodes,
-    /// More than [`MAX_LIMIT`].
+    /// `limit` is 0 or exceeds `max_limit`.
     Limit,
     /// The model is a fragment, which has no row source to read.
     NotATable,
@@ -298,7 +515,7 @@ pub enum Error {
     InvalidOrder {
         value: String,
     },
-    /// More than [`MAX_ORDER`] terms.
+    /// More than `max_order_terms` terms.
     OrderTerms {
         len: usize,
     },
@@ -308,7 +525,43 @@ pub enum Error {
     ProjectedModel,
     /// [`Query::build_selected`] on a query with no `select`, which [`Query::build`] decodes instead.
     MissingSelection,
-    /// sqlx refused a value while the arguments were assembled.
+    /// Unknown or non-includable relation on a model.
+    UnknownRelation {
+        relation: String,
+        table: String,
+    },
+    /// Invalid relation configuration in `QueryGraph` or cardinality mismatch.
+    InvalidRelation {
+        relation: String,
+        reason: String,
+    },
+    /// Include nesting exceeds `max_include_depth`.
+    IncludeDepth {
+        max: usize,
+    },
+    /// Unexpected key inside a reference `include` object.
+    UnexpectedIncludeKey {
+        relation: String,
+        key: String,
+    },
+    /// Reference include was not an object or cardinality mismatched.
+    InvalidIncludeShape {
+        relation: String,
+        expected: &'static str,
+    },
+    /// Required `One` relation had no matching child row.
+    MissingRequiredRelatedRow {
+        relation: String,
+    },
+    /// Required `One` relation had a `NULL` or missing join key on parent.
+    MissingJoinKey {
+        relation: String,
+    },
+    /// Operation not supported by the chosen query execution mode.
+    UnsupportedQueryOp {
+        message: String,
+    },
+    /// sqlx refused a value while the arguments were assembled, or failed during execution.
     Encode(sqlx::Error),
     Json(serde_json::Error),
 }
@@ -395,6 +648,11 @@ impl fmt::Display for Error {
                 "column `{column}` is not an array, so `{}` does not apply; use `any` instead",
                 operator.as_str()
             ),
+            Error::TextRequired { column, operator } => write!(
+                formatter,
+                "column `{column}` is not text, so `{}` does not apply",
+                operator.as_str()
+            ),
             Error::ArrayAny { column } => write!(
                 formatter,
                 "column `{column}` is an array, so `any` does not apply; use `overlaps`, \
@@ -415,15 +673,15 @@ impl fmt::Display for Error {
             ),
             Error::UnknownKey { key } => write!(
                 formatter,
-                "unknown key `{key}`; a query takes `select`, `filters`, `order_by`, `limit` and \
-                 `offset`"
+                "unknown key `{key}`; a query takes `select`, `include`, `filters`, `order_by`, \
+                 `limit` and `offset`"
             ),
             Error::Depth => write!(formatter, "filters nest deeper than {MAX_DEPTH} levels"),
             Error::Nodes => write!(
                 formatter,
                 "the query has more than {MAX_NODES} filter nodes"
             ),
-            Error::Limit => write!(formatter, "`limit` must be at most {MAX_LIMIT}"),
+            Error::Limit => write!(formatter, "`limit` must be between 1 and {MAX_LIMIT}"),
             Error::NotATable => {
                 formatter.write_str("the model is a `#[db(fragment)]`, which has no table to query")
             }
@@ -455,6 +713,40 @@ impl fmt::Display for Error {
                 "`build_selected` decodes a projection; the query has no `select`, so call \
                  `build` or name the columns",
             ),
+            Error::UnknownRelation { relation, table } => write!(
+                formatter,
+                "unknown or non-includable relation `{relation}` on `{table}`"
+            ),
+            Error::InvalidRelation { relation, reason } => {
+                write!(formatter, "invalid relation `{relation}`: {reason}")
+            }
+            Error::IncludeDepth { max } => {
+                write!(
+                    formatter,
+                    "include nesting exceeds max_include_depth ({max})"
+                )
+            }
+            Error::UnexpectedIncludeKey { relation, key } => write!(
+                formatter,
+                "unexpected key `{key}` in reference include `{relation}`; only `select` and \
+                 `include` are allowed"
+            ),
+            Error::InvalidIncludeShape { relation, expected } => {
+                write!(formatter, "include `{relation}` expected {expected}")
+            }
+            Error::MissingRequiredRelatedRow { relation } => {
+                write!(
+                    formatter,
+                    "missing required related row for relation `{relation}`"
+                )
+            }
+            Error::MissingJoinKey { relation } => {
+                write!(
+                    formatter,
+                    "missing non-null join key for required relation `{relation}`"
+                )
+            }
+            Error::UnsupportedQueryOp { message } => formatter.write_str(message),
             Error::Encode(error) => error.fmt(formatter),
             Error::Json(error) => error.fmt(formatter),
         }

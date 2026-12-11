@@ -1,25 +1,25 @@
-//! Rendering a [`Query`] to SQL and bound parameters.
+//! Rendering a [`RawQuery`] to SQL and bound parameters.
 
-use crate::Column;
+use crate::ErasedColumn;
 use crate::FilterOperator;
 use crate::Meta;
-use crate::model::Model;
+use crate::Queryable;
 use crate::query::Bind;
 use crate::query::Combinator;
 use crate::query::Error;
-use crate::query::Filter;
-use crate::query::MAX_DEPTH;
-use crate::query::MAX_LIMIT;
-use crate::query::MAX_LIST;
-use crate::query::MAX_NODES;
 use crate::query::Operand;
 use crate::query::OrderDirection;
-use crate::query::Query;
+use crate::query::QueryLimits;
+use crate::query::RawFilter;
+use crate::query::RawLeaf;
+use crate::query::RawOrderTerm;
+use crate::query::RawQuery;
 use crate::query::value::is_array;
+use crate::query::value::is_text;
 use sqlx::postgres::PgArguments;
 use std::sync::Arc;
 
-/// The statement `sqlx` executes and the values behind it, as `Query::render` returns them; `build` wraps the pair.
+/// The statement `sqlx` executes and the values behind it, as `Query::render` returns them.
 pub struct Rendered {
     pub sql: String,
     /// Assembled ahead of the query, which `query_as_with` then takes.
@@ -73,65 +73,88 @@ fn arity(operator: FilterOperator) -> Arity {
 fn needs_array_column(operator: FilterOperator) -> bool {
     matches!(
         operator,
-        FilterOperator::Contains
-            | FilterOperator::NotContains
-            | FilterOperator::Overlaps
+        FilterOperator::Overlaps
             | FilterOperator::NotOverlaps
             | FilterOperator::ContainsAll
             | FilterOperator::NotContainsAll
     )
 }
 
+/// The operators that require a text column.
+fn needs_text_column(operator: FilterOperator) -> bool {
+    matches!(
+        operator,
+        FilterOperator::Like
+            | FilterOperator::ILike
+            | FilterOperator::NotLike
+            | FilterOperator::NotILike
+            | FilterOperator::StartsWith
+            | FilterOperator::EndsWith
+            | FilterOperator::NotStartsWith
+            | FilterOperator::NotEndsWith
+    )
+}
+
+/// Escapes `\`, `%`, and `_` for use in `LIKE ... ESCAPE '\'`.
+pub(crate) fn escape_like_pattern(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// The alias a `#[db(subquery = "...")]` model's derived table is given; PostgreSQL requires one.
 const SUBQUERY_ALIAS: &str = "subquery";
 
-pub(crate) fn render<C: Column>(query: &Query<C>) -> Result<Rendered, Error> {
-    let mut renderer = Renderer::default();
+pub(crate) fn render_model<M: Queryable>(
+    raw: &RawQuery,
+    limits: &QueryLimits,
+    extra_select: &[&str],
+    apply_default_limit: bool,
+) -> Result<Rendered, Error> {
+    render_select(M::meta(), raw, limits, extra_select, apply_default_limit)
+}
+
+pub(crate) fn render_select(
+    meta: Meta,
+    raw: &RawQuery,
+    limits: &QueryLimits,
+    extra_select: &[&str],
+    apply_default_limit: bool,
+) -> Result<Rendered, Error> {
+    let columns = meta.columns();
+    let mut renderer = Renderer::new(limits);
 
     renderer.sql.push_str("SELECT ");
-    match &query.select {
-        Some(columns) => {
-            if columns.is_empty() {
-                return Err(Error::EmptySelection);
-            }
-
-            for (index, name) in columns.names().enumerate() {
-                if index > 0 {
-                    renderer.sql.push_str(", ");
-                }
-                push_identifier(&mut renderer.sql, name);
-            }
-        }
-        None => renderer.sql.push('*'),
-    }
+    push_select_list(
+        &mut renderer.sql,
+        columns,
+        raw.select.as_deref(),
+        extra_select,
+    )?;
 
     renderer.sql.push_str(" FROM ");
-    push_source::<C>(&mut renderer.sql)?;
+    push_source(meta, &mut renderer.sql)?;
 
-    if !query.filters.is_empty() {
+    if !raw.filters.is_empty() {
         renderer.sql.push_str(" WHERE ");
-        renderer.level(&query.filters, Combinator::And, 0)?;
+        renderer.level(columns, &raw.filters, Combinator::And, 0)?;
     }
 
-    if !query.order.is_empty() {
-        crate::query::order::check(&query.order)?;
-        renderer.sql.push_str(" ORDER BY ");
+    push_order_by(meta, &raw.order, limits, &mut renderer.sql)?;
 
-        for (index, term) in query.order.iter().enumerate() {
-            if index > 0 {
-                renderer.sql.push_str(", ");
-            }
-            renderer.column(term.column.name());
-            renderer.sql.push(' ');
-            renderer.sql.push_str(match term.direction {
-                OrderDirection::Asc => "ASC",
-                OrderDirection::Desc => "DESC",
-            });
-        }
-    }
+    let effective_limit = if apply_default_limit {
+        Some(raw.limit.unwrap_or(limits.default_limit))
+    } else {
+        raw.limit
+    };
 
-    if let Some(limit) = query.limit {
-        if limit > MAX_LIMIT {
+    if let Some(limit) = effective_limit {
+        if limit == 0 || limit > limits.max_limit {
             return Err(Error::Limit);
         }
 
@@ -139,7 +162,7 @@ pub(crate) fn render<C: Column>(query: &Query<C>) -> Result<Rendered, Error> {
         renderer.push(Arc::new(i64::from(limit)))?;
     }
 
-    if let Some(offset) = query.offset.filter(|offset| *offset != 0) {
+    if let Some(offset) = raw.offset.filter(|offset| *offset != 0) {
         renderer.sql.push_str(" OFFSET ");
         renderer.push(Arc::new(i64::from(offset)))?;
     }
@@ -151,23 +174,150 @@ pub(crate) fn render<C: Column>(query: &Query<C>) -> Result<Rendered, Error> {
     })
 }
 
-#[derive(Default)]
-struct Renderer {
-    sql: String,
-    arguments: PgArguments,
-    values: Vec<Arc<dyn Bind>>,
-    placeholders: usize,
-    nodes: usize,
+pub(crate) fn push_select_list(
+    sql: &mut String,
+    columns: &[&'static dyn ErasedColumn],
+    select: Option<&[String]>,
+    extra_select: &[&str],
+) -> Result<(), Error> {
+    match select {
+        Some(requested) => {
+            if requested.is_empty() {
+                return Err(Error::EmptySelection);
+            }
+            let mut resolved: Vec<&str> = Vec::with_capacity(requested.len() + extra_select.len());
+            for name in requested {
+                let Some(col) = find_col(columns, name) else {
+                    return Err(Error::UnknownColumn {
+                        name: name.clone(),
+                        known: columns.iter().map(|c| c.name()).collect(),
+                    });
+                };
+                if !resolved.contains(&col.name()) {
+                    resolved.push(col.name());
+                }
+            }
+            for &extra in extra_select {
+                if !resolved.contains(&extra) {
+                    resolved.push(extra);
+                }
+            }
+            for (index, name) in resolved.iter().enumerate() {
+                if index > 0 {
+                    sql.push_str(", ");
+                }
+                push_identifier(sql, name);
+            }
+        }
+        None if extra_select.is_empty() => sql.push('*'),
+        None => {
+            let mut resolved: Vec<&str> = columns.iter().map(|c| c.name()).collect();
+            for &extra in extra_select {
+                if !resolved.contains(&extra) {
+                    resolved.push(extra);
+                }
+            }
+            for (index, name) in resolved.iter().enumerate() {
+                if index > 0 {
+                    sql.push_str(", ");
+                }
+                push_identifier(sql, name);
+            }
+        }
+    }
+    Ok(())
 }
 
-impl Renderer {
-    fn level<C: Column>(
+pub(crate) fn push_order_by(
+    meta: Meta,
+    order: &[RawOrderTerm],
+    limits: &QueryLimits,
+    sql: &mut String,
+) -> Result<(), Error> {
+    let columns = meta.columns();
+    if order.len() > limits.max_order_terms {
+        return Err(Error::OrderTerms { len: order.len() });
+    }
+
+    let mut resolved: Vec<RawOrderTerm> = Vec::with_capacity(order.len() + meta.tiebreaker().len());
+    for term in order {
+        let Some(col) = find_col(columns, &term.column) else {
+            return Err(Error::UnknownColumn {
+                name: term.column.clone(),
+                known: columns.iter().map(|c| c.name()).collect(),
+            });
+        };
+        if !col.orderable() {
+            return Err(Error::NotOrderable { column: col.name() });
+        }
+        resolved.push(term.clone());
+    }
+
+    for &tb in meta.tiebreaker() {
+        if !resolved.iter().any(|t| t.column == tb) && find_col(columns, tb).is_some() {
+            resolved.push(RawOrderTerm {
+                column: tb.to_owned(),
+                direction: OrderDirection::Asc,
+            });
+        }
+    }
+
+    if resolved.is_empty() {
+        return Ok(());
+    }
+
+    sql.push_str(" ORDER BY ");
+    for (index, term) in resolved.iter().enumerate() {
+        if index > 0 {
+            sql.push_str(", ");
+        }
+        push_identifier(sql, &term.column);
+        sql.push(' ');
+        sql.push_str(match term.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        });
+    }
+
+    Ok(())
+}
+
+pub(crate) fn find_col(
+    columns: &[&'static dyn ErasedColumn],
+    name: &str,
+) -> Option<&'static dyn ErasedColumn> {
+    columns.iter().copied().find(|col| col.name() == name)
+}
+
+pub(crate) struct Renderer<'a> {
+    pub(crate) sql: String,
+    pub(crate) arguments: PgArguments,
+    pub(crate) values: Vec<Arc<dyn Bind>>,
+    pub(crate) placeholders: usize,
+    pub(crate) nodes: usize,
+    pub(crate) limits: &'a QueryLimits,
+}
+
+impl<'a> Renderer<'a> {
+    pub(crate) fn new(limits: &'a QueryLimits) -> Self {
+        Self {
+            sql: String::new(),
+            arguments: PgArguments::default(),
+            values: Vec::new(),
+            placeholders: 0,
+            nodes: 0,
+            limits,
+        }
+    }
+
+    pub(crate) fn level(
         &mut self,
-        filters: &[Filter<C>],
+        columns: &[&'static dyn ErasedColumn],
+        filters: &[RawFilter],
         combinator: Combinator,
         depth: usize,
     ) -> Result<(), Error> {
-        if depth > MAX_DEPTH {
+        if depth > self.limits.max_filter_depth {
             return Err(Error::Depth);
         }
 
@@ -179,21 +329,26 @@ impl Renderer {
                 });
             }
 
-            self.filter(filter, depth)?;
+            self.filter(columns, filter, depth)?;
         }
 
         Ok(())
     }
 
-    fn filter<C: Column>(&mut self, filter: &Filter<C>, depth: usize) -> Result<(), Error> {
+    fn filter(
+        &mut self,
+        columns: &[&'static dyn ErasedColumn],
+        filter: &RawFilter,
+        depth: usize,
+    ) -> Result<(), Error> {
         self.nodes += 1;
-        if self.nodes > MAX_NODES {
+        if self.nodes > self.limits.max_filter_nodes {
             return Err(Error::Nodes);
         }
 
         match filter {
-            Filter::Leaf(leaf) => self.leaf(leaf),
-            Filter::Group(group) => {
+            RawFilter::Leaf(leaf) => self.leaf(columns, leaf),
+            RawFilter::Group(group) => {
                 if group.filters.is_empty() {
                     return Err(Error::EmptyGroup {
                         combinator: group.combinator,
@@ -201,7 +356,7 @@ impl Renderer {
                 }
 
                 self.sql.push('(');
-                self.level(&group.filters, group.combinator, depth + 1)?;
+                self.level(columns, &group.filters, group.combinator, depth + 1)?;
                 self.sql.push(')');
 
                 Ok(())
@@ -209,11 +364,18 @@ impl Renderer {
         }
     }
 
-    fn leaf<C: Column>(&mut self, leaf: &crate::query::Leaf<C>) -> Result<(), Error> {
-        let operator = leaf.operator;
-        let column = leaf.column.name();
+    fn leaf(&mut self, columns: &[&'static dyn ErasedColumn], leaf: &RawLeaf) -> Result<(), Error> {
+        let Some(col) = find_col(columns, &leaf.column) else {
+            return Err(Error::UnknownColumn {
+                name: leaf.column.clone(),
+                known: columns.iter().map(|c| c.name()).collect(),
+            });
+        };
 
-        self.check(leaf)?;
+        let operator = leaf.operator;
+        let column = col.name();
+
+        self.check(col, leaf)?;
 
         match (&leaf.operand, operator) {
             (Operand::None, FilterOperator::IsNull) => {
@@ -230,17 +392,79 @@ impl Renderer {
                 self.sql.push_str(" IS NOT NULL");
             }
             (Operand::One(value), FilterOperator::Contains) => {
-                self.push(Arc::clone(value))?;
-                self.sql.push_str(" = ANY(");
-                self.column(column);
-                self.sql.push(')');
+                if is_array(col.pg_type()) {
+                    self.push(Arc::clone(value))?;
+                    self.sql.push_str(" = ANY(");
+                    self.column(column);
+                    self.sql.push(')');
+                } else {
+                    let pattern = format!(
+                        "%{}%",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
             }
             (Operand::One(value), FilterOperator::NotContains) => {
-                self.sql.push_str("NOT (");
-                self.push(Arc::clone(value))?;
-                self.sql.push_str(" = ANY(");
+                if is_array(col.pg_type()) {
+                    self.sql.push_str("NOT (");
+                    self.push(Arc::clone(value))?;
+                    self.sql.push_str(" = ANY(");
+                    self.column(column);
+                    self.sql.push_str("))");
+                } else {
+                    let pattern = format!(
+                        "%{}%",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" NOT LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
+            }
+            (Operand::One(value), FilterOperator::StartsWith) => {
+                let pattern = format!(
+                    "{}%",
+                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                );
                 self.column(column);
-                self.sql.push_str("))");
+                self.sql.push_str(" LIKE ");
+                self.push(Arc::new(pattern))?;
+                self.sql.push_str(" ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::NotStartsWith) => {
+                let pattern = format!(
+                    "{}%",
+                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                );
+                self.column(column);
+                self.sql.push_str(" NOT LIKE ");
+                self.push(Arc::new(pattern))?;
+                self.sql.push_str(" ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::EndsWith) => {
+                let pattern = format!(
+                    "%{}",
+                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                );
+                self.column(column);
+                self.sql.push_str(" LIKE ");
+                self.push(Arc::new(pattern))?;
+                self.sql.push_str(" ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::NotEndsWith) => {
+                let pattern = format!(
+                    "%{}",
+                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                );
+                self.column(column);
+                self.sql.push_str(" NOT LIKE ");
+                self.push(Arc::new(pattern))?;
+                self.sql.push_str(" ESCAPE '\\'");
             }
             (Operand::One(value), operator) => {
                 self.column(column);
@@ -317,24 +541,37 @@ impl Renderer {
     }
 
     /// Rejects an undeclared operator, one unfit for the column type, or an operand of the wrong arity.
-    fn check<C: Column>(&self, leaf: &crate::query::Leaf<C>) -> Result<(), Error> {
+    fn check(&self, col: &'static dyn ErasedColumn, leaf: &RawLeaf) -> Result<(), Error> {
         let operator = leaf.operator;
-        let column = leaf.column.name();
+        let column = col.name();
 
-        if !operator.is_nullary() && !leaf.column.query_ops().contains(&operator) {
+        if !operator.is_nullary() && !col.query_ops().contains(&operator) {
             return Err(Error::OperatorNotAllowed {
                 column,
                 operator,
-                allowed: leaf.column.query_ops(),
+                allowed: col.query_ops(),
             });
         }
 
-        if needs_array_column(operator) && !is_array(leaf.column.pg_type()) {
+        if needs_array_column(operator) && !is_array(col.pg_type()) {
+            return Err(Error::ArrayRequired { column, operator });
+        }
+
+        if needs_text_column(operator) && !is_text(col.pg_type()) {
+            return Err(Error::TextRequired { column, operator });
+        }
+
+        if matches!(
+            operator,
+            FilterOperator::Contains | FilterOperator::NotContains
+        ) && !is_array(col.pg_type())
+            && !is_text(col.pg_type())
+        {
             return Err(Error::ArrayRequired { column, operator });
         }
 
         if matches!(operator, FilterOperator::Any | FilterOperator::NotAny)
-            && is_array(leaf.column.pg_type())
+            && is_array(col.pg_type())
         {
             return Err(Error::ArrayAny { column });
         }
@@ -348,7 +585,7 @@ impl Renderer {
             }
             (Arity::Two, Operand::Two(_, _)) => Ok(()),
             (Arity::List, Operand::List { len: 0, .. }) => Err(Error::EmptyList { operator }),
-            (Arity::List, Operand::List { len, .. }) if *len > MAX_LIST => {
+            (Arity::List, Operand::List { len, .. }) if *len > self.limits.max_list_len => {
                 Err(Error::ListTooLong {
                     operator,
                     len: *len,
@@ -372,7 +609,7 @@ impl Renderer {
         push_identifier(&mut self.sql, column);
     }
 
-    fn push(&mut self, value: Arc<dyn Bind>) -> Result<(), Error> {
+    pub(crate) fn push(&mut self, value: Arc<dyn Bind>) -> Result<(), Error> {
         self.placeholders += 1;
         self.sql.push('$');
         self.sql.push_str(&self.placeholders.to_string());
@@ -380,6 +617,24 @@ impl Renderer {
         self.values.push(value);
 
         Ok(())
+    }
+}
+
+fn extract_text(
+    value: &Arc<dyn Bind>,
+    column: &'static str,
+    pg_type: &str,
+) -> Result<String, Error> {
+    if let Some(text) = value.as_any().downcast_ref::<String>() {
+        return Ok(text.clone());
+    }
+    match value.as_json().as_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => Err(Error::WrongType {
+            column,
+            pg_type: pg_type.to_owned(),
+            actual: "non-string".to_owned(),
+        }),
     }
 }
 
@@ -400,8 +655,8 @@ fn symbol(operator: FilterOperator) -> &'static str {
 }
 
 /// The row source of a query: a quoted table, or a subquery wrapped in parentheses with the alias PostgreSQL requires.
-fn push_source<C: Column>(sql: &mut String) -> Result<(), Error> {
-    match C::Model::meta() {
+pub(crate) fn push_source(meta: Meta, sql: &mut String) -> Result<(), Error> {
+    match meta {
         Meta::Table(meta) => push_identifier(sql, meta.table),
         Meta::SubQuery(subquery) => {
             sql.push('(');

@@ -1,7 +1,6 @@
 use chrono::DateTime;
 use chrono::Utc;
 use dbkit::Bind;
-use dbkit::Column;
 use dbkit::Columns;
 use dbkit::DbModel;
 use dbkit::DbSelect;
@@ -81,7 +80,7 @@ struct Odd {
     title: String,
 
     #[db(pgtype = "text[]")]
-    #[db(query_ops(any))]
+    #[db(query_ops(contains))]
     tags: Vec<String>,
 
     #[db(pgtype = "numeric(10,2)")]
@@ -114,7 +113,7 @@ fn c() -> OrderColumns {
     Order::columns()
 }
 
-fn built(query: &Query<OrderColumn>) -> (String, Vec<serde_json::Value>) {
+fn built(query: &Query<Order>) -> (String, Vec<serde_json::Value>) {
     let built = query.render().expect("the query renders");
     let values = built.values_json();
 
@@ -122,23 +121,17 @@ fn built(query: &Query<OrderColumn>) -> (String, Vec<serde_json::Value>) {
 }
 
 /// Parses a `filters` object on its own, which is what most tests exercise.
-fn parse<C: Column>(filters: &str) -> Result<Query<C>, QueryError> {
-    Query::<C>::parse(&format!("{{\"filters\": {filters}}}"))
+fn parse<M: dbkit::Queryable>(filters: &str) -> Result<Query<M>, QueryError> {
+    Query::<M>::parse(&format!("{{\"filters\": {filters}}}"))
 }
 
 fn parse_error(filters: &str) -> String {
-    parse::<OrderColumn>(filters)
+    parse::<Order>(filters)
         .expect_err("the request is rejected")
         .to_string()
 }
 
-fn parse_error_of<C: Column>(filters: &str) -> String {
-    parse::<C>(filters)
-        .expect_err("the request is rejected")
-        .to_string()
-}
-
-fn build_error(query: &Query<OrderColumn>) -> String {
+fn build_error(query: &Query<Order>) -> String {
     query
         .render()
         .expect_err("the query is rejected")
@@ -168,7 +161,7 @@ fn a_subquery_model_renders_its_query_as_a_derived_table() {
 #[test]
 fn a_subquery_model_supports_both_query_faces() {
     let parsed =
-        Query::<VipOrderColumn>::parse(r#"{"filters": {"status": "open"}, "limit": 3}"#).unwrap();
+        Query::<VipOrder>::parse(r#"{"filters": {"status": "open"}, "limit": 3}"#).unwrap();
     let rust = VipOrder::query()
         .filters([vip().status.eq("open")])
         .limit(3);
@@ -200,7 +193,8 @@ fn the_goal_example_builds_the_documented_sql() {
     assert_eq!(
         sql,
         "SELECT * FROM \"orders\" WHERE \"status\" = ANY($1) AND \"deleted_at\" IS NULL AND \
-         (\"total\" BETWEEN $2 AND $3 OR (\"vip\" = $4 AND $5 = ANY(\"tags\"))) LIMIT $6 OFFSET $7"
+         (\"total\" BETWEEN $2 AND $3 OR (\"vip\" = $4 AND $5 = ANY(\"tags\"))) ORDER BY \"id\" \
+         ASC LIMIT $6 OFFSET $7"
     );
     assert_eq!(
         values,
@@ -232,7 +226,7 @@ fn the_json_payload_builds_the_same_query() {
         "offset": 40
     }"#;
 
-    let parsed = Query::<OrderColumn>::parse(payload).expect("the payload parses");
+    let parsed = Query::<Order>::parse(payload).expect("the payload parses");
 
     let rust = Order::query()
         .filters([
@@ -255,24 +249,25 @@ fn the_json_payload_builds_the_same_query() {
 
 #[test]
 fn a_key_without_a_suffix_is_eq() {
-    let bare = parse::<OrderColumn>(r#"{"vip": true}"#).unwrap();
-    let explicit = parse::<OrderColumn>(r#"{"vip__eq": true}"#).unwrap();
+    let bare = parse::<Order>(r#"{"vip": true}"#).unwrap();
+    let explicit = parse::<Order>(r#"{"vip__eq": true}"#).unwrap();
 
     assert_eq!(bare, explicit);
     assert_eq!(
         built(&bare).0,
-        "SELECT * FROM \"orders\" WHERE \"vip\" = $1"
+        "SELECT * FROM \"orders\" WHERE \"vip\" = $1 ORDER BY \"id\" ASC"
     );
 }
 
 #[test]
 fn several_keys_are_a_conjunction() {
-    let query = parse::<OrderColumn>(r#"{"status": "open", "vip": true}"#).unwrap();
+    let query = parse::<Order>(r#"{"status": "open", "vip": true}"#).unwrap();
 
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"status\" = $1 AND \"vip\" = $2".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"status\" = $1 AND \"vip\" = $2 ORDER BY \"id\" ASC"
+                .to_owned(),
             vec![json!("open"), json!(true)],
         )
     );
@@ -280,20 +275,20 @@ fn several_keys_are_a_conjunction() {
 
 #[test]
 fn key_order_is_parameter_order() {
-    let query = parse::<OrderColumn>(r#"{"vip": true, "status": "open"}"#).unwrap();
+    let query = parse::<Order>(r#"{"vip": true, "status": "open"}"#).unwrap();
 
     assert_eq!(built(&query).1, [json!(true), json!("open")]);
 }
 
 #[test]
 fn null_is_the_short_form_of_is_null() {
-    let short = parse::<OrderColumn>(r#"{"deleted_at": null}"#).unwrap();
-    let long = parse::<OrderColumn>(r#"{"deleted_at__is_null": true}"#).unwrap();
+    let short = parse::<Order>(r#"{"deleted_at": null}"#).unwrap();
+    let long = parse::<Order>(r#"{"deleted_at__is_null": true}"#).unwrap();
 
     assert_eq!(short, long);
     assert_eq!(
         built(&short).0,
-        "SELECT * FROM \"orders\" WHERE \"deleted_at\" IS NULL"
+        "SELECT * FROM \"orders\" WHERE \"deleted_at\" IS NULL ORDER BY \"id\" ASC"
     );
     assert!(built(&short).1.is_empty());
 }
@@ -304,11 +299,11 @@ fn neq_with_null_is_not_null() {
         r#"{"deleted_at__neq": null}"#,
         r#"{"deleted_at__is_not_null": true}"#,
     ] {
-        let query = parse::<OrderColumn>(payload).unwrap();
+        let query = parse::<Order>(payload).unwrap();
 
         assert_eq!(
             built(&query).0,
-            "SELECT * FROM \"orders\" WHERE \"deleted_at\" IS NOT NULL"
+            "SELECT * FROM \"orders\" WHERE \"deleted_at\" IS NOT NULL ORDER BY \"id\" ASC"
         );
         assert!(built(&query).1.is_empty());
     }
@@ -321,7 +316,7 @@ fn a_list_is_one_array_parameter() {
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"status\" = ANY($1)".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"status\" = ANY($1) ORDER BY \"id\" ASC".to_owned(),
             vec![json!(["open", "paid"])],
         )
     );
@@ -331,17 +326,17 @@ fn a_list_is_one_array_parameter() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE \"status\" = ANY($1)"
+        "SELECT * FROM \"orders\" WHERE \"status\" = ANY($1) ORDER BY \"id\" ASC"
     );
 }
 
 #[test]
 fn not_any_is_all() {
-    let query = parse::<OrderColumn>(r#"{"status__not_any": ["open"]}"#).unwrap();
+    let query = parse::<Order>(r#"{"status__not_any": ["open"]}"#).unwrap();
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE \"status\" <> ALL($1)"
+        "SELECT * FROM \"orders\" WHERE \"status\" <> ALL($1) ORDER BY \"id\" ASC"
     );
 }
 
@@ -352,7 +347,8 @@ fn between_binds_two_parameters() {
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"total\" BETWEEN $1 AND $2".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"total\" BETWEEN $1 AND $2 ORDER BY \"id\" ASC"
+                .to_owned(),
             vec![json!(100), json!(500)],
         )
     );
@@ -365,7 +361,8 @@ fn an_open_range_is_two_leaves() {
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"total\" >= $1 AND \"total\" < $2".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"total\" >= $1 AND \"total\" < $2 ORDER BY \"id\" ASC"
+                .to_owned(),
             vec![json!(100), json!(500)],
         )
     );
@@ -373,12 +370,12 @@ fn an_open_range_is_two_leaves() {
 
 #[test]
 fn a_pattern_operator_renders_its_keyword() {
-    let query = parse::<OrderColumn>(r#"{"status__ilike": "op%"}"#).unwrap();
+    let query = parse::<Order>(r#"{"status__ilike": "op%"}"#).unwrap();
 
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"status\" ILIKE $1".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"status\" ILIKE $1 ORDER BY \"id\" ASC".to_owned(),
             vec![json!("op%")],
         )
     );
@@ -389,35 +386,35 @@ fn the_array_operators_mirror_in() {
     assert_eq!(
         built(&Order::query().filters([c().tags.contains("rust")])),
         (
-            "SELECT * FROM \"orders\" WHERE $1 = ANY(\"tags\")".to_owned(),
+            "SELECT * FROM \"orders\" WHERE $1 = ANY(\"tags\") ORDER BY \"id\" ASC".to_owned(),
             vec![json!("rust")],
         )
     );
     assert_eq!(
         built(&Order::query().filters([c().tags.overlaps(["rust", "sql"])])),
         (
-            "SELECT * FROM \"orders\" WHERE \"tags\" && $1".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"tags\" && $1 ORDER BY \"id\" ASC".to_owned(),
             vec![json!(["rust", "sql"])],
         )
     );
     assert_eq!(
         built(&Order::query().filters([c().tags.contains_all(["rust", "sql"])])),
         (
-            "SELECT * FROM \"orders\" WHERE \"tags\" @> $1".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"tags\" @> $1 ORDER BY \"id\" ASC".to_owned(),
             vec![json!(["rust", "sql"])],
         )
     );
     assert_eq!(
         built(&Order::query().filters([c().tags.not_contains("rust")])).0,
-        "SELECT * FROM \"orders\" WHERE NOT ($1 = ANY(\"tags\"))"
+        "SELECT * FROM \"orders\" WHERE NOT ($1 = ANY(\"tags\")) ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&Order::query().filters([c().tags.not_contains_all(["rust"])])).0,
-        "SELECT * FROM \"orders\" WHERE NOT (\"tags\" @> $1)"
+        "SELECT * FROM \"orders\" WHERE NOT (\"tags\" @> $1) ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&Order::query().filters([c().tags.not_overlaps(["rust"])])).0,
-        "SELECT * FROM \"orders\" WHERE NOT (\"tags\" && $1)"
+        "SELECT * FROM \"orders\" WHERE NOT (\"tags\" && $1) ORDER BY \"id\" ASC"
     );
 }
 
@@ -429,21 +426,21 @@ fn a_projection_lists_the_selected_columns_in_the_order_they_were_given() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT \"total\", \"id\" FROM \"orders\" WHERE \"status\" = $1"
+        "SELECT \"total\", \"id\" FROM \"orders\" WHERE \"status\" = $1 ORDER BY \"id\" ASC"
     );
 }
 
 #[test]
 fn every_selection_shape_builds_its_columns_in_its_own_order() {
-    let projected = "SELECT \"id\", \"total\" FROM \"orders\"";
+    let projected = "SELECT \"id\", \"total\" FROM \"orders\" ORDER BY \"id\" ASC";
 
     assert_eq!(
         built(&Order::query().select(c().id)).0,
-        "SELECT \"id\" FROM \"orders\""
+        "SELECT \"id\" FROM \"orders\" ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&Order::query().select(OrderColumn::Id)).0,
-        "SELECT \"id\" FROM \"orders\""
+        "SELECT \"id\" FROM \"orders\" ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&Order::query().select([c().id.column(), c().total.column()])).0,
@@ -452,13 +449,17 @@ fn every_selection_shape_builds_its_columns_in_its_own_order() {
     // A list of variants keeps its own order.
     assert_eq!(
         built(&Order::query().select([OrderColumn::Total, OrderColumn::Id])).0,
-        "SELECT \"total\", \"id\" FROM \"orders\""
+        "SELECT \"total\", \"id\" FROM \"orders\" ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&Order::query().select(Columns::all())).0,
-        "SELECT \"id\", \"status\", \"total\", \"vip\", \"tags\", \"deleted_at\" FROM \"orders\""
+        "SELECT \"id\", \"status\", \"total\", \"vip\", \"tags\", \"deleted_at\" FROM \"orders\" \
+         ORDER BY \"id\" ASC"
     );
-    assert_eq!(built(&Order::query()).0, "SELECT * FROM \"orders\"");
+    assert_eq!(
+        built(&Order::query()).0,
+        "SELECT * FROM \"orders\" ORDER BY \"id\" ASC"
+    );
 }
 
 #[test]
@@ -471,7 +472,7 @@ fn a_handle_list_keeps_one_element_type() {
 
 #[test]
 fn a_named_list_can_be_selected_by_reference() {
-    let projected = "SELECT \"id\", \"total\" FROM \"orders\"";
+    let projected = "SELECT \"id\", \"total\" FROM \"orders\" ORDER BY \"id\" ASC";
     let array = [OrderColumn::Id, OrderColumn::Total];
     let owned = vec![OrderColumn::Id, OrderColumn::Total];
     let set: Columns<OrderColumn> = array.into_iter().collect();
@@ -490,7 +491,10 @@ fn a_named_list_can_be_selected_by_reference() {
 fn a_second_select_replaces_the_first() {
     let query = Order::query().select(c().id).select(c().total);
 
-    assert_eq!(built(&query).0, "SELECT \"total\" FROM \"orders\"");
+    assert_eq!(
+        built(&query).0,
+        "SELECT \"total\" FROM \"orders\" ORDER BY \"id\" ASC"
+    );
 }
 
 #[test]
@@ -500,7 +504,7 @@ fn an_empty_selection_is_an_error() {
         "a selection needs at least one column; omit `select` to read every column"
     );
     // Only `build()` knows the projection is rendered; the JSON face parses it and rejects it the same way.
-    let query = Query::<OrderColumn>::parse(r#"{"select": []}"#).unwrap();
+    let query = Query::<Order>::parse(r#"{"select": []}"#).unwrap();
 
     assert_eq!(
         build_error(&query),
@@ -510,16 +514,19 @@ fn an_empty_selection_is_an_error() {
 
 #[test]
 fn the_select_key_parses_and_serializes() {
-    let query = Query::<OrderColumn>::parse(r#"{"select": ["id", "total"]}"#).unwrap();
+    let query = Query::<Order>::parse(r#"{"select": ["id", "total"]}"#).unwrap();
 
-    assert_eq!(built(&query).0, "SELECT \"id\", \"total\" FROM \"orders\"");
+    assert_eq!(
+        built(&query).0,
+        "SELECT \"id\", \"total\" FROM \"orders\" ORDER BY \"id\" ASC"
+    );
     assert_eq!(
         serde_json::to_string(&query).unwrap(),
         r#"{"select":["id","total"]}"#
     );
 
     // Request order is kept, and it is part of equality: the two render different SQL.
-    let reversed = Query::<OrderColumn>::parse(r#"{"select": ["total", "id"]}"#).unwrap();
+    let reversed = Query::<Order>::parse(r#"{"select": ["total", "id"]}"#).unwrap();
 
     assert_ne!(reversed, query);
     assert_eq!(
@@ -528,13 +535,13 @@ fn the_select_key_parses_and_serializes() {
     );
     assert_eq!(
         built(&reversed).0,
-        "SELECT \"total\", \"id\" FROM \"orders\""
+        "SELECT \"total\", \"id\" FROM \"orders\" ORDER BY \"id\" ASC"
     );
 }
 
 #[test]
 fn select_must_be_a_list_of_names() {
-    let message = Query::<OrderColumn>::parse(r#"{"select": "id"}"#)
+    let message = Query::<Order>::parse(r#"{"select": "id"}"#)
         .expect_err("the projection is not a list")
         .to_string();
 
@@ -543,7 +550,7 @@ fn select_must_be_a_list_of_names() {
 
 #[test]
 fn an_unknown_selected_column_names_the_columns() {
-    let message = Query::<OrderColumn>::parse(r#"{"select": ["nope"]}"#)
+    let message = Query::<Order>::parse(r#"{"select": ["nope"]}"#)
         .expect_err("the column is unknown")
         .to_string();
 
@@ -557,9 +564,12 @@ fn an_unknown_selected_column_names_the_columns() {
 
 #[test]
 fn a_duplicate_selected_column_is_one_column() {
-    let query = Query::<OrderColumn>::parse(r#"{"select": ["id", "id"]}"#).unwrap();
+    let query = Query::<Order>::parse(r#"{"select": ["id", "id"]}"#).unwrap();
 
-    assert_eq!(built(&query).0, "SELECT \"id\" FROM \"orders\"");
+    assert_eq!(
+        built(&query).0,
+        "SELECT \"id\" FROM \"orders\" ORDER BY \"id\" ASC"
+    );
 }
 
 #[test]
@@ -587,7 +597,7 @@ fn ordering_renders_after_the_filters_and_before_paging() {
         built(&query),
         (
             "SELECT * FROM \"orders\" WHERE \"status\" = $1 ORDER BY \"total\" DESC, \"status\" \
-             ASC LIMIT $2 OFFSET $3"
+             ASC, \"id\" ASC LIMIT $2 OFFSET $3"
                 .to_owned(),
             vec![json!("open"), json!(20), json!(40)],
         ),
@@ -603,7 +613,7 @@ fn ordering_appends_across_calls() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" ORDER BY \"status\" ASC, \"total\" DESC"
+        "SELECT * FROM \"orders\" ORDER BY \"status\" ASC, \"total\" DESC, \"id\" ASC"
     );
 }
 
@@ -611,8 +621,8 @@ fn ordering_appends_across_calls() {
 fn an_order_term_is_the_column_and_its_direction() {
     let term = c().deleted_at.desc();
 
-    assert_eq!(term.column, OrderColumn::DeletedAt);
-    assert_eq!(term.direction, OrderDirection::Desc);
+    assert_eq!(term.as_raw().column, "deleted_at");
+    assert_eq!(term.as_raw().direction, OrderDirection::Desc);
     assert_eq!(OrderDirection::Asc.as_str(), "asc");
     assert_eq!(
         OrderDirection::from_name("desc"),
@@ -623,7 +633,7 @@ fn an_order_term_is_the_column_and_its_direction() {
 #[test]
 fn ordering_round_trips_through_json() {
     let payload = r#"{"filters":{"status":"open"},"order_by":["total desc","status"],"limit":5}"#;
-    let parsed = Query::<OrderColumn>::parse(payload).unwrap();
+    let parsed = Query::<Order>::parse(payload).unwrap();
 
     assert_eq!(
         parsed,
@@ -640,15 +650,18 @@ fn ordering_round_trips_through_json() {
 
 #[test]
 fn an_empty_order_list_is_no_ordering() {
-    let query = Query::<OrderColumn>::parse(r#"{"order_by": []}"#).unwrap();
+    let query = Query::<Order>::parse(r#"{"order_by": []}"#).unwrap();
 
     assert_eq!(query, Query::new());
-    assert_eq!(built(&query).0, "SELECT * FROM \"orders\"");
+    assert_eq!(
+        built(&query).0,
+        "SELECT * FROM \"orders\" ORDER BY \"id\" ASC"
+    );
 }
 
 #[test]
 fn an_unknown_ordered_column_names_the_columns() {
-    let message = Query::<OrderColumn>::parse(r#"{"order_by": ["nope"]}"#)
+    let message = Query::<Order>::parse(r#"{"order_by": ["nope"]}"#)
         .expect_err("the column is unknown")
         .to_string();
 
@@ -662,7 +675,7 @@ fn an_unknown_ordered_column_names_the_columns() {
 
 #[test]
 fn a_column_without_orderable_is_rejected() {
-    let message = Query::<OrderColumn>::parse(r#"{"order_by": ["vip desc"]}"#)
+    let message = Query::<Order>::parse(r#"{"order_by": ["vip desc"]}"#)
         .expect_err("the column is not orderable")
         .to_string();
 
@@ -678,7 +691,7 @@ fn a_column_without_orderable_is_rejected() {
 
 #[test]
 fn an_unknown_order_direction_lists_the_two() {
-    let message = Query::<OrderColumn>::parse(r#"{"order_by": ["total down"]}"#)
+    let message = Query::<Order>::parse(r#"{"order_by": ["total down"]}"#)
         .expect_err("the direction is unknown")
         .to_string();
 
@@ -694,7 +707,7 @@ fn a_malformed_order_entry_says_what_it_accepts() {
         r#"{"order_by": [""]}"#,
         r#"{"order_by": ["total desc extra"]}"#,
     ] {
-        let message = Query::<OrderColumn>::parse(payload)
+        let message = Query::<Order>::parse(payload)
             .expect_err("the entry is malformed")
             .to_string();
 
@@ -707,7 +720,7 @@ fn a_malformed_order_entry_says_what_it_accepts() {
 
 #[test]
 fn the_order_cap_is_sixteen_terms() {
-    let terms: Vec<OrderTerm<OrderColumn>> = (0..17)
+    let terms: Vec<OrderTerm<Order>> = (0..17)
         .map(|_| OrderTerm::desc(OrderColumn::Total))
         .collect();
 
@@ -733,7 +746,8 @@ fn paging_binds_parameters_and_is_absent_when_unset() {
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" WHERE \"status\" = $1 LIMIT $2 OFFSET $3".to_owned(),
+            "SELECT * FROM \"orders\" WHERE \"status\" = $1 ORDER BY \"id\" ASC LIMIT $2 OFFSET $3"
+                .to_owned(),
             vec![json!("open"), json!(20), json!(40)],
         )
     );
@@ -742,14 +756,14 @@ fn paging_binds_parameters_and_is_absent_when_unset() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE \"status\" = $1 LIMIT $2"
+        "SELECT * FROM \"orders\" WHERE \"status\" = $1 ORDER BY \"id\" ASC LIMIT $2"
     );
 
     let query = Order::query().filters([c().status.eq("open")]).offset(0);
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE \"status\" = $1"
+        "SELECT * FROM \"orders\" WHERE \"status\" = $1 ORDER BY \"id\" ASC"
     );
 }
 
@@ -759,7 +773,7 @@ fn a_disjunction_is_parenthesized_even_at_the_top_level() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE (\"status\" = $1 OR \"vip\" = $2)"
+        "SELECT * FROM \"orders\" WHERE (\"status\" = $1 OR \"vip\" = $2) ORDER BY \"id\" ASC"
     );
 }
 
@@ -779,10 +793,10 @@ fn mixed_depth_keeps_its_leaves_flat() {
     assert_eq!(
         built(&query).0,
         "SELECT * FROM \"orders\" WHERE \"status\" = $1 AND (\"vip\" = $2 OR (\"total\" >= $3 AND \
-         \"total\" < $4)) AND $5 = ANY(\"tags\")"
+         \"total\" < $4)) AND $5 = ANY(\"tags\") ORDER BY \"id\" ASC"
     );
     assert_eq!(serde_json::to_string(&query).unwrap(), payload);
-    assert_eq!(Query::<OrderColumn>::parse(payload).unwrap(), query);
+    assert_eq!(Query::<Order>::parse(payload).unwrap(), query);
 }
 
 #[test]
@@ -797,10 +811,10 @@ fn two_or_children_fall_back_to_the_and_wrapper() {
     assert_eq!(
         built(&query).0,
         "SELECT * FROM \"orders\" WHERE (\"status\" = $1 OR \"vip\" = $2) AND (\"total\" < $3 OR \
-         $4 = ANY(\"tags\"))"
+         $4 = ANY(\"tags\")) ORDER BY \"id\" ASC"
     );
     assert_eq!(serde_json::to_string(&query).unwrap(), payload);
-    assert_eq!(Query::<OrderColumn>::parse(payload).unwrap(), query);
+    assert_eq!(Query::<Order>::parse(payload).unwrap(), query);
 }
 
 #[test]
@@ -809,7 +823,7 @@ fn a_single_child_group_keeps_its_parentheses() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE (\"status\" = $1)"
+        "SELECT * FROM \"orders\" WHERE (\"status\" = $1) ORDER BY \"id\" ASC"
     );
     assert_eq!(
         serde_json::to_string(&query).unwrap(),
@@ -826,11 +840,11 @@ fn nesting_is_structural_until_normalized() {
 
     assert_eq!(
         built(&query).0,
-        "SELECT * FROM \"orders\" WHERE (\"status\" = $1 AND (\"vip\" = $2))"
+        "SELECT * FROM \"orders\" WHERE (\"status\" = $1 AND (\"vip\" = $2)) ORDER BY \"id\" ASC"
     );
     assert_eq!(
         built(&query.clone().normalize()).0,
-        "SELECT * FROM \"orders\" WHERE \"status\" = $1 AND \"vip\" = $2"
+        "SELECT * FROM \"orders\" WHERE \"status\" = $1 AND \"vip\" = $2 ORDER BY \"id\" ASC"
     );
 }
 
@@ -844,7 +858,7 @@ fn a_redundant_and_stays_nested() {
     assert_eq!(
         built(&query).0,
         "SELECT * FROM \"orders\" WHERE ((\"status\" = $1 AND \"vip\" = $2) AND $3 = \
-         ANY(\"tags\"))"
+         ANY(\"tags\")) ORDER BY \"id\" ASC"
     );
 }
 
@@ -857,13 +871,14 @@ fn an_empty_group_is_rejected() {
 
 #[test]
 fn a_filter_at_the_top_level_says_where_filters_go() {
-    let message = Query::<OrderColumn>::parse(r#"{"vip": true}"#)
+    let message = Query::<Order>::parse(r#"{"vip": true}"#)
         .expect_err("the request is rejected")
         .to_string();
 
     assert_eq!(
         message,
-        "unknown key `vip`; a query takes `select`, `filters`, `order_by`, `limit` and `offset`"
+        "unknown key `vip`; a query takes `select`, `include`, `filters`, `order_by`, `limit` and \
+         `offset`"
     );
 }
 
@@ -981,25 +996,15 @@ fn a_duplicate_key_is_rejected() {
 }
 
 #[test]
-fn any_on_an_array_column_suggests_overlaps() {
-    let message = parse_error_of::<OddColumn>(r#"{"tags__any": ["rust"]}"#);
+fn text_contains_renders_escaped_like() {
+    let parsed = parse::<Odd>(r#"{"title__contains": "100%_open"}"#).unwrap();
+    let built = parsed.render().unwrap();
 
-    assert!(
-        message.starts_with("column `tags` is an array, so `any` does not apply"),
-        "{message}"
+    assert_eq!(
+        built.sql,
+        "SELECT * FROM \"odd\" WHERE \"title\" LIKE $1 ESCAPE '\\' ORDER BY \"id\" ASC"
     );
-}
-
-#[test]
-fn contains_on_a_scalar_column_suggests_any() {
-    let message = parse_error_of::<OddColumn>(r#"{"title__contains": "open"}"#);
-
-    assert!(
-        message.starts_with(
-            "column `title` is not an array, so `contains` does not apply; use `any` instead"
-        ),
-        "{message}"
-    );
+    assert_eq!(built.values_json(), vec![json!("%100\\%\\_open%")]);
 }
 
 #[derive(DbModel)]
@@ -1026,7 +1031,7 @@ struct Reserved {
     filters: String,
 }
 
-fn built_reserved(query: &Query<ReservedColumn>) -> (String, Vec<serde_json::Value>) {
+fn built_reserved(query: &Query<Reserved>) -> (String, Vec<serde_json::Value>) {
     let built = query.render().expect("the query renders");
     let values = built.values_json();
 
@@ -1035,7 +1040,7 @@ fn built_reserved(query: &Query<ReservedColumn>) -> (String, Vec<serde_json::Val
 
 #[test]
 fn a_column_named_or_wins_over_the_combinator() {
-    let query = parse::<ReservedColumn>(r#"{"or": true}"#).unwrap();
+    let query = parse::<Reserved>(r#"{"or": true}"#).unwrap();
 
     assert_eq!(
         query,
@@ -1047,11 +1052,14 @@ fn a_column_named_or_wins_over_the_combinator() {
     );
 
     // A group therefore has no JSON form on this model, and says so.
-    let message = serde_json::to_string(&Query::<ReservedColumn>::new().filters([Filter::or([
-        Filter::leaf(ReservedColumn::Or, FilterOperator::Eq, Operand::one(true)),
-    ])]))
-    .expect_err("an `or` group cannot be written")
-    .to_string();
+    let message =
+        serde_json::to_string(&Query::<Reserved>::new().filters([Filter::or([Filter::leaf(
+            ReservedColumn::Or,
+            FilterOperator::Eq,
+            Operand::one(true),
+        )])]))
+        .expect_err("an `or` group cannot be written")
+        .to_string();
 
     assert!(message.contains("has no JSON form"), "{message}");
 }
@@ -1066,17 +1074,17 @@ fn paging_lives_beside_the_filters_not_inside_them() {
         "{message}"
     );
 
-    let query = parse::<ReservedColumn>(r#"{"limit": 5}"#).unwrap();
+    let query = parse::<Reserved>(r#"{"limit": 5}"#).unwrap();
 
     assert_eq!(
         built_reserved(&query).0,
-        "SELECT * FROM \"reserved\" WHERE \"limit\" = $1"
+        "SELECT * FROM \"reserved\" WHERE \"limit\" = $1 ORDER BY \"id\" ASC"
     );
     assert_eq!(
-        built_reserved(&parse::<ReservedColumn>(r#"{"filters": "x"}"#).unwrap()).0,
-        "SELECT * FROM \"reserved\" WHERE \"filters\" = $1"
+        built_reserved(&parse::<Reserved>(r#"{"filters": "x"}"#).unwrap()).0,
+        "SELECT * FROM \"reserved\" WHERE \"filters\" = $1 ORDER BY \"id\" ASC"
     );
-    assert_eq!(Reserved::query().limit(5).limit, Some(5));
+    assert_eq!(Reserved::query().limit(5).limit_val(), Some(5));
     assert_eq!(
         serde_json::to_string(&Reserved::query().limit(5)).unwrap(),
         r#"{"limit":5}"#
@@ -1085,7 +1093,7 @@ fn paging_lives_beside_the_filters_not_inside_them() {
 
 #[test]
 fn filters_must_be_an_object() {
-    let message = Query::<OrderColumn>::parse(r#"{"filters": 5}"#)
+    let message = Query::<Order>::parse(r#"{"filters": 5}"#)
         .expect_err("the request is rejected")
         .to_string();
 
@@ -1094,12 +1102,12 @@ fn filters_must_be_an_object() {
 
 #[test]
 fn empty_filters_match_every_row() {
-    let query = Query::<OrderColumn>::parse(r#"{"filters": {}, "limit": 20}"#).unwrap();
+    let query = Query::<Order>::parse(r#"{"filters": {}, "limit": 20}"#).unwrap();
 
     assert_eq!(
         built(&query),
         (
-            "SELECT * FROM \"orders\" LIMIT $1".to_owned(),
+            "SELECT * FROM \"orders\" ORDER BY \"id\" ASC LIMIT $1".to_owned(),
             vec![json!(20)],
         )
     );
@@ -1112,10 +1120,7 @@ fn paging_keys_must_be_non_negative_integers() {
         r#"{"limit": 1.5}"#,
         r#"{"offset": "10"}"#,
     ] {
-        assert!(
-            Query::<OrderColumn>::parse(payload).is_err(),
-            "{payload} parsed"
-        );
+        assert!(Query::<Order>::parse(payload).is_err(), "{payload} parsed");
     }
 }
 
@@ -1123,7 +1128,11 @@ fn paging_keys_must_be_non_negative_integers() {
 fn the_limit_cap_is_a_build_error() {
     let query = Order::query().limit(1001);
 
-    assert_eq!(build_error(&query), "`limit` must be at most 1000");
+    assert_eq!(build_error(&query), "`limit` must be between 1 and 1000");
+    assert_eq!(
+        build_error(&Order::query().limit(0)),
+        "`limit` must be between 1 and 1000"
+    );
     assert!(Order::query().limit(1000).render().is_ok());
 }
 
@@ -1179,8 +1188,8 @@ fn a_unit8_column_is_one_byte() {
 
 #[test]
 fn the_depth_cap_is_eight_groups() {
-    fn nested(levels: usize) -> Query<OrderColumn> {
-        let mut filter = Order::query().filters([c().vip.eq(true)]).filters;
+    fn nested(levels: usize) -> Query<Order> {
+        let mut filter = vec![c().vip.eq(true)];
         for _ in 0..levels {
             filter = vec![Filter::and(filter)];
         }
@@ -1197,7 +1206,7 @@ fn the_depth_cap_is_eight_groups() {
 
 #[test]
 fn the_node_cap_counts_every_filter() {
-    let filters: Vec<Filter<OrderColumn>> = (0..65).map(|_| c().vip.eq(true)).collect();
+    let filters: Vec<Filter<Order>> = (0..65).map(|_| c().vip.eq(true)).collect();
 
     assert_eq!(
         build_error(&Order::query().filters(filters)),
@@ -1284,13 +1293,13 @@ fn a_flattened_handle_builds_a_filter_of_the_parent_model() {
     assert_eq!(
         built_frame(&query),
         (
-            "SELECT * FROM \"frame\" WHERE \"width\" >= $1".to_owned(),
+            "SELECT * FROM \"frame\" WHERE \"width\" >= $1 ORDER BY \"id\" ASC".to_owned(),
             vec![json!(10)],
         )
     );
 }
 
-fn built_frame(query: &Query<FrameColumn>) -> (String, Vec<serde_json::Value>) {
+fn built_frame(query: &Query<Frame>) -> (String, Vec<serde_json::Value>) {
     let built = query.render().expect("the query renders");
     let values = built.values_json();
 
@@ -1299,7 +1308,7 @@ fn built_frame(query: &Query<FrameColumn>) -> (String, Vec<serde_json::Value>) {
 
 #[test]
 fn a_fragment_has_no_table() {
-    let message = Query::<SizeColumn>::new()
+    let message = Query::<Size>::new()
         .render()
         .expect_err("a fragment has no table")
         .to_string();
@@ -1332,13 +1341,15 @@ fn a_value_of_the_wrong_json_kind_names_the_column() {
 }
 
 #[test]
-fn an_unknown_column_type_is_unsupported_rather_than_guessed() {
-    let message = parse_error_of::<OddColumn>(r#"{"weight": 1}"#);
+fn a_custom_pgtype_column_decodes_via_its_rust_type() {
+    let parsed = parse::<Odd>(r#"{"weight": 1.5}"#).unwrap();
+    let built = parsed.render().unwrap();
 
-    assert!(
-        message.starts_with("column `weight` is numeric(10,2), which has no JSON filter value"),
-        "{message}"
+    assert_eq!(
+        built.sql,
+        "SELECT * FROM \"odd\" WHERE \"weight\" = $1 ORDER BY \"id\" ASC"
     );
+    assert_eq!(built.values_json(), vec![json!(1.5)]);
 }
 
 #[test]
@@ -1368,4 +1379,171 @@ fn a_newtype_takes_a_borrow() {
             [json!([id.0.to_string()])]
         );
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "accounts")]
+struct Account {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq, any))]
+    id: Uuid,
+
+    #[db(tenant, pgtype = "uuid")]
+    #[db(query_ops(eq, any))]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "text")]
+    #[db(query_ops(eq, starts_with, ends_with, not_starts_with, not_ends_with))]
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "projects")]
+struct Project {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    id: Uuid,
+
+    #[db(tenant, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    account_id: Uuid,
+
+    #[db(pgtype = "text")]
+    #[db(query_ops(eq))]
+    #[db(orderable)]
+    title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "tasks")]
+struct Task {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    id: Uuid,
+
+    #[db(pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    project_id: Uuid,
+
+    #[db(pgtype = "text")]
+    #[db(orderable)]
+    label: String,
+}
+
+const PROJECT_ACCOUNT: dbkit::Relation<Project, Account> = dbkit::Relation::new(
+    "account",
+    dbkit::Cardinality::One,
+    &["tenant_id", "account_id"],
+    &["tenant_id", "id"],
+);
+
+const PROJECT_TASKS: dbkit::Relation<Project, Task> =
+    dbkit::Relation::new("tasks", dbkit::Cardinality::Many, &["id"], &["project_id"]);
+
+fn project_graph() -> dbkit::QueryGraph {
+    dbkit::QueryGraph::new()
+        .with_relation(PROJECT_ACCOUNT)
+        .with_relation(PROJECT_TASKS)
+}
+
+#[test]
+fn starts_and_ends_with_escape_like_wildcards() {
+    let ac = Account::columns();
+    let query = Account::query().filters([
+        ac.name.starts_with("100%_a\\b"),
+        ac.name.ends_with("_end%"),
+        ac.name.not_starts_with("no_"),
+        ac.name.not_ends_with("%no"),
+    ]);
+
+    let rendered = query.render().unwrap();
+    assert_eq!(
+        rendered.sql,
+        "SELECT * FROM \"accounts\" WHERE \"name\" LIKE $1 ESCAPE '\\' AND \"name\" LIKE $2 \
+         ESCAPE '\\' AND \"name\" NOT LIKE $3 ESCAPE '\\' AND \"name\" NOT LIKE $4 ESCAPE '\\' \
+         ORDER BY \"id\" ASC"
+    );
+    assert_eq!(
+        rendered.values_json(),
+        vec![
+            json!("100\\%\\_a\\\\b%"),
+            json!("%\\_end\\%"),
+            json!("no\\_%"),
+            json!("%\\%no"),
+        ]
+    );
+}
+
+#[test]
+fn include_round_trips_and_plans_split_queries() {
+    let graph = project_graph();
+    let limits = dbkit::QueryLimits::default();
+    let payload = r#"{
+        "select": ["id", "title"],
+        "include": {
+            "account": { "select": ["name"] },
+            "tasks": {
+                "select": ["label"],
+                "order_by": ["label desc"],
+                "limit": 5,
+                "offset": 1
+            }
+        },
+        "order_by": ["title asc"],
+        "limit": 10
+    }"#;
+
+    let parsed = Query::<Project>::parse_with(payload, &graph, &limits).unwrap();
+    let round_tripped =
+        Query::<Project>::parse_with(&serde_json::to_string(&parsed).unwrap(), &graph, &limits)
+            .unwrap();
+    assert_eq!(parsed, round_tripped);
+
+    let plan = parsed.plan_projections(&graph, &limits).unwrap();
+    assert_eq!(
+        plan.sql(),
+        "SELECT \"id\", \"title\", \"tenant_id\", \"account_id\" FROM \"projects\" ORDER BY \
+         \"title\" ASC, \"id\" ASC LIMIT $1"
+    );
+    assert_eq!(plan.includes().len(), 2);
+    assert_eq!(
+        plan.includes()[0].sql,
+        "SELECT \"name\", \"tenant_id\", \"id\" FROM \"accounts\" WHERE (\"tenant_id\", \"id\") \
+         IN (SELECT * FROM unnest($1::uuid[], $2::uuid[]))"
+    );
+    assert_eq!(
+        plan.includes()[1].sql,
+        "SELECT \"label\", \"project_id\" FROM (SELECT \"label\", \"project_id\", ROW_NUMBER() \
+         OVER (PARTITION BY \"project_id\" ORDER BY \"label\" DESC, \"id\" ASC) AS \"__dbkit_rn\" \
+         FROM \"tasks\" WHERE \"project_id\" = ANY($1)) AS \"__dbkit_sub\" WHERE \"__dbkit_rn\" > \
+         $2 AND \"__dbkit_rn\" <= $3 ORDER BY \"__dbkit_rn\""
+    );
+    assert_eq!(plan.all_sql().len(), 3);
+}
+
+#[test]
+fn query_route_spec_collects_reachable_entities_by_bfs() {
+    let graph = project_graph();
+    let spec = dbkit::QueryRouteSpec::build::<Project>(&graph);
+
+    assert_eq!(spec.root_entity, "Project");
+    let entity_names: Vec<&str> = spec
+        .entities
+        .iter()
+        .map(|e| e.entity_name.as_str())
+        .collect();
+    assert_eq!(entity_names, vec!["Project", "Account", "Task"]);
+
+    let project_spec = spec.find_entity("Project").unwrap();
+    assert_eq!(project_spec.relations.len(), 2);
+    assert_eq!(project_spec.relations[0].name, "account");
+    assert_eq!(project_spec.relations[0].target_entity, "Account");
+    assert_eq!(
+        project_spec.relations[0].cardinality,
+        dbkit::QueryRelationCardinality::One
+    );
 }

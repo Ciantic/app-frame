@@ -2,6 +2,7 @@ use dbkit::DbDelete;
 use dbkit::DbInsert;
 use dbkit::DbModel;
 use dbkit::DbPatch;
+use dbkit::DbSelect;
 use httpkit::ApiError;
 use httpkit::Auth;
 use httpkit::Authenticator;
@@ -36,7 +37,16 @@ pub struct WidgetId(#[garde(skip)] pub Uuid);
 pub struct TenantId(#[garde(skip)] pub Uuid);
 
 #[derive(
-    Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbInsert, DbPatch, DbDelete,
+    Debug,
+    Clone,
+    Serialize,
+    Deserialize,
+    sqlx::FromRow,
+    DbModel,
+    DbInsert,
+    DbPatch,
+    DbDelete,
+    DbSelect,
 )]
 #[db(table = "widget")]
 pub struct Widget {
@@ -47,6 +57,7 @@ pub struct Widget {
 
     #[db(tenant)]
     #[db(pgtype = "uuid")]
+    #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
 
     #[db(pgtype = "text")]
@@ -121,6 +132,13 @@ async fn the_full_router_builds_with_metadata() {
         vec!["widget:read"]
     );
     assert!(router.routes()[0].metadata.transactional);
+    let query_route_spec = router.routes()[0]
+        .metadata
+        .query_route
+        .as_ref()
+        .expect("query_route spec is attached");
+    assert_eq!(query_route_spec.root_entity, "Widget");
+    assert!(query_route_spec.find_entity("Widget").is_some());
 }
 
 #[tokio::test]

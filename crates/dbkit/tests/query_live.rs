@@ -104,7 +104,7 @@ async fn seeded() -> PgPool {
 }
 
 /// Runs the query and returns the `total` of every row, in table order.
-async fn totals(db: &PgPool, query: &Query<OrderLiveColumn>) -> Vec<i64> {
+async fn totals(db: &PgPool, query: &Query<OrderLive>) -> Vec<i64> {
     query
         .build()
         .unwrap()
@@ -179,7 +179,7 @@ async fn paging_binds_its_parameters() {
 
     let none = OrderLive::query().limit(0);
 
-    assert!(totals(&db, &none).await.is_empty());
+    assert!(matches!(none.render(), Err(dbkit::query::Error::Limit)));
 }
 
 #[tokio::test]
@@ -269,7 +269,8 @@ async fn a_sparse_selection_returns_its_columns() {
 
     assert_eq!(
         query.render().unwrap().sql,
-        "SELECT \"status\", \"total\" FROM \"orders_live\" WHERE \"total\" = $1"
+        "SELECT \"status\", \"total\" FROM \"orders_live\" WHERE \"total\" = $1 ORDER BY \"id\" \
+         ASC"
     );
 
     let row: OrderLiveSelect = query
@@ -293,7 +294,7 @@ async fn the_handles_build_a_projection_that_runs() {
 
     assert_eq!(
         query.render().unwrap().sql,
-        "SELECT \"status\" FROM \"orders_live\" WHERE \"total\" = $1"
+        "SELECT \"status\" FROM \"orders_live\" WHERE \"total\" = $1 ORDER BY \"id\" ASC"
     );
 
     let row: OrderLiveSelect = query
@@ -330,7 +331,7 @@ async fn the_json_face_and_the_rust_face_agree() {
 
     let payload =
         r#"{"filters":{"status__any":["open","paid"],"or":[{"total__lt":200},{"vip":true}]}}"#;
-    let parsed = Query::<OrderLiveColumn>::parse(payload).unwrap();
+    let parsed = Query::<OrderLive>::parse(payload).unwrap();
     let rust = OrderLive::query().filters([
         c().status.any(["open", "paid"]),
         Filter::or([c().total.lt(200), c().vip.eq(true)]),
@@ -643,4 +644,253 @@ async fn the_query_takes_a_transaction_and_a_connection() {
         .unwrap();
 
     assert_eq!(on_connection[0].total, Selected::Set(250));
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "customers_live")]
+struct CustomerLive {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    id: Uuid,
+
+    #[db(tenant, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "text")]
+    #[db(query_ops(eq))]
+    name: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "invoices_live")]
+struct InvoiceLive {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    id: Uuid,
+
+    #[db(tenant, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "uuid")]
+    customer_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(orderable)]
+    number: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[db(table = "invoice_items_live")]
+struct InvoiceItemLive {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    id: Uuid,
+
+    #[db(tenant, pgtype = "uuid")]
+    #[db(query_ops(eq))]
+    tenant_id: Uuid,
+
+    #[db(pgtype = "uuid")]
+    invoice_id: Uuid,
+
+    #[db(pgtype = "text")]
+    #[db(query_ops(eq, starts_with))]
+    description: String,
+
+    #[db(pgtype = "int8")]
+    #[db(orderable)]
+    amount: i64,
+}
+
+const INV_CUSTOMER: dbkit::Relation<InvoiceLive, CustomerLive> = dbkit::Relation::new(
+    "customer",
+    dbkit::Cardinality::OptionalOne,
+    &["tenant_id", "customer_id"],
+    &["tenant_id", "id"],
+);
+
+const INV_ITEMS: dbkit::Relation<InvoiceLive, InvoiceItemLive> = dbkit::Relation::new(
+    "items",
+    dbkit::Cardinality::Many,
+    &["tenant_id", "id"],
+    &["tenant_id", "invoice_id"],
+);
+
+const CUST_INVOICES: dbkit::Relation<CustomerLive, InvoiceLive> =
+    INV_CUSTOMER.inverse("invoices", dbkit::Cardinality::Many);
+
+#[derive(Debug, dbkit::DbProjection)]
+#[db(model = CustomerLive)]
+struct CustomerSummaryDto {
+    name: String,
+}
+
+#[derive(Debug, dbkit::DbProjection)]
+#[db(model = InvoiceItemLive)]
+struct InvoiceItemDto {
+    description: String,
+    amount: i64,
+}
+
+#[derive(Debug, dbkit::DbProjection)]
+#[db(model = InvoiceLive)]
+struct InvoiceDto {
+    number: String,
+    #[db(relation = INV_CUSTOMER)]
+    customer: Option<CustomerSummaryDto>,
+    #[db(relation = INV_ITEMS)]
+    items: Vec<InvoiceItemDto>,
+}
+
+async fn seeded_relations() -> PgPool {
+    let db = PgtestServer::start().await.database().await;
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE customers_live (
+            id uuid NOT NULL,
+            tenant_id uuid NOT NULL,
+            name text NOT NULL,
+            PRIMARY KEY (id)
+        );
+        CREATE TABLE invoices_live (
+            id uuid NOT NULL,
+            tenant_id uuid NOT NULL,
+            customer_id uuid,
+            number text NOT NULL,
+            PRIMARY KEY (id)
+        );
+        CREATE TABLE invoice_items_live (
+            id uuid NOT NULL,
+            tenant_id uuid NOT NULL,
+            invoice_id uuid NOT NULL,
+            description text NOT NULL,
+            amount int8 NOT NULL,
+            PRIMARY KEY (id)
+        );
+
+        INSERT INTO customers_live (id, tenant_id, name) VALUES
+            ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000001', 'Acme');
+        INSERT INTO invoices_live (id, tenant_id, customer_id, number) VALUES
+            ('00000000-0000-0000-0000-000000000100', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000010', 'INV-001'),
+            ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000001', NULL, 'INV-002');
+        INSERT INTO invoice_items_live (id, tenant_id, invoice_id, description, amount) VALUES
+            ('00000000-0000-0000-0000-000000001001', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Consulting', 300),
+            ('00000000-0000-0000-0000-000000001002', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Hosting', 100),
+            ('00000000-0000-0000-0000-000000001003', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Support', 200),
+            ('00000000-0000-0000-0000-000000001004', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000101', 'Setup', 50);
+        "#,
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
+    let db = seeded_relations().await;
+    let graph = dbkit::QueryGraph::new()
+        .with_relation(INV_CUSTOMER)
+        .with_relation(INV_ITEMS)
+        .with_relation(CUST_INVOICES);
+    let limits = dbkit::QueryLimits::default();
+
+    let ic = InvoiceLive::columns();
+    let cc = CustomerLive::columns();
+    let itc = InvoiceItemLive::columns();
+
+    // 1. Dynamic projection with select + composite-key OptionalOne + per-parent paged Many
+    let query = InvoiceLive::query()
+        .select(ic.number)
+        .order_by([ic.number.asc()])
+        .include_ref(INV_CUSTOMER, Some(cc.name), [])
+        .include_many(
+            INV_ITEMS,
+            InvoiceItemLive::query()
+                .select([itc.description.column(), itc.amount.column()])
+                .order_by([itc.amount.desc()])
+                .limit(2),
+        );
+
+    let rows = query
+        .plan_projections(&graph, &limits)
+        .unwrap()
+        .execute(&db)
+        .await
+        .unwrap();
+
+    assert_eq!(rows.len(), 2);
+    // Join-only columns (`tenant_id`, `customer_id`, `id`) must remain Absent on the projection.
+    assert!(rows[0].tenant_id.is_absent());
+    assert!(rows[0].customer_id.is_absent());
+    assert_eq!(rows[0].number, Selected::Set("INV-001".to_owned()));
+    assert_eq!(
+        rows[0].included["customer"],
+        serde_json::json!({"name": "Acme"})
+    );
+    assert_eq!(
+        rows[0].included["items"],
+        serde_json::json!([
+            {"description": "Consulting", "amount": 300},
+            {"description": "Support", "amount": 200}
+        ])
+    );
+
+    assert_eq!(rows[1].number, Selected::Set("INV-002".to_owned()));
+    assert_eq!(rows[1].included["customer"], serde_json::Value::Null);
+    assert_eq!(
+        rows[1].included["items"],
+        serde_json::json!([{"description": "Setup", "amount": 50}])
+    );
+
+    // 2. 2-level nested include: Customer -> invoices -> items
+    let nested = dbkit::Query::<CustomerLive>::parse_with(
+        r#"{"select":["name"],"include":{"invoices":{"select":["number"],"include":{"items":{"select":["description"],"filters":{"description__starts_with":"Con"}}}}}}"#,
+        &graph,
+        &limits,
+    )
+    .unwrap();
+    let cust_rows = nested
+        .plan_projections(&graph, &limits)
+        .unwrap()
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(cust_rows.len(), 1);
+    assert_eq!(
+        cust_rows[0].included["invoices"][0]["items"],
+        serde_json::json!([{"description": "Consulting"}])
+    );
+
+    // 3. Static typed DTO projection (`#[derive(DbProjection)]`)
+    let dtos = InvoiceLive::query()
+        .order_by([ic.number.asc()])
+        .include_many(
+            INV_ITEMS,
+            InvoiceItemLive::query()
+                .order_by([itc.amount.asc()])
+                .limit(2),
+        )
+        .plan_into::<InvoiceDto>(&limits)
+        .unwrap()
+        .execute(&db)
+        .await
+        .unwrap();
+
+    assert_eq!(dtos.len(), 2);
+    assert_eq!(dtos[0].number, "INV-001");
+    assert_eq!(dtos[0].customer.as_ref().unwrap().name, "Acme");
+    assert_eq!(dtos[0].items.len(), 2);
+    assert_eq!(dtos[0].items[0].description, "Hosting");
+    assert_eq!(dtos[0].items[0].amount, 100);
+    assert_eq!(dtos[0].items[1].description, "Support");
+    assert_eq!(dtos[0].items[1].amount, 200);
+    assert_eq!(dtos[1].number, "INV-002");
+    assert!(dtos[1].customer.is_none());
+    assert_eq!(dtos[1].items.len(), 1);
 }

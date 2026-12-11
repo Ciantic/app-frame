@@ -1,0 +1,5 @@
+error: `any`/`not_any` cannot be used on an array column
+  --> tests/ui/fail_any_on_array_query_ops.rs:11:5
+   |
+11 |     tags: Vec<String>,
+   |     ^^^^

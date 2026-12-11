@@ -43,6 +43,40 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
 
     /// Triggers that fill this column, in declaration order.
     fn triggers(self) -> &'static [TriggerRef];
+
+    /// Parses one JSON value into a bound parameter for this column.
+    fn decode_json_scalar(
+        self,
+        _value: &serde_json::Value,
+    ) -> Result<std::sync::Arc<dyn crate::query::Bind>, crate::query::Error> {
+        Err(crate::query::Error::UnsupportedType {
+            column: self.name(),
+            pg_type: self.pg_type().to_owned(),
+        })
+    }
+
+    /// Parses a JSON array into a bound array parameter and its element count.
+    fn decode_json_list(
+        self,
+        _operator: FilterOperator,
+        _value: &serde_json::Value,
+    ) -> Result<(std::sync::Arc<dyn crate::query::Bind>, usize), crate::query::Error> {
+        Err(crate::query::Error::UnsupportedType {
+            column: self.name(),
+            pg_type: self.pg_type().to_owned(),
+        })
+    }
+
+    /// Parses one JSON element value for an array column's `contains` / `not_contains`.
+    fn decode_json_elem(
+        self,
+        _value: &serde_json::Value,
+    ) -> Result<std::sync::Arc<dyn crate::query::Bind>, crate::query::Error> {
+        Err(crate::query::Error::UnsupportedType {
+            column: self.name(),
+            pg_type: self.pg_type().to_owned(),
+        })
+    }
 }
 
 impl<C: Column> ErasedColumn for C {
@@ -76,6 +110,28 @@ impl<C: Column> ErasedColumn for C {
 
     fn triggers(&self) -> &'static [TriggerRef] {
         Column::triggers(*self)
+    }
+
+    fn decode_json_scalar(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<std::sync::Arc<dyn crate::query::Bind>, crate::query::Error> {
+        Column::decode_json_scalar(*self, value)
+    }
+
+    fn decode_json_list(
+        &self,
+        operator: FilterOperator,
+        value: &serde_json::Value,
+    ) -> Result<(std::sync::Arc<dyn crate::query::Bind>, usize), crate::query::Error> {
+        Column::decode_json_list(*self, operator, value)
+    }
+
+    fn decode_json_elem(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<std::sync::Arc<dyn crate::query::Bind>, crate::query::Error> {
+        Column::decode_json_elem(*self, value)
     }
 }
 

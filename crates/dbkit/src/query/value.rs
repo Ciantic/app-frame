@@ -1,4 +1,4 @@
-//! Filter values: one boxed value per operand, and the type list that reads a JSON value into one.
+//! Filter values: one boxed value per operand, per-column JSON decoding, and join-key codecs.
 
 use crate::FilterOperator;
 use crate::query::Error;
@@ -10,12 +10,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Arguments;
 use sqlx::Encode;
+use sqlx::Row;
 use sqlx::Type;
 use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgTypeInfo;
+use sqlx::postgres::PgRow;
 use sqlx::postgres::Postgres;
 use std::any::Any;
 use std::fmt::Debug;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// One bound value, object-safe over sqlx's `Type` and `Encode`; a transparent sqlx newtype needs no extra impl.
@@ -75,13 +77,23 @@ pub(crate) fn element_pg_type(pg_type: &'static str) -> &'static str {
 }
 
 /// The type name without its array suffix and its length modifier, so `varchar(20)[]` becomes `varchar`.
-fn base_name(pg_type: &'static str) -> &'static str {
-    let pg_type = element_pg_type(pg_type);
+pub(crate) fn base_name(pg_type: &str) -> &str {
+    let trimmed = pg_type.trim();
+    let elem = trimmed.strip_suffix("[]").map_or(trimmed, str::trim);
 
-    match pg_type.split_once('(') {
+    match elem.split_once('(') {
         Some((base, _)) => base.trim(),
-        None => pg_type,
+        None => elem,
     }
+}
+
+/// Whether a PostgreSQL type is a text type (for `contains`/`starts_with`/`ends_with` rendering).
+pub(crate) fn is_text(pg_type: &str) -> bool {
+    !is_array(pg_type)
+        && matches!(
+            base_name(pg_type).to_ascii_lowercase().as_str(),
+            "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext"
+        )
 }
 
 /// The JSON kind of a value, for an error that says what arrived.
@@ -102,11 +114,30 @@ enum Shape {
     Bool,
     Number,
     Text,
-    /// Whatever arrived, for a `json`/`jsonb` column.
     Any,
 }
 
 impl Shape {
+    fn for_pg_type(pg_type: &str) -> Self {
+        match base_name(pg_type).to_ascii_lowercase().as_str() {
+            "bool" | "boolean" => Shape::Bool,
+            "int2" | "smallint" | "int4" | "int" | "integer" | "int8" | "bigint" | "float4"
+            | "real" | "float8" | "double precision" => Shape::Number,
+            "text"
+            | "varchar"
+            | "character varying"
+            | "bpchar"
+            | "char"
+            | "name"
+            | "citext"
+            | "uuid"
+            | "date"
+            | "timestamptz"
+            | "timestamp with time zone" => Shape::Text,
+            _ => Shape::Any,
+        }
+    }
+
     fn accepts(self, value: &Value, array: bool) -> bool {
         if array {
             return value.is_array();
@@ -121,69 +152,68 @@ impl Shape {
     }
 }
 
-/// The concrete Rust type a column's SQL name denotes, resolved by sqlx's `Type::compatible` when JSON is parsed.
-fn rust_type(
-    pg_type: &'static str,
-    array: bool,
-    value: &Value,
-    column: &'static str,
-) -> Option<Result<Box<dyn Bind>, Error>> {
-    macro_rules! bindable {
-        ($($shape:ident => $ty:ty),* $(,)?) => {
-            $(
-                let matches = <$ty as Type<Postgres>>::compatible(
-                    &PgTypeInfo::with_name(base_name(pg_type)),
-                );
-                if matches {
-                    if !Shape::$shape.accepts(value, array) {
-                        return Some(Err(Error::WrongType {
-                            column,
-                            pg_type: pg_type.to_owned(),
-                            actual: describe(value).to_owned(),
-                        }));
-                    }
-
-                    return Some(if array {
-                        from_json::<Vec<$ty>>(value, column, pg_type)
-                    } else {
-                        from_json::<$ty>(value, column, pg_type)
-                    });
-                }
-            )*
-        };
-    }
-
-    // `Value` last: it is the fallback for a JSON column and must not shadow a more specific type.
-    bindable! {
-        Bool => bool,
-        Number => i16,
-        Number => i32,
-        Number => i64,
-        Number => f32,
-        Number => f64,
-        Text => String,
-        Text => Uuid,
-        Text => NaiveDate,
-        Text => DateTime<Utc>,
-        Any => Value,
-    }
-
-    None
-}
-
-/// Parses one JSON value into `T`, blaming the column for a failure.
-fn from_json<T: DeserializeOwned + Bind>(
-    value: &Value,
+/// Parses one JSON value into `T`, blaming the column for a wrong shape or malformed value.
+pub fn decode_json_scalar<T: DeserializeOwned + Bind>(
     column: &'static str,
     pg_type: &'static str,
-) -> Result<Box<dyn Bind>, Error> {
+    value: &Value,
+) -> Result<Arc<dyn Bind>, Error> {
+    let shape = Shape::for_pg_type(pg_type);
+    if !shape.accepts(value, is_array(pg_type)) {
+        return Err(Error::WrongType {
+            column,
+            pg_type: pg_type.to_owned(),
+            actual: describe(value).to_owned(),
+        });
+    }
+
     match T::deserialize(value) {
-        Ok(parsed) => Ok(Box::new(parsed)),
-        // The shape was checked already, so this is a value that does not parse: serde names what is wrong with it.
+        Ok(parsed) => Ok(Arc::new(parsed)),
         Err(error) => Err(Error::InvalidValue {
             column,
             pg_type: pg_type.to_owned(),
-            // The value has no position of its own; the document offset serde appends would point at the outer object.
+            reason: without_position(&error),
+        }),
+    }
+}
+
+/// Parses a JSON array into `Vec<E>` as one bound array parameter, returning its element count.
+pub fn decode_json_list<E: DeserializeOwned + Bind>(
+    column: &'static str,
+    pg_type: &'static str,
+    operator: FilterOperator,
+    value: &Value,
+) -> Result<(Arc<dyn Bind>, usize), Error>
+where
+    Vec<E>: Bind,
+{
+    let Some(items) = value.as_array() else {
+        return Err(Error::WrongShape {
+            operator,
+            expected: "a list",
+            actual: describe(value).to_owned(),
+        });
+    };
+
+    let elem_shape = Shape::for_pg_type(element_pg_type(pg_type));
+    for item in items {
+        if !elem_shape.accepts(item, false) {
+            return Err(Error::WrongType {
+                column,
+                pg_type: pg_type.to_owned(),
+                actual: describe(item).to_owned(),
+            });
+        }
+    }
+
+    match serde_json::from_value::<Vec<E>>(value.clone()) {
+        Ok(parsed) => {
+            let len = parsed.len();
+            Ok((Arc::new(parsed), len))
+        }
+        Err(error) => Err(Error::InvalidValue {
+            column,
+            pg_type: pg_type.to_owned(),
             reason: without_position(&error),
         }),
     }
@@ -198,128 +228,147 @@ fn without_position(error: &serde_json::Error) -> String {
     }
 }
 
-fn unsupported(column: &'static str, pg_type: &str) -> Error {
-    Error::UnsupportedType {
-        column,
-        pg_type: pg_type.to_owned(),
-    }
+/// Hashable join-key value extracted from a PostgreSQL row for batched split-query matching.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum JoinKeyVal {
+    Uuid(Uuid),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    String(String),
+    Bool(bool),
+    Date(NaiveDate),
+    DateTime(DateTime<Utc>),
 }
 
-/// One value of the column's type, boxed for one parameter; an array column boxes the whole array.
-pub(crate) fn scalar(
-    pg_type: &'static str,
-    column: &'static str,
-    value: &Value,
-) -> Result<Box<dyn Bind>, Error> {
-    rust_type(pg_type, is_array(pg_type), value, column)
-        .unwrap_or_else(|| Err(unsupported(column, pg_type)))
-}
-
-/// A list of the element type, boxed as one array parameter, with its count so an empty list can be rejected.
-pub(crate) fn list(
-    operator: FilterOperator,
-    element_pg_type: &'static str,
-    column: &'static str,
-    value: &Value,
-) -> Result<(Box<dyn Bind>, usize), Error> {
-    let Some(items) = value.as_array() else {
-        return Err(Error::WrongShape {
-            operator,
-            expected: "a list",
-            actual: describe(value).to_owned(),
-        });
+/// Extracts a join-key column from `row`, returning `None` if the value is SQL `NULL`.
+pub(crate) fn extract_join_key(
+    pg_type: &str,
+    row: &PgRow,
+    column: &str,
+) -> Result<Option<JoinKeyVal>, Error> {
+    let val = match base_name(pg_type).to_ascii_lowercase().as_str() {
+        "uuid" => row
+            .try_get::<Option<Uuid>, _>(column)?
+            .map(JoinKeyVal::Uuid),
+        "int2" | "smallint" => row.try_get::<Option<i16>, _>(column)?.map(JoinKeyVal::I16),
+        "int4" | "int" | "integer" => row.try_get::<Option<i32>, _>(column)?.map(JoinKeyVal::I32),
+        "int8" | "bigint" => row.try_get::<Option<i64>, _>(column)?.map(JoinKeyVal::I64),
+        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => row
+            .try_get::<Option<String>, _>(column)?
+            .map(JoinKeyVal::String),
+        "bool" | "boolean" => row
+            .try_get::<Option<bool>, _>(column)?
+            .map(JoinKeyVal::Bool),
+        "date" => row
+            .try_get::<Option<NaiveDate>, _>(column)?
+            .map(JoinKeyVal::Date),
+        "timestamptz" | "timestamp with time zone" => row
+            .try_get::<Option<DateTime<Utc>>, _>(column)?
+            .map(JoinKeyVal::DateTime),
+        other => {
+            return Err(Error::UnsupportedType {
+                column: Box::leak(column.to_owned().into_boxed_str()),
+                pg_type: other.to_owned(),
+            });
+        }
     };
-
-    let values = rust_type(element_pg_type, true, value, column)
-        .unwrap_or_else(|| Err(unsupported(column, element_pg_type)))?;
-
-    Ok((values, items.len()))
+    Ok(val)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn binds(pg_type: &'static str, value: serde_json::Value) -> Box<dyn Bind> {
-        scalar(pg_type, "column", &value).expect("the value parses")
-    }
-
-    #[test]
-    fn every_alias_sqlx_accepts_parses_as_the_same_type() {
-        // The alias list lives in sqlx's `Type::compatible`, not here.
-        for pg_type in ["text", "varchar", "varchar(20)", "bpchar", "name"] {
-            assert_eq!(
-                binds(pg_type, json!("x")).as_json(),
-                json!("x"),
-                "{pg_type}"
-            );
+/// Binds a slice of `JoinKeyVal`s as a single PostgreSQL array parameter matching `pg_type`.
+pub(crate) fn bind_join_key_array(
+    pg_type: &str,
+    keys: &[JoinKeyVal],
+    arguments: &mut PgArguments,
+) -> Result<(), Error> {
+    match base_name(pg_type).to_ascii_lowercase().as_str() {
+        "uuid" => {
+            let vals: Vec<Uuid> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::Uuid(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "int2" | "smallint" => {
+            let vals: Vec<i16> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::I16(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "int4" | "int" | "integer" => {
+            let vals: Vec<i32> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::I32(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "int8" | "bigint" => {
+            let vals: Vec<i64> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::I64(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => {
+            let vals: Vec<String> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::String(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "bool" | "boolean" => {
+            let vals: Vec<bool> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::Bool(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "date" => {
+            let vals: Vec<NaiveDate> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::Date(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        "timestamptz" | "timestamp with time zone" => {
+            let vals: Vec<DateTime<Utc>> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    JoinKeyVal::DateTime(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+        }
+        other => {
+            return Err(Error::UnsupportedType {
+                column: "join_key",
+                pg_type: other.to_owned(),
+            });
         }
     }
-
-    #[test]
-    fn the_type_names_decide_distinctly() {
-        assert_eq!(binds("int2", json!(1)).as_json(), json!(1));
-        assert_eq!(binds("int4", json!(2)).as_json(), json!(2));
-        assert_eq!(binds("int8", json!(3)).as_json(), json!(3));
-        assert_eq!(binds("float4", json!(1.5)).as_json(), json!(1.5));
-        assert_eq!(binds("float8", json!(2.5)).as_json(), json!(2.5));
-        assert_eq!(binds("bool", json!(true)).as_json(), json!(true));
-        assert_eq!(
-            binds("timestamptz", json!("2024-01-01T00:00:00Z")).as_json(),
-            json!("2024-01-01T00:00:00Z")
-        );
-        assert_eq!(
-            binds("date", json!("2024-01-01")).as_json(),
-            json!("2024-01-01")
-        );
-        assert_eq!(
-            binds("uuid", json!("00000000-0000-0000-0000-000000000000")).as_json(),
-            json!("00000000-0000-0000-0000-000000000000")
-        );
-    }
-
-    #[test]
-    fn an_array_of_the_element_type_is_one_value() {
-        let value = binds("text[]", json!(["a", "b"]));
-
-        assert_eq!(value.as_json(), json!(["a", "b"]));
-    }
-
-    #[test]
-    fn a_type_sqlx_does_not_match_is_unsupported() {
-        let error = scalar("numeric(10,2)", "total", &json!(1)).err().unwrap();
-
-        assert_eq!(
-            error.to_string(),
-            "column `total` is numeric(10,2), which has no JSON filter value"
-        );
-    }
-
-    #[test]
-    fn a_wrong_json_kind_is_reported_as_the_column_type() {
-        let error = scalar("uuid", "id", &json!(42)).err().unwrap();
-
-        assert_eq!(
-            error.to_string(),
-            "column `id` is uuid, the value is a number"
-        );
-    }
-
-    #[test]
-    fn a_malformed_value_has_no_position() {
-        let error = scalar("uuid", "id", &json!("not-a-uuid")).err().unwrap();
-        let message = error.to_string();
-
-        assert!(!message.contains("line "), "{message}");
-        assert!(message.starts_with("column `id` is uuid, "), "{message}");
-    }
-
-    #[test]
-    fn the_element_type_of_an_array_keeps_its_lifetime() {
-        let pg_type: &'static str = "varchar(20)[]";
-
-        assert_eq!(element_pg_type(pg_type), "varchar(20)");
-        assert_eq!(base_name(pg_type), "varchar");
-    }
+    Ok(())
 }

@@ -93,3 +93,8 @@ pub struct Customer {
     #[db(pgdefault = "0")]
     pub version: i64,
 }
+
+impl Customer {
+    pub const INVOICES: dbkit::Relation<Customer, super::invoice::Invoice> =
+        super::invoice::Invoice::CUSTOMER.inverse("invoices", dbkit::Cardinality::Many);
+}

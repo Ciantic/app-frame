@@ -17,6 +17,7 @@ pub struct RouteMeta {
     pub permissions: Vec<String>,
     pub tenant_permissions: Vec<String>,
     pub require_auth: bool,
+    pub query_route: Option<dbkit::QueryRouteSpec>,
 }
 
 impl Default for RouteMeta {
@@ -28,6 +29,7 @@ impl Default for RouteMeta {
             permissions: Vec::new(),
             tenant_permissions: Vec::new(),
             require_auth: false,
+            query_route: None,
         }
     }
 }

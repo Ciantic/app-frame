@@ -3,11 +3,14 @@
 use crate::Column;
 use crate::Columns;
 use crate::FilterOperator;
+use crate::Queryable;
 use crate::query::Bind;
+use crate::query::capability::ContainsArg;
 use crate::query::capability::HasAny;
 use crate::query::capability::HasBetween;
 use crate::query::capability::HasContains;
 use crate::query::capability::HasContainsAll;
+use crate::query::capability::HasEndsWith;
 use crate::query::capability::HasEq;
 use crate::query::capability::HasGt;
 use crate::query::capability::HasGte;
@@ -20,28 +23,150 @@ use crate::query::capability::HasNotAny;
 use crate::query::capability::HasNotBetween;
 use crate::query::capability::HasNotContains;
 use crate::query::capability::HasNotContainsAll;
+use crate::query::capability::HasNotEndsWith;
 use crate::query::capability::HasNotILike;
 use crate::query::capability::HasNotLike;
 use crate::query::capability::HasNotOverlaps;
+use crate::query::capability::HasNotStartsWith;
 use crate::query::capability::HasOverlaps;
+use crate::query::capability::HasStartsWith;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// One comparison of a column, or a group of them; the enum lets one array mix leaves and groups.
-#[derive(Clone)]
-pub enum Filter<C: Column> {
-    Leaf(Leaf<C>),
-    Group(Group<C>),
+/// Type-erased filter node shared by `Query<M>`, nested `include_many` queries, and JSON serde.
+#[derive(Clone, Debug)]
+pub enum RawFilter {
+    Leaf(RawLeaf),
+    Group(RawGroup),
 }
 
-/// One comparison: a column, the operator, and its operand.
-#[derive(Clone)]
-pub struct Leaf<C: Column> {
-    pub column: C,
+/// One type-erased comparison: a column name, the operator, and its operand.
+#[derive(Clone, Debug)]
+pub struct RawLeaf {
+    pub column: String,
     pub operator: FilterOperator,
     pub operand: Operand,
 }
+
+/// A combinator and its children; every group renders in parentheses.
+#[derive(Clone, Debug)]
+pub struct RawGroup {
+    pub combinator: Combinator,
+    pub filters: Vec<RawFilter>,
+}
+
+impl PartialEq for RawFilter {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (RawFilter::Leaf(left), RawFilter::Leaf(right)) => {
+                left.column == right.column
+                    && left.operator == right.operator
+                    && left.operand.eq_operand(&right.operand)
+            }
+            (RawFilter::Group(left), RawFilter::Group(right)) => {
+                left.combinator == right.combinator && left.filters == right.filters
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RawFilter {}
+
+impl RawFilter {
+    /// Flattens same-combinator children and drops one-child groups.
+    pub fn normalize(self) -> Self {
+        let RawFilter::Group(group) = self else {
+            return self;
+        };
+
+        let mut filters = Vec::with_capacity(group.filters.len());
+        for filter in group.filters {
+            match filter.normalize() {
+                RawFilter::Group(child) if child.combinator == group.combinator => {
+                    filters.extend(child.filters);
+                }
+                other => filters.push(other),
+            }
+        }
+
+        match filters.len() {
+            1 => filters.pop().expect("one filter"),
+            _ => RawFilter::Group(RawGroup {
+                combinator: group.combinator,
+                filters,
+            }),
+        }
+    }
+}
+
+/// Typed filter expression for model `M`; wraps [`RawFilter`].
+#[derive(Clone)]
+pub struct Filter<M: Queryable> {
+    raw: RawFilter,
+    _marker: PhantomData<fn() -> M>,
+}
+
+impl<M: Queryable> Filter<M> {
+    pub(crate) fn from_raw(raw: RawFilter) -> Self {
+        Self {
+            raw,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn as_raw(&self) -> &RawFilter {
+        &self.raw
+    }
+
+    pub fn into_raw(self) -> RawFilter {
+        self.raw
+    }
+
+    /// A comparison with any operator and operand, for one no handle covers; `render()` validates it like any leaf.
+    pub fn leaf(column: M::Column, operator: FilterOperator, operand: Operand) -> Self {
+        Self::from_raw(RawFilter::Leaf(RawLeaf {
+            column: column.name().to_owned(),
+            operator,
+            operand,
+        }))
+    }
+
+    pub fn group(combinator: Combinator, filters: impl IntoIterator<Item = Filter<M>>) -> Self {
+        Self::from_raw(RawFilter::Group(RawGroup {
+            combinator,
+            filters: filters.into_iter().map(Filter::into_raw).collect(),
+        }))
+    }
+
+    pub fn and(filters: impl IntoIterator<Item = Filter<M>>) -> Self {
+        Filter::group(Combinator::And, filters)
+    }
+
+    pub fn or(filters: impl IntoIterator<Item = Filter<M>>) -> Self {
+        Filter::group(Combinator::Or, filters)
+    }
+
+    /// Flattens same-combinator children and drops one-child groups; opt-in, because it changes serialization.
+    pub fn normalize(self) -> Self {
+        Self::from_raw(self.raw.normalize())
+    }
+}
+
+impl<M: Queryable> fmt::Debug for Filter<M> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.raw.fmt(formatter)
+    }
+}
+
+impl<M: Queryable> PartialEq for Filter<M> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<M: Queryable> Eq for Filter<M> {}
 
 /// What a leaf binds: the arity is in the type, so a hand-built tree cannot render two placeholders for one value.
 #[derive(Clone)]
@@ -115,6 +240,21 @@ impl Operand {
     }
 }
 
+impl fmt::Debug for Operand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Operand::One(value) => formatter.debug_tuple("One").field(value).finish(),
+            Operand::Two(low, high) => formatter.debug_tuple("Two").field(low).field(high).finish(),
+            Operand::List { values, len } => formatter
+                .debug_struct("List")
+                .field("values", values)
+                .field("len", len)
+                .finish(),
+            Operand::None => formatter.write_str("None"),
+        }
+    }
+}
+
 /// How the children of a group combine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Combinator {
@@ -135,116 +275,7 @@ impl Combinator {
     }
 }
 
-/// A combinator and its children. Every group renders in parentheses, so SQL precedence never decides the meaning.
-#[derive(Clone)]
-pub struct Group<C: Column> {
-    pub combinator: Combinator,
-    pub filters: Vec<Filter<C>>,
-}
-
-impl<C: Column> Filter<C> {
-    /// A comparison with any operator and operand, for one no handle covers; `build()` validates it like any leaf.
-    pub fn leaf(column: C, operator: FilterOperator, operand: Operand) -> Self {
-        Filter::Leaf(Leaf {
-            column,
-            operator,
-            operand,
-        })
-    }
-
-    pub fn group(combinator: Combinator, filters: impl IntoIterator<Item = Filter<C>>) -> Self {
-        Filter::Group(Group {
-            combinator,
-            filters: filters.into_iter().collect(),
-        })
-    }
-
-    pub fn and(filters: impl IntoIterator<Item = Filter<C>>) -> Self {
-        Filter::group(Combinator::And, filters)
-    }
-
-    pub fn or(filters: impl IntoIterator<Item = Filter<C>>) -> Self {
-        Filter::group(Combinator::Or, filters)
-    }
-
-    /// Flattens same-combinator children and drops one-child groups; opt-in, because it changes serialization.
-    pub fn normalize(self) -> Self {
-        let Filter::Group(group) = self else {
-            return self;
-        };
-
-        let mut filters = Vec::with_capacity(group.filters.len());
-        for filter in group.filters {
-            match filter.normalize() {
-                Filter::Group(child) if child.combinator == group.combinator => {
-                    filters.extend(child.filters);
-                }
-                other => filters.push(other),
-            }
-        }
-
-        match filters.len() {
-            1 => filters.pop().expect("one filter"),
-            _ => Filter::Group(Group {
-                combinator: group.combinator,
-                filters,
-            }),
-        }
-    }
-}
-
-impl<C: Column> fmt::Debug for Filter<C> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Filter::Leaf(leaf) => formatter
-                .debug_struct("Leaf")
-                .field("column", &leaf.column.name())
-                .field("operator", &leaf.operator)
-                .field("operand", &leaf.operand)
-                .finish(),
-            Filter::Group(group) => formatter
-                .debug_struct("Group")
-                .field("combinator", &group.combinator)
-                .field("filters", &group.filters)
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Debug for Operand {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Operand::One(value) => formatter.debug_tuple("One").field(value).finish(),
-            Operand::Two(low, high) => formatter.debug_tuple("Two").field(low).field(high).finish(),
-            Operand::List { values, len } => formatter
-                .debug_struct("List")
-                .field("values", values)
-                .field("len", len)
-                .finish(),
-            Operand::None => formatter.write_str("None"),
-        }
-    }
-}
-
-impl<C: Column> PartialEq for Filter<C> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Filter::Leaf(left), Filter::Leaf(right)) => {
-                left.column == right.column
-                    && left.operator == right.operator
-                    && left.operand.eq_operand(&right.operand)
-            }
-            (Filter::Group(left), Filter::Group(right)) => {
-                left.combinator == right.combinator && left.filters == right.filters
-            }
-            _ => false,
-        }
-    }
-}
-
-impl<C: Column> Eq for Filter<C> {}
-
-/// A column with its value type and capability tag; `Order::columns()` builds one per field.
+/// A column with its value type and capability tag; `<Model>::columns()` builds one per field.
 pub struct ColumnRef<Tag, C: Column, T> {
     column: C,
     tag: PhantomData<fn() -> Tag>,
@@ -286,59 +317,85 @@ impl<Tag, C: Column, T> ColumnRef<Tag, C, T> {
     pub const fn column(self) -> C {
         self.column
     }
+}
 
+impl<Tag, C: Column, T> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
     /// `IS NULL`. Available on every column: on a `NOT NULL` one it simply matches nothing.
-    pub fn is_null(self) -> Filter<C> {
+    pub fn is_null(self) -> Filter<C::Model> {
         Filter::leaf(self.column, FilterOperator::IsNull, Operand::None)
     }
 
-    pub fn is_not_null(self) -> Filter<C> {
+    pub fn is_not_null(self) -> Filter<C::Model> {
         Filter::leaf(self.column, FilterOperator::IsNotNull, Operand::None)
     }
 
-    fn leaf(self, operator: FilterOperator, operand: Operand) -> Filter<C> {
+    fn leaf(self, operator: FilterOperator, operand: Operand) -> Filter<C::Model> {
         Filter::leaf(self.column, operator, operand)
     }
 }
 
-impl<Tag: HasEq<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
-    pub fn eq(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasEq<C>, C: Column, T: Bind> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn eq(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Eq, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasNeq<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
-    pub fn neq(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasNeq<C>, C: Column, T: Bind> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn neq(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Neq, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasGt<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn gt(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasGt<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn gt(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Gt, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasGte<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn gte(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasGte<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn gte(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Gte, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasLt<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn lt(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasLt<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn lt(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Lt, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasLte<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn lte(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasLte<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn lte(self, value: impl Into<T>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Lte, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn between(self, low: impl Into<T>, high: impl Into<T>) -> Filter<C> {
+impl<Tag: HasBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn between(self, low: impl Into<T>, high: impl Into<T>) -> Filter<C::Model> {
         self.leaf(
             FilterOperator::Between,
             Operand::two(low.into(), high.into()),
@@ -346,8 +403,11 @@ impl<Tag: HasBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
     }
 }
 
-impl<Tag: HasNotBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T> {
-    pub fn not_between(self, low: impl Into<T>, high: impl Into<T>) -> Filter<C> {
+impl<Tag: HasNotBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_between(self, low: impl Into<T>, high: impl Into<T>) -> Filter<C::Model> {
         self.leaf(
             FilterOperator::NotBetween,
             Operand::two(low.into(), high.into()),
@@ -355,8 +415,11 @@ impl<Tag: HasNotBetween<C>, C: Column, T: Bind + PartialOrd> ColumnRef<Tag, C, T
     }
 }
 
-impl<Tag: HasAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
-    pub fn any<I>(self, values: I) -> Filter<C>
+impl<Tag: HasAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn any<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,
@@ -368,8 +431,11 @@ impl<Tag: HasAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
     }
 }
 
-impl<Tag: HasNotAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
-    pub fn not_any<I>(self, values: I) -> Filter<C>
+impl<Tag: HasNotAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_any<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,
@@ -381,47 +447,104 @@ impl<Tag: HasNotAny<C>, C: Column, T: Bind> ColumnRef<Tag, C, T> {
     }
 }
 
-impl<Tag: HasLike<C>, C: Column> ColumnRef<Tag, C, String> {
-    pub fn like(self, pattern: impl Into<String>) -> Filter<C> {
+impl<Tag: HasLike<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn like(self, pattern: impl Into<String>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Like, Operand::one(pattern.into()))
     }
 }
 
-impl<Tag: HasILike<C>, C: Column> ColumnRef<Tag, C, String> {
-    pub fn ilike(self, pattern: impl Into<String>) -> Filter<C> {
+impl<Tag: HasILike<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn ilike(self, pattern: impl Into<String>) -> Filter<C::Model> {
         self.leaf(FilterOperator::ILike, Operand::one(pattern.into()))
     }
 }
 
-impl<Tag: HasNotLike<C>, C: Column> ColumnRef<Tag, C, String> {
-    pub fn not_like(self, pattern: impl Into<String>) -> Filter<C> {
+impl<Tag: HasNotLike<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_like(self, pattern: impl Into<String>) -> Filter<C::Model> {
         self.leaf(FilterOperator::NotLike, Operand::one(pattern.into()))
     }
 }
 
-impl<Tag: HasNotILike<C>, C: Column> ColumnRef<Tag, C, String> {
-    pub fn not_ilike(self, pattern: impl Into<String>) -> Filter<C> {
+impl<Tag: HasNotILike<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_ilike(self, pattern: impl Into<String>) -> Filter<C::Model> {
         self.leaf(FilterOperator::NotILike, Operand::one(pattern.into()))
     }
 }
 
-impl<Tag: HasContains<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>> {
-    pub fn contains(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasStartsWith<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn starts_with(self, prefix: impl Into<String>) -> Filter<C::Model> {
+        self.leaf(FilterOperator::StartsWith, Operand::one(prefix.into()))
+    }
+}
+
+impl<Tag: HasEndsWith<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn ends_with(self, suffix: impl Into<String>) -> Filter<C::Model> {
+        self.leaf(FilterOperator::EndsWith, Operand::one(suffix.into()))
+    }
+}
+
+impl<Tag: HasNotStartsWith<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_starts_with(self, prefix: impl Into<String>) -> Filter<C::Model> {
+        self.leaf(FilterOperator::NotStartsWith, Operand::one(prefix.into()))
+    }
+}
+
+impl<Tag: HasNotEndsWith<C>, C: Column> ColumnRef<Tag, C, String>
+where
+    C::Model: Queryable<Column = C>,
+{
+    pub fn not_ends_with(self, suffix: impl Into<String>) -> Filter<C::Model> {
+        self.leaf(FilterOperator::NotEndsWith, Operand::one(suffix.into()))
+    }
+}
+
+impl<Tag: HasContains<C>, C: Column, T: ContainsArg> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+    T::Arg: Bind,
+{
+    pub fn contains(self, value: impl Into<T::Arg>) -> Filter<C::Model> {
         self.leaf(FilterOperator::Contains, Operand::one(value.into()))
     }
 }
 
-impl<Tag: HasNotContains<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>> {
-    pub fn not_contains(self, value: impl Into<T>) -> Filter<C> {
+impl<Tag: HasNotContains<C>, C: Column, T: ContainsArg> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+    T::Arg: Bind,
+{
+    pub fn not_contains(self, value: impl Into<T::Arg>) -> Filter<C::Model> {
         self.leaf(FilterOperator::NotContains, Operand::one(value.into()))
     }
 }
 
 impl<Tag: HasOverlaps<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
+    C::Model: Queryable<Column = C>,
     Vec<T>: Bind,
 {
-    pub fn overlaps<I>(self, values: I) -> Filter<C>
+    pub fn overlaps<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,
@@ -434,9 +557,10 @@ where
 
 impl<Tag: HasNotOverlaps<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
+    C::Model: Queryable<Column = C>,
     Vec<T>: Bind,
 {
-    pub fn not_overlaps<I>(self, values: I) -> Filter<C>
+    pub fn not_overlaps<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,
@@ -449,9 +573,10 @@ where
 
 impl<Tag: HasContainsAll<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
+    C::Model: Queryable<Column = C>,
     Vec<T>: Bind,
 {
-    pub fn contains_all<I>(self, values: I) -> Filter<C>
+    pub fn contains_all<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,
@@ -464,9 +589,10 @@ where
 
 impl<Tag: HasNotContainsAll<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
+    C::Model: Queryable<Column = C>,
     Vec<T>: Bind,
 {
-    pub fn not_contains_all<I>(self, values: I) -> Filter<C>
+    pub fn not_contains_all<I>(self, values: I) -> Filter<C::Model>
     where
         I: IntoIterator,
         I::Item: Into<T>,

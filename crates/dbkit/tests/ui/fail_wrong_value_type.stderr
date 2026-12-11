@@ -18,5 +18,5 @@ error[E0277]: the trait bound `i64: From<&str>` is not satisfied
 note: required by a bound in `ColumnRef::<Tag, C, T>::gte`
  --> src/query/filter.rs
   |
-  |     pub fn gte(self, value: impl Into<T>) -> Filter<C> {
+  |     pub fn gte(self, value: impl Into<T>) -> Filter<C::Model> {
   |                                  ^^^^^^^ required by this bound in `ColumnRef::<Tag, C, T>::gte`

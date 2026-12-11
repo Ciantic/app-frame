@@ -33,6 +33,9 @@ pub(crate) fn expand(
     let mut operators = Vec::new();
     let mut orderability = Vec::new();
     let mut trigger_lists = Vec::new();
+    let mut json_scalar_decoders = Vec::new();
+    let mut json_list_decoders = Vec::new();
+    let mut json_elem_decoders = Vec::new();
     let mut literals = Vec::new();
     let mut flattened = Vec::new();
     let mut tags = Vec::new();
@@ -131,6 +134,71 @@ pub(crate) fn expand(
                     })
                     .collect();
                 trigger_lists.push(quote!(Self::#variant => &[#(#triggers),*]));
+
+                let has_non_nullary = declared.iter().any(|op| {
+                    !matches!(
+                        op,
+                        annotations::FilterOperator::IsNull
+                            | annotations::FilterOperator::IsNotNull
+                    )
+                });
+                let has_list = declared.iter().any(|op| {
+                    matches!(
+                        op,
+                        annotations::FilterOperator::Any
+                            | annotations::FilterOperator::NotAny
+                            | annotations::FilterOperator::Overlaps
+                            | annotations::FilterOperator::NotOverlaps
+                            | annotations::FilterOperator::ContainsAll
+                            | annotations::FilterOperator::NotContainsAll
+                    )
+                });
+                let vec_elem = vec_element_type(ty);
+                let has_elem = vec_elem.is_some()
+                    && declared.iter().any(|op| {
+                        matches!(
+                            op,
+                            annotations::FilterOperator::Contains
+                                | annotations::FilterOperator::NotContains
+                        )
+                    });
+
+                if has_non_nullary {
+                    json_scalar_decoders.push(quote! {
+                        Self::#variant => ::dbkit::query::decode_json_scalar::<#ty>(
+                            ::dbkit::Column::name(self),
+                            ::dbkit::Column::pg_type(self),
+                            value,
+                        )
+                    });
+                }
+                if has_list {
+                    let list_elem = vec_elem.unwrap_or(ty);
+                    json_list_decoders.push(quote! {
+                        Self::#variant => ::dbkit::query::decode_json_list::<#list_elem>(
+                            ::dbkit::Column::name(self),
+                            ::dbkit::Column::pg_type(self),
+                            operator,
+                            value,
+                        )
+                    });
+                }
+                if has_elem && let Some(elem) = vec_elem {
+                    json_elem_decoders.push(quote! {
+                        Self::#variant => {
+                            let elem_pg = ::dbkit::Column::pg_type(self)
+                                .trim()
+                                .strip_suffix("[]")
+                                .unwrap_or(::dbkit::Column::pg_type(self))
+                                .trim();
+                            ::dbkit::query::decode_json_scalar::<#elem>(
+                                ::dbkit::Column::name(self),
+                                elem_pg,
+                                value,
+                            )
+                        }
+                    });
+                }
             }
             Column::Flattened { name: field, ty } => {
                 let variant = variant(field);
@@ -154,6 +222,15 @@ pub(crate) fn expand(
                     .push(quote!(Self::#variant(inner) => ::dbkit::Column::orderable(inner)));
                 trigger_lists
                     .push(quote!(Self::#variant(inner) => ::dbkit::Column::triggers(inner)));
+                json_scalar_decoders.push(quote! {
+                    Self::#variant(inner) => ::dbkit::Column::decode_json_scalar(inner, value)
+                });
+                json_list_decoders.push(quote! {
+                    Self::#variant(inner) => ::dbkit::Column::decode_json_list(inner, operator, value)
+                });
+                json_elem_decoders.push(quote! {
+                    Self::#variant(inner) => ::dbkit::Column::decode_json_elem(inner, value)
+                });
                 flattened.push((variant, ty));
             }
         }
@@ -222,7 +299,7 @@ pub(crate) fn expand(
             }
 
             #[doc = "A query of this table, with no filters."]
-            pub const fn query() -> ::dbkit::Query<#columns> {
+            pub fn query() -> ::dbkit::Query<#name> {
                 ::dbkit::Query::new()
             }
         }
@@ -235,6 +312,7 @@ pub(crate) fn expand(
 
         #[automatically_derived]
         impl ::dbkit::Queryable for #name {
+            const ENTITY_NAME: &'static str = ::core::stringify!(#name);
             type Column = #columns;
         }
 
@@ -350,6 +428,55 @@ pub(crate) fn expand(
 
             fn triggers(self) -> &'static [::dbkit::TriggerRef] {
                 #columns::triggers(self)
+            }
+
+            fn decode_json_scalar(
+                self,
+                value: &::dbkit::serde_json::Value,
+            ) -> ::core::result::Result<
+                ::std::sync::Arc<dyn ::dbkit::Bind>,
+                ::dbkit::query::Error,
+            > {
+                match self {
+                    #(#json_scalar_decoders,)*
+                    _ => ::core::result::Result::Err(::dbkit::query::Error::UnsupportedType {
+                        column: ::dbkit::Column::name(self),
+                        pg_type: ::dbkit::Column::pg_type(self).into(),
+                    }),
+                }
+            }
+
+            fn decode_json_list(
+                self,
+                operator: ::dbkit::FilterOperator,
+                value: &::dbkit::serde_json::Value,
+            ) -> ::core::result::Result<
+                (::std::sync::Arc<dyn ::dbkit::Bind>, usize),
+                ::dbkit::query::Error,
+            > {
+                match self {
+                    #(#json_list_decoders,)*
+                    _ => ::core::result::Result::Err(::dbkit::query::Error::UnsupportedType {
+                        column: ::dbkit::Column::name(self),
+                        pg_type: ::dbkit::Column::pg_type(self).into(),
+                    }),
+                }
+            }
+
+            fn decode_json_elem(
+                self,
+                value: &::dbkit::serde_json::Value,
+            ) -> ::core::result::Result<
+                ::std::sync::Arc<dyn ::dbkit::Bind>,
+                ::dbkit::query::Error,
+            > {
+                match self {
+                    #(#json_elem_decoders,)*
+                    _ => ::core::result::Result::Err(::dbkit::query::Error::UnsupportedType {
+                        column: ::dbkit::Column::name(self),
+                        pg_type: ::dbkit::Column::pg_type(self).into(),
+                    }),
+                }
             }
         }
 
@@ -483,6 +610,10 @@ fn capability(operator: annotations::FilterOperator) -> Option<&'static str> {
         ILike => "HasILike",
         NotLike => "HasNotLike",
         NotILike => "HasNotILike",
+        StartsWith => "HasStartsWith",
+        EndsWith => "HasEndsWith",
+        NotStartsWith => "HasNotStartsWith",
+        NotEndsWith => "HasNotEndsWith",
         Any => "HasAny",
         NotAny => "HasNotAny",
         Contains => "HasContains",
@@ -494,6 +625,24 @@ fn capability(operator: annotations::FilterOperator) -> Option<&'static str> {
         IsNull | IsNotNull => return None,
         Between => "HasBetween",
         NotBetween => "HasNotBetween",
+    })
+}
+
+/// The element type `E` when `ty` is `Vec<E>`, or `None` otherwise.
+fn vec_element_type(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Vec" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
     })
 }
 

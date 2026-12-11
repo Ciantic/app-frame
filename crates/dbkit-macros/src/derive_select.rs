@@ -20,6 +20,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let mut definitions = Vec::new();
     let mut decoders = Vec::new();
+    let mut selected_decoders = Vec::new();
     let mut emptiness = Vec::new();
 
     for column in &annotations.columns {
@@ -33,6 +34,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 emptiness.push(quote! { ::dbkit::SelectRow::is_empty(&self.#field) });
                 decoders.push(quote! {
                     #field: <#nested as ::sqlx::FromRow<'r, ::sqlx::postgres::PgRow>>::from_row(row)?
+                });
+                selected_decoders.push(quote! {
+                    #field: <#nested as ::dbkit::SelectRow>::from_row_selected(
+                        row,
+                        selected,
+                        ::dbkit::IncludedMap::new(),
+                    )?
                 });
             }
             Column::Scalar {
@@ -48,14 +56,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 decoders.push(quote! {
                     #field: ::dbkit::selected(row, #literal)?
                 });
+                selected_decoders.push(quote! {
+                    #field: ::dbkit::selected_if(row, #literal, selected)?
+                });
             }
         }
     }
 
     let empty = if emptiness.is_empty() {
-        quote!(true)
+        quote!(self.included.is_empty())
     } else {
-        quote!(#(#emptiness)&&*)
+        quote!(#(#emptiness)&&* && self.included.is_empty())
     };
 
     Ok(quote! {
@@ -69,13 +80,26 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             ::serde::Deserialize,
         )]
         pub struct #select #generics {
-            #(#definitions),*
+            #(#definitions,)*
+            #[serde(flatten, default, skip_serializing_if = "::dbkit::IncludedMap::is_empty")]
+            pub included: ::dbkit::IncludedMap,
         }
 
         impl #generics ::dbkit::SelectRow for #select {
             /// Whether every column in the row is absent.
             fn is_empty(&self) -> bool {
                 #empty
+            }
+
+            fn from_row_selected(
+                row: &::sqlx::postgres::PgRow,
+                selected: ::core::option::Option<&[&str]>,
+                included: ::dbkit::IncludedMap,
+            ) -> ::core::result::Result<Self, ::sqlx::Error> {
+                ::core::result::Result::Ok(Self {
+                    #(#selected_decoders,)*
+                    included,
+                })
             }
         }
 
@@ -84,7 +108,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 row: &'r ::sqlx::postgres::PgRow,
             ) -> ::core::result::Result<Self, ::sqlx::Error> {
                 ::core::result::Result::Ok(Self {
-                    #(#decoders),*
+                    #(#decoders,)*
+                    included: ::dbkit::IncludedMap::new(),
                 })
             }
         }

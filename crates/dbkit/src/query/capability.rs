@@ -22,6 +22,10 @@ capability! {
     HasILike => "ilike",
     HasNotLike => "not_like",
     HasNotILike => "not_ilike",
+    HasStartsWith => "starts_with",
+    HasEndsWith => "ends_with",
+    HasNotStartsWith => "not_starts_with",
+    HasNotEndsWith => "not_ends_with",
     HasAny => "any",
     HasNotAny => "not_any",
     HasContains => "contains",
@@ -36,3 +40,16 @@ capability! {
 
 /// The column declared `#[db(orderable)]`, so a query may order by it.
 pub trait HasOrder<C: Column> {}
+
+/// Maps a column value type (`String` or `Vec<T>`) to the argument type accepted by `contains`.
+pub trait ContainsArg {
+    type Arg;
+}
+
+impl ContainsArg for String {
+    type Arg = String;
+}
+
+impl<T> ContainsArg for Vec<T> {
+    type Arg = T;
+}

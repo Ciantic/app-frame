@@ -13,6 +13,7 @@ mod derive_delete;
 mod derive_insert;
 mod derive_keys;
 mod derive_patch;
+mod derive_projection;
 mod derive_select;
 mod derive_value;
 
@@ -93,6 +94,17 @@ pub fn derive_db_select(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Generates `dbkit::QueryProjection<Model>` for a static DTO projection struct.
+#[proc_macro_derive(DbProjection, attributes(db))]
+pub fn derive_db_projection(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as DeriveInput);
+
+    match derive_projection::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let annotations = annotations::parse(input)?;
     let name = &input.ident;
@@ -150,21 +162,36 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             }))
         },
-        annotations::Shape::SubQuery(sql) => quote! {
-            static META: ::std::sync::OnceLock<::dbkit::SubQuery> =
-                ::std::sync::OnceLock::new();
+        annotations::Shape::SubQuery(sql) => {
+            let tiebreaker: Vec<&str> = annotations
+                .tiebreaker
+                .as_deref()
+                .map(|tb| tb.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let query_permissions: Vec<&str> = annotations
+                .query_permissions
+                .iter()
+                .map(String::as_str)
+                .collect();
 
-            ::dbkit::Meta::SubQuery(META.get_or_init(|| {
-                let mut columns: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
-                    ::std::vec::Vec::new();
-                #(#push_columns)*
+            quote! {
+                static META: ::std::sync::OnceLock<::dbkit::SubQuery> =
+                    ::std::sync::OnceLock::new();
 
-                ::dbkit::SubQuery {
-                    sql: #sql,
-                    columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
-                }
-            }))
-        },
+                ::dbkit::Meta::SubQuery(META.get_or_init(|| {
+                    let mut columns: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
+                        ::std::vec::Vec::new();
+                    #(#push_columns)*
+
+                    ::dbkit::SubQuery {
+                        sql: #sql,
+                        columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
+                        tiebreaker: &[#(#tiebreaker),*],
+                        query_permissions: &[#(#query_permissions),*],
+                    }
+                }))
+            }
+        }
         annotations::Shape::Table(table) => {
             let primary_key: Vec<String> = annotations
                 .primary_key
@@ -201,7 +228,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         relation.target_key.iter().map(String::as_str).collect();
 
                     quote! {
-                        ::dbkit::Relation {
+                        ::dbkit::RelationMeta {
                             field: #field,
                             model: #model,
                             table: #table,
@@ -340,6 +367,19 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 })
                 .collect();
 
+            let tiebreaker = match &annotations.tiebreaker {
+                Some(tb) => {
+                    let cols: Vec<&str> = tb.iter().map(String::as_str).collect();
+                    quote!(::core::option::Option::Some(&[#(#cols),*]))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+            let query_permissions: Vec<&str> = annotations
+                .query_permissions
+                .iter()
+                .map(String::as_str)
+                .collect();
+
             quote! {
                 static META: ::std::sync::OnceLock<::dbkit::TableMeta> =
                     ::std::sync::OnceLock::new();
@@ -349,7 +389,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         ::std::vec::Vec::new();
                     #(#push_columns)*
 
-                    let relations: ::std::vec::Vec<::dbkit::Relation> = vec![#(#relations),*];
+                    let relations: ::std::vec::Vec<::dbkit::RelationMeta> = vec![#(#relations),*];
                     let foreign_keys: ::std::vec::Vec<::dbkit::ForeignKey> =
                         vec![#(#foreign_keys),*];
                     let unique_keys: ::std::vec::Vec<::dbkit::UniqueKey> =
@@ -374,6 +414,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         triggers: ::std::boxed::Box::leak(triggers.into_boxed_slice()),
                         trigger_definitions:
                             ::std::boxed::Box::leak(trigger_definitions.into_boxed_slice()),
+                        tiebreaker: #tiebreaker,
+                        query_permissions: &[#(#query_permissions),*],
                     }
                 }))
             }
@@ -386,6 +428,30 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         (annotations::Shape::Table(_), Some(tenant)) => {
             let column =
                 syn::LitStr::new(tenant.to_string().trim_start_matches("r#"), tenant.span());
+            let tenant_filterable = annotations.columns.iter().any(|col| match col {
+                annotations::Column::Scalar {
+                    name, query_ops, ..
+                } => {
+                    name == tenant
+                        && query_ops.iter().any(|op| {
+                            matches!(
+                                op,
+                                annotations::FilterOperator::Eq | annotations::FilterOperator::Any
+                            )
+                        })
+                }
+                _ => false,
+            });
+            let filterable_impl = if tenant_filterable {
+                quote! {
+                    #[automatically_derived]
+                    impl #impl_generics ::dbkit::TenantFilterable for #name #type_generics
+                        #where_clause
+                    {}
+                }
+            } else {
+                quote!()
+            };
 
             quote! {
                 #[automatically_derived]
@@ -394,6 +460,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 {
                     const TENANT_COLUMN: &'static str = #column;
                 }
+
+                #filterable_impl
             }
         }
         _ => quote!(),

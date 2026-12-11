@@ -1,11 +1,11 @@
 //! `ORDER BY` terms: a column and a direction after the filters; only `#[db(orderable)]` columns qualify.
 
 use crate::Column;
+use crate::Queryable;
 use crate::query::ColumnRef;
-use crate::query::Error;
-use crate::query::MAX_ORDER;
 use crate::query::capability::HasOrder;
 use std::fmt;
+use std::marker::PhantomData;
 
 /// The direction of one `ORDER BY` term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,98 +38,80 @@ impl OrderDirection {
     }
 }
 
-/// One `ORDER BY` term, usually from `ColumnRef::asc`/`desc`; `render()` validates it like any other term.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct OrderTerm<C: Column> {
-    pub column: C,
+/// Type-erased `ORDER BY` term shared by `Query<M>` and nested `include_many` queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawOrderTerm {
+    pub column: String,
     pub direction: OrderDirection,
 }
 
-impl<C: Column> OrderTerm<C> {
-    pub const fn asc(column: C) -> Self {
+/// One `ORDER BY` term, usually from `ColumnRef::asc`/`desc`; `render()` validates it like any other term.
+#[derive(Clone)]
+pub struct OrderTerm<M: Queryable> {
+    raw: RawOrderTerm,
+    _marker: PhantomData<fn() -> M>,
+}
+
+impl<M: Queryable> OrderTerm<M> {
+    pub(crate) fn from_raw(raw: RawOrderTerm) -> Self {
         Self {
-            column,
-            direction: OrderDirection::Asc,
+            raw,
+            _marker: PhantomData,
         }
     }
 
-    pub const fn desc(column: C) -> Self {
-        Self {
-            column,
+    pub fn as_raw(&self) -> &RawOrderTerm {
+        &self.raw
+    }
+
+    pub fn into_raw(self) -> RawOrderTerm {
+        self.raw
+    }
+
+    pub fn asc(column: M::Column) -> Self {
+        Self::from_raw(RawOrderTerm {
+            column: column.name().to_owned(),
+            direction: OrderDirection::Asc,
+        })
+    }
+
+    pub fn desc(column: M::Column) -> Self {
+        Self::from_raw(RawOrderTerm {
+            column: column.name().to_owned(),
             direction: OrderDirection::Desc,
-        }
+        })
     }
 }
 
-impl<C: Column> fmt::Debug for OrderTerm<C> {
+impl<M: Queryable> fmt::Debug for OrderTerm<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("OrderTerm")
-            .field("column", &self.column.name())
-            .field("direction", &self.direction)
+            .field("column", &self.raw.column)
+            .field("direction", &self.raw.direction)
             .finish()
     }
 }
 
-impl<Tag: HasOrder<C>, C: Column, T> ColumnRef<Tag, C, T> {
+impl<M: Queryable> PartialEq for OrderTerm<M> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<M: Queryable> Eq for OrderTerm<M> {}
+
+impl<Tag: HasOrder<C>, C: Column, T> ColumnRef<Tag, C, T>
+where
+    C::Model: Queryable<Column = C>,
+{
     /// `ORDER BY "column" ASC`.
-    pub const fn asc(self) -> OrderTerm<C> {
+    pub fn asc(self) -> OrderTerm<C::Model> {
         OrderTerm::asc(self.column())
     }
 
     /// `ORDER BY "column" DESC`.
-    pub const fn desc(self) -> OrderTerm<C> {
+    pub fn desc(self) -> OrderTerm<C::Model> {
         OrderTerm::desc(self.column())
     }
-}
-
-/// Whether every term names an orderable column, and there are not too many.
-pub(crate) fn check<C: Column>(order: &[OrderTerm<C>]) -> Result<(), Error> {
-    if order.len() > MAX_ORDER {
-        return Err(Error::OrderTerms { len: order.len() });
-    }
-
-    for term in order {
-        if !term.column.orderable() {
-            return Err(Error::NotOrderable {
-                column: term.column.name(),
-            });
-        }
-    }
-
-    Ok(())
-}
-
-/// Reads one `order_by` entry: a column name, optionally followed by `asc` or `desc`.
-pub(crate) fn parse<C: Column>(value: &str) -> Result<OrderTerm<C>, Error> {
-    let mut words = value.split_whitespace();
-    let Some(name) = words.next() else {
-        return Err(Error::InvalidOrder {
-            value: value.to_owned(),
-        });
-    };
-
-    let Some(column) = C::from_name(name) else {
-        return Err(Error::UnknownColumn {
-            name: name.to_owned(),
-            known: C::all().iter().map(|column| column.name()).collect(),
-        });
-    };
-
-    let direction = match words.next() {
-        None => OrderDirection::Asc,
-        Some(direction) => {
-            OrderDirection::from_name(direction).ok_or_else(|| Error::UnknownDirection {
-                name: direction.to_owned(),
-            })?
-        }
-    };
-
-    if words.next().is_some() {
-        return Err(Error::InvalidOrder {
-            value: value.to_owned(),
-        });
-    }
-
-    Ok(OrderTerm { column, direction })
 }

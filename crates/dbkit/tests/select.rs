@@ -47,6 +47,7 @@ fn every_column_becomes_a_selected_field() {
         tags: Selected::Absent,
         deleted_at: Selected::Set(None),
         created_at: Selected::Absent,
+        included: dbkit::IncludedMap::new(),
     };
 
     assert_eq!(
@@ -65,6 +66,7 @@ fn a_selected_null_is_not_an_absent_column() {
         tags: Selected::Absent,
         deleted_at: Selected::Set(None),
         created_at: Selected::Absent,
+        included: dbkit::IncludedMap::new(),
     };
     let unselected = OrderSelect {
         deleted_at: Selected::Absent,
@@ -76,6 +78,7 @@ fn a_selected_null_is_not_an_absent_column() {
             tags: Selected::Absent,
             deleted_at: Selected::Absent,
             created_at: Selected::Absent,
+            included: dbkit::IncludedMap::new(),
         }
     };
 
@@ -151,8 +154,10 @@ fn a_flattened_field_nests_its_select_type() {
         size: SizeSelect {
             width: Selected::Set(3),
             height: Selected::Absent,
+            included: dbkit::IncludedMap::new(),
         },
         label: Selected::Set("frame".to_owned()),
+        included: dbkit::IncludedMap::new(),
     };
 
     assert_eq!(

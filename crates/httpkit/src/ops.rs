@@ -2,11 +2,14 @@
 
 use crate::ApiError;
 use crate::ApiResult;
-use dbkit::Column;
 use dbkit::DeleteKey;
 use dbkit::InsertRow;
 use dbkit::PatchRow;
 use dbkit::Query;
+use dbkit::QueryGraph;
+use dbkit::QueryLimits;
+use dbkit::Queryable;
+use dbkit::Selectable;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,37 +26,116 @@ pub struct ListParams {
     pub q: Option<String>,
 }
 
-/// Parses the query payload, rejects projections and applies the default page size.
-pub fn parse_query<C: Column>(q: Option<&str>) -> ApiResult<Query<C>> {
+fn base64_sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(26 + (byte - b'a')),
+        b'0'..=b'9' => Some(52 + (byte - b'0')),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decodes `?q=`: empty -> `"{}"`, `{...}` -> raw JSON, otherwise Base64/Base64Url UTF-8 JSON.
+pub fn decode_query_wire_param(q: &str) -> ApiResult<String> {
+    let trimmed = q.trim();
+    if trimmed.is_empty() {
+        return Ok("{}".to_owned());
+    }
+    if trimmed.starts_with('{') {
+        return Ok(trimmed.to_owned());
+    }
+
+    let cleaned = trimmed.trim_end_matches('=');
+    if cleaned.len() % 4 == 1 {
+        return Err(ApiError::bad_request("invalid Base64 length in `q`"));
+    }
+
+    let mut sextets = Vec::with_capacity(cleaned.len());
+    for byte in cleaned.bytes() {
+        let val = base64_sextet(byte).ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "invalid Base64 character `{}` in `q`",
+                byte as char
+            ))
+        })?;
+        sextets.push(val);
+    }
+
+    let mut bytes = Vec::with_capacity((sextets.len() * 3) / 4);
+    for chunk in sextets.chunks(4) {
+        let a = chunk[0];
+        let b = chunk[1];
+        bytes.push((a << 2) | (b >> 4));
+        if chunk.len() >= 3 {
+            let c = chunk[2];
+            bytes.push(((b & 0x0f) << 4) | (c >> 2));
+            if chunk.len() >= 4 {
+                let d = chunk[3];
+                bytes.push(((c & 0x03) << 6) | d);
+            }
+        }
+    }
+
+    String::from_utf8(bytes)
+        .map_err(|_| ApiError::bad_request("Base64-decoded `q` payload is not valid UTF-8"))
+}
+
+/// Parses the query payload against a single-table graph and applies the default page size.
+pub fn parse_query<M: Queryable>(q: Option<&str>) -> ApiResult<Query<M>> {
     parse_query_with_limit(q, DEFAULT_LIMIT)
 }
 
-/// Parses the query payload, rejects projections and applies `default_limit` when `limit` is omitted.
-pub fn parse_query_with_limit<C: Column>(
+/// Parses the query payload and applies `default_limit` when `limit` is omitted.
+pub fn parse_query_with_limit<M: Queryable>(
     q: Option<&str>,
     default_limit: u32,
-) -> ApiResult<Query<C>> {
-    let mut query = Query::<C>::parse(q.unwrap_or("{}"))?;
+) -> ApiResult<Query<M>> {
+    let graph = QueryGraph::for_model::<M>();
+    let limits = QueryLimits {
+        default_limit,
+        ..QueryLimits::default()
+    };
+    parse_query_with_graph(q, &graph, &limits)
+}
 
-    if query.select.is_some() {
-        return Err(ApiError::bad_request(
-            "`select` is not supported by this endpoint",
-        ));
-    }
+/// Parses the query payload, validating `select` and `include` against `graph` and `limits`.
+pub fn parse_query_with_graph<M: Queryable>(
+    q: Option<&str>,
+    graph: &QueryGraph,
+    limits: &QueryLimits,
+) -> ApiResult<Query<M>> {
+    let json = decode_query_wire_param(q.unwrap_or(""))?;
+    let mut query = Query::<M>::parse_with(&json, graph, limits)?;
 
-    if query.limit.is_none() {
-        query.limit = Some(default_limit);
+    if query.limit_val().is_none() {
+        query.set_limit(Some(limits.default_limit));
     }
 
     Ok(query)
 }
 
-pub async fn query<C>(pool: &PgPool, query: Query<C>) -> ApiResult<Vec<C::Model>>
+pub async fn query<M>(pool: &PgPool, query: Query<M>) -> ApiResult<Vec<M>>
 where
-    C: Column,
-    C::Model: Serialize + Send + Unpin + for<'r> FromRow<'r, PgRow>,
+    M: Queryable + Serialize + Send + Unpin + for<'r> FromRow<'r, PgRow>,
 {
     let rows = query.build()?.fetch_all(pool).await?;
+
+    Ok(rows)
+}
+
+pub async fn query_projections<M>(
+    pool: &PgPool,
+    query: Query<M>,
+    graph: &QueryGraph,
+    limits: &QueryLimits,
+) -> ApiResult<Vec<M::Select>>
+where
+    M: Queryable + Selectable,
+    M::Select: Serialize + Send + Unpin,
+{
+    let rows = query.plan_projections(graph, limits)?.execute(pool).await?;
 
     Ok(rows)
 }

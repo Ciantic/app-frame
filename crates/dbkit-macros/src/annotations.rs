@@ -33,6 +33,10 @@ pub enum FilterOperator {
     ILike,
     NotLike,
     NotILike,
+    StartsWith,
+    EndsWith,
+    NotStartsWith,
+    NotEndsWith,
     Any,
     NotAny,
     Contains,
@@ -61,6 +65,10 @@ impl FilterOperator {
             FilterOperator::ILike => "ILike",
             FilterOperator::NotLike => "NotLike",
             FilterOperator::NotILike => "NotILike",
+            FilterOperator::StartsWith => "StartsWith",
+            FilterOperator::EndsWith => "EndsWith",
+            FilterOperator::NotStartsWith => "NotStartsWith",
+            FilterOperator::NotEndsWith => "NotEndsWith",
             FilterOperator::Any => "Any",
             FilterOperator::NotAny => "NotAny",
             FilterOperator::Contains => "Contains",
@@ -108,6 +116,10 @@ pub struct Annotations {
     pub unique_keys: Vec<Vec<String>>,
     /// Non-unique indexes in declaration order, from `#[db(index)]`.
     pub indexes: Vec<IndexAnnotation>,
+    /// Optional `ORDER BY` tiebreaker columns, from `#[db(tiebreaker = [...])]`.
+    pub tiebreaker: Option<Vec<String>>,
+    /// Optional `scope:action` query permission overrides, from `#[db(query_permission(...))]`.
+    pub query_permissions: Vec<String>,
 }
 
 /// When a trigger fires, from `timing = before` or `timing = after`.
@@ -312,6 +324,10 @@ const FILTER_OPERATORS: &[(&str, FilterOperator)] = &[
     ("ilike", FilterOperator::ILike),
     ("not_like", FilterOperator::NotLike),
     ("not_ilike", FilterOperator::NotILike),
+    ("starts_with", FilterOperator::StartsWith),
+    ("ends_with", FilterOperator::EndsWith),
+    ("not_starts_with", FilterOperator::NotStartsWith),
+    ("not_ends_with", FilterOperator::NotEndsWith),
     ("any", FilterOperator::Any),
     ("not_any", FilterOperator::NotAny),
     ("contains", FilterOperator::Contains),
@@ -344,12 +360,16 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let mut trigger_inputs = Vec::new();
     let mut struct_unique_keys = Vec::new();
     let mut index_inputs = Vec::new();
+    let mut tiebreaker: Option<Vec<String>> = None;
+    let mut query_permissions = Vec::new();
     let shape = shape(
         &input.attrs,
         input.span(),
         &mut trigger_inputs,
         &mut struct_unique_keys,
         &mut index_inputs,
+        &mut tiebreaker,
+        &mut query_permissions,
         &mut errors,
     );
     let fragment = matches!(shape, Some(Shape::Fragment));
@@ -672,11 +692,19 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             Some(FieldDefault::Declared(default)) => PgDefault::Declared(default.clone()),
             None => PgDefault::None,
         };
+        let nullable = is(&field.ty, "Option");
+        validate_query_ops(
+            &name,
+            &annotations.query_ops,
+            &pg_type,
+            nullable,
+            &mut errors,
+        );
 
         columns.push(Column::Scalar {
             name,
             ty: field.ty.clone(),
-            nullable: is(&field.ty, "Option"),
+            nullable,
             pg_type,
             pg_default,
             query_ops: annotations.query_ops.clone(),
@@ -825,6 +853,37 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         ));
     }
 
+    if fragment && tiebreaker.is_some() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "`#[db(tiebreaker)]` is not legal on a fragment",
+        ));
+    }
+    if fragment && !query_permissions.is_empty() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "`#[db(query_permission)]` is not legal on a fragment",
+        ));
+    }
+    if let Some(tb) = &tiebreaker {
+        let mut seen = Vec::new();
+        for column in tb {
+            if !is_scalar_column(&columns, column) {
+                errors.push(syn::Error::new(
+                    input.span(),
+                    format!("`tiebreaker` column `{column}` is not a scalar column"),
+                ));
+            }
+            if seen.contains(column) {
+                errors.push(syn::Error::new(
+                    input.span(),
+                    format!("`tiebreaker` repeats column `{column}`"),
+                ));
+            }
+            seen.push(column.clone());
+        }
+    }
+
     combine(errors)?;
 
     let Some(shape) = shape else {
@@ -845,6 +904,8 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         trigger_definitions,
         unique_keys,
         indexes,
+        tiebreaker,
+        query_permissions,
     })
 }
 
@@ -931,6 +992,8 @@ fn shape(
     triggers: &mut Vec<TriggerInput>,
     unique_keys: &mut Vec<Vec<String>>,
     indexes: &mut Vec<IndexInput>,
+    tiebreaker: &mut Option<Vec<String>>,
+    query_permissions: &mut Vec<String>,
     errors: &mut Vec<syn::Error>,
 ) -> Option<Shape> {
     let mut shape = None;
@@ -992,10 +1055,52 @@ fn shape(
                 unique_keys.push(columns);
             } else if meta.path.is_ident("index") {
                 indexes.push(parse_index(meta)?);
+            } else if meta.path.is_ident("tiebreaker") {
+                if tiebreaker.is_some() {
+                    return Err(meta.error("duplicate `tiebreaker`"));
+                }
+                *tiebreaker = Some(parse_key_list(meta.value()?)?);
+            } else if meta.path.is_ident("query_permission") {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                let items =
+                    syn::punctuated::Punctuated::<LitStr, syn::Token![,]>::parse_terminated(
+                        &content,
+                    )?;
+                if items.is_empty() {
+                    return Err(meta.error("`query_permission` requires at least one permission"));
+                }
+                for item in items {
+                    let perm = item.value();
+                    let valid = !perm.chars().any(char::is_whitespace)
+                        && perm == perm.to_lowercase()
+                        && match perm.split_once(':') {
+                            Some((scope, action)) => {
+                                !scope.is_empty() && !action.is_empty() && !action.contains(':')
+                            }
+                            None => false,
+                        };
+                    if !valid {
+                        return Err(syn::Error::new(
+                            item.span(),
+                            format!(
+                                "invalid `query_permission` `{perm}`; expected lowercase \
+                                 `scope:action` with no whitespace"
+                            ),
+                        ));
+                    }
+                    if query_permissions.contains(&perm) {
+                        return Err(syn::Error::new(
+                            item.span(),
+                            format!("duplicate `query_permission` `{perm}`"),
+                        ));
+                    }
+                    query_permissions.push(perm);
+                }
             } else {
                 return Err(meta.error(
                     "unknown attribute; the struct accepts `table`, `subquery`, `fragment`, \
-                     `pg_trigger`, `unique` or `index`",
+                     `pg_trigger`, `unique`, `index`, `tiebreaker` or `query_permission`",
                 ));
             }
 
@@ -1081,7 +1186,8 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                     else {
                         return Err(operator.error(
                             "unknown query operator; expected `eq`, `neq`, `gt`, `gte`, `lt`, \
-                             `lte`, `like`, `ilike`, `not_like`, `not_ilike`, `any`, `not_any`, \
+                             `lte`, `like`, `ilike`, `not_like`, `not_ilike`, `starts_with`, \
+                             `ends_with`, `not_starts_with`, `not_ends_with`, `any`, `not_any`, \
                              `contains`, `not_contains`, `overlaps`, `not_overlaps`, \
                              `contains_all`, `not_contains_all`, `is_null`, `is_not_null`, \
                              `between` or `not_between`",
@@ -1847,6 +1953,94 @@ pub fn underlying(ty: &Type) -> &Type {
         .unwrap_or(ty)
 }
 
+fn validate_query_ops(
+    field: &Ident,
+    query_ops: &[FilterOperator],
+    pg_type: &PgType,
+    nullable: bool,
+    errors: &mut Vec<syn::Error>,
+) {
+    let PgType::Declared(pg) = pg_type else {
+        for &op in query_ops {
+            if matches!(op, FilterOperator::IsNull | FilterOperator::IsNotNull) && !nullable {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column",
+                ));
+            }
+        }
+        return;
+    };
+
+    let trimmed = pg.trim();
+    let is_array = trimmed.ends_with("[]");
+    let base = trimmed
+        .strip_suffix("[]")
+        .unwrap_or(trimmed)
+        .split_once('(')
+        .map_or(trimmed, |(b, _)| b)
+        .trim()
+        .to_ascii_lowercase();
+    let is_text = !is_array
+        && matches!(
+            base.as_str(),
+            "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext"
+        );
+    let is_unorderable = is_array
+        || matches!(
+            base.as_str(),
+            "bool" | "boolean" | "bytea" | "json" | "jsonb"
+        );
+
+    for &op in query_ops {
+        let message = match op {
+            FilterOperator::IsNull | FilterOperator::IsNotNull if !nullable => {
+                Some("nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column")
+            }
+            FilterOperator::Like
+            | FilterOperator::ILike
+            | FilterOperator::NotLike
+            | FilterOperator::NotILike
+            | FilterOperator::StartsWith
+            | FilterOperator::EndsWith
+            | FilterOperator::NotStartsWith
+            | FilterOperator::NotEndsWith
+                if !is_text =>
+            {
+                Some("pattern `query_ops` require a text column")
+            }
+            FilterOperator::Contains | FilterOperator::NotContains if !is_text && !is_array => {
+                Some("`contains`/`not_contains` require a text or array column")
+            }
+            FilterOperator::Overlaps
+            | FilterOperator::NotOverlaps
+            | FilterOperator::ContainsAll
+            | FilterOperator::NotContainsAll
+                if !is_array =>
+            {
+                Some("array `query_ops` (`overlaps`/`contains_all`) require an array column")
+            }
+            FilterOperator::Any | FilterOperator::NotAny if is_array => {
+                Some("`any`/`not_any` cannot be used on an array column")
+            }
+            FilterOperator::Gt
+            | FilterOperator::Gte
+            | FilterOperator::Lt
+            | FilterOperator::Lte
+            | FilterOperator::Between
+            | FilterOperator::NotBetween
+                if is_unorderable =>
+            {
+                Some("range/comparison `query_ops` are not supported on this column type")
+            }
+            _ => None,
+        };
+        if let Some(msg) = message {
+            errors.push(syn::Error::new(field.span(), msg));
+        }
+    }
+}
+
 fn combine(errors: Vec<syn::Error>) -> syn::Result<()> {
     let mut errors = errors.into_iter();
     let Some(mut combined) = errors.next() else {
@@ -2086,11 +2280,14 @@ mod tests {
                 id: WidgetId,
                 #[db(pgtype = "text")]
                 #[db(query_ops(
-                    eq, neq, gt, gte, lt, lte, like, ilike, not_like, not_ilike, any, not_any,
-                    contains, not_contains, overlaps, not_overlaps, contains_all,
-                    not_contains_all, is_null, is_not_null, between, not_between
+                    eq, neq, gt, gte, lt, lte, like, ilike, not_like, not_ilike, starts_with,
+                    ends_with, not_starts_with, not_ends_with, any, not_any, contains,
+                    not_contains, is_null, is_not_null, between, not_between
                 ))]
-                name: String,
+                name: Option<String>,
+                #[db(pgtype = "text[]")]
+                #[db(query_ops(overlaps, not_overlaps, contains_all, not_contains_all))]
+                tags: Vec<String>,
             }
         "#,
         )
@@ -2109,18 +2306,27 @@ mod tests {
                 FilterOperator::ILike,
                 FilterOperator::NotLike,
                 FilterOperator::NotILike,
+                FilterOperator::StartsWith,
+                FilterOperator::EndsWith,
+                FilterOperator::NotStartsWith,
+                FilterOperator::NotEndsWith,
                 FilterOperator::Any,
                 FilterOperator::NotAny,
                 FilterOperator::Contains,
                 FilterOperator::NotContains,
-                FilterOperator::Overlaps,
-                FilterOperator::NotOverlaps,
-                FilterOperator::ContainsAll,
-                FilterOperator::NotContainsAll,
                 FilterOperator::IsNull,
                 FilterOperator::IsNotNull,
                 FilterOperator::Between,
                 FilterOperator::NotBetween,
+            ]
+        );
+        assert_eq!(
+            scalar(&model.columns[2]).query_ops,
+            [
+                FilterOperator::Overlaps,
+                FilterOperator::NotOverlaps,
+                FilterOperator::ContainsAll,
+                FilterOperator::NotContainsAll,
             ]
         );
     }

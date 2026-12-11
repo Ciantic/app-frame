@@ -2,12 +2,15 @@
 
 use crate::ApiError;
 use crate::ApiResult;
-use dbkit::Column;
 use dbkit::Combinator;
-use dbkit::Filter;
 use dbkit::FilterOperator;
+use dbkit::Meta;
 use dbkit::Operand;
 use dbkit::Query;
+use dbkit::QueryGraph;
+use dbkit::Queryable;
+use dbkit::RawFilter;
+use dbkit::RawInclude;
 use dbkit::TenantRow;
 use serde::de::DeserializeOwned;
 
@@ -65,8 +68,8 @@ pub enum TenantScope<T> {
 }
 
 /// Reads the tenant scope from the top-level `AND` part of the filter tree.
-pub fn tenant_scope<C: Column, T: DeserializeOwned>(
-    filters: &[Filter<C>],
+pub fn tenant_scope<T: DeserializeOwned>(
+    filters: &[RawFilter],
     tenant_column: &str,
 ) -> ApiResult<TenantScope<T>> {
     let mut tenants = Vec::new();
@@ -85,8 +88,8 @@ pub fn tenant_scope<C: Column, T: DeserializeOwned>(
     }
 }
 
-fn collect_tenants<C: Column, T: DeserializeOwned>(
-    filters: &[Filter<C>],
+fn collect_tenants<T: DeserializeOwned>(
+    filters: &[RawFilter],
     tenant_column: &str,
     under_or: bool,
     tenants: &mut Vec<T>,
@@ -94,8 +97,8 @@ fn collect_tenants<C: Column, T: DeserializeOwned>(
 ) -> ApiResult<()> {
     for filter in filters {
         match filter {
-            Filter::Leaf(leaf) => {
-                if leaf.column.name() != tenant_column {
+            RawFilter::Leaf(leaf) => {
+                if leaf.column != tenant_column {
                     continue;
                 }
                 if under_or {
@@ -138,7 +141,7 @@ fn collect_tenants<C: Column, T: DeserializeOwned>(
                     }
                 }
             }
-            Filter::Group(group) => {
+            RawFilter::Group(group) => {
                 let under_or = under_or || group.combinator == Combinator::Or;
 
                 collect_tenants(&group.filters, tenant_column, under_or, tenants, found)?;
@@ -154,31 +157,121 @@ fn deserialize<T: DeserializeOwned>(value: serde_json::Value) -> ApiResult<T> {
         .map_err(|error| ApiError::bad_request(format!("invalid tenant filter value: {error}")))
 }
 
-/// Checks the permission a query selects: tenant-scoped when it names a tenant,
-/// otherwise global.
-pub fn authorize_query<C, S>(
+fn push_unique_perm(perms: &mut Vec<(String, String)>, scope: &str, action: &str) {
+    if !perms.iter().any(|(s, a)| s == scope && a == action) {
+        perms.push((scope.to_owned(), action.to_owned()));
+    }
+}
+
+fn collect_include_perms(
+    graph: &QueryGraph,
+    source_name: &str,
+    includes: &dbkit::indexmap::IndexMap<String, RawInclude>,
+    default_action: &str,
+    perms: &mut Vec<(String, String)>,
+) {
+    for (rel_name, inc) in includes {
+        let Some(rel) = graph.find_relation(source_name, rel_name) else {
+            continue;
+        };
+        let Some(dst) = graph.find_table(rel.dst_table) else {
+            continue;
+        };
+        if dst.query_permissions.is_empty() {
+            push_unique_perm(perms, dst.source_name, default_action);
+        } else {
+            for &override_perm in dst.query_permissions {
+                if let Some((s, a)) = override_perm.split_once(':') {
+                    push_unique_perm(perms, s, a);
+                }
+            }
+        }
+        match inc {
+            RawInclude::Ref { includes, .. } => {
+                collect_include_perms(graph, dst.source_name, includes, default_action, perms);
+            }
+            RawInclude::Many(child) => {
+                collect_include_perms(
+                    graph,
+                    dst.source_name,
+                    &child.includes,
+                    default_action,
+                    perms,
+                );
+            }
+        }
+    }
+}
+
+/// Collects all `(scope, action)` permissions required for `query`: root plus any active `include` targets.
+pub fn collect_required_query_permissions<M: Queryable>(
+    graph: &QueryGraph,
+    query: &Query<M>,
+    root_scope: &str,
+    root_action: &str,
+) -> Vec<(String, String)> {
+    let mut perms = Vec::new();
+    let meta = M::meta();
+    let root_overrides = meta.query_permissions();
+    if root_overrides.is_empty() {
+        push_unique_perm(&mut perms, root_scope, root_action);
+    } else {
+        for &override_perm in root_overrides {
+            if let Some((s, a)) = override_perm.split_once(':') {
+                push_unique_perm(&mut perms, s, a);
+            }
+        }
+    }
+    let source_name = match meta {
+        Meta::Table(table) => table.table,
+        Meta::SubQuery(_) | Meta::Fragment(_) => M::ENTITY_NAME,
+    };
+    collect_include_perms(
+        graph,
+        source_name,
+        query.includes(),
+        root_action,
+        &mut perms,
+    );
+    perms
+}
+
+/// Checks the permissions a query selects (root + included targets): tenant-scoped when it names a tenant, else global.
+pub fn authorize_query<M, S>(
     session: &S,
-    query: &Query<C>,
+    query: &Query<M>,
+    graph: &QueryGraph,
     tenant_column: Option<&str>,
     scope: &str,
     action: &str,
 ) -> ApiResult<()>
 where
-    C: Column,
+    M: Queryable,
     S: Session,
-    S::TenantId: DeserializeOwned,
+    S::TenantId: Clone + DeserializeOwned,
 {
+    let required = collect_required_query_permissions(graph, query, scope, action);
+
     let Some(tenant_column) = tenant_column else {
-        return authorize(session, &Permission::global(scope, action));
+        for (s, a) in &required {
+            authorize(session, &Permission::global(s, a))?;
+        }
+        return Ok(());
     };
 
-    match tenant_scope(&query.filters, tenant_column)? {
-        TenantScope::Global => authorize(session, &Permission::global(scope, action)),
+    match tenant_scope::<S::TenantId>(query.filter_nodes(), tenant_column)? {
+        TenantScope::Global => {
+            for (s, a) in &required {
+                authorize(session, &Permission::global(s, a))?;
+            }
+            Ok(())
+        }
         TenantScope::Tenants(tenants) => {
             for tenant in tenants {
-                authorize(session, &Permission::tenant(tenant, scope, action))?;
+                for (s, a) in &required {
+                    authorize(session, &Permission::tenant(tenant.clone(), s, a))?;
+                }
             }
-
             Ok(())
         }
     }

@@ -18,20 +18,21 @@ use crate::http::Response;
 use crate::http::StatusCode;
 use crate::ops;
 use crate::respond;
-use dbkit::Column;
 use dbkit::Deletable;
 use dbkit::InsertRow;
 use dbkit::Insertable;
 use dbkit::Model;
 use dbkit::Patchable;
 use dbkit::Query;
+use dbkit::QueryGraph;
+use dbkit::QueryLimits;
+use dbkit::QueryRouteSpec;
 use dbkit::Queryable;
+use dbkit::Selectable;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::FromRow;
 use sqlx::PgPool;
-use sqlx::postgres::PgRow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -48,7 +49,8 @@ pub struct QueryRoute<M> {
     scope: &'static str,
     action: &'static str,
     tenant_column: Option<&'static str>,
-    default_limit: u32,
+    limits: QueryLimits,
+    graph: Option<QueryGraph>,
     batchable: bool,
     operation_id: Option<String>,
     _marker: PhantomData<fn() -> M>,
@@ -61,7 +63,11 @@ pub fn query_route<M: Queryable>(path: impl Into<String>) -> QueryRoute<M> {
         scope: default_scope::<M>(),
         action: "read",
         tenant_column: M::meta().tenant(),
-        default_limit: ops::DEFAULT_LIMIT,
+        limits: QueryLimits {
+            default_limit: ops::DEFAULT_LIMIT,
+            ..QueryLimits::default()
+        },
+        graph: None,
         batchable: true,
         operation_id: None,
         _marker: PhantomData,
@@ -81,7 +87,17 @@ impl<M> QueryRoute<M> {
     }
 
     pub fn default_limit(mut self, limit: u32) -> Self {
-        self.default_limit = limit;
+        self.limits.default_limit = limit;
+        self
+    }
+
+    pub fn limits(mut self, limits: QueryLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub fn graph(mut self, graph: QueryGraph) -> Self {
+        self.graph = Some(graph);
         self
     }
 
@@ -98,31 +114,37 @@ impl<M> QueryRoute<M> {
 
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for QueryRoute<M>
 where
-    M: Queryable,
-    M::Column: Send + Sync + 'static,
-    <M::Column as Column>::Model: Serialize + Send + Sync + Unpin + for<'r> FromRow<'r, PgRow>,
+    M: Queryable + Selectable,
+    M::Select: Serialize + Send + Sync + Unpin,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
-    <S::Session as Session>::TenantId: DeserializeOwned,
+    <S::Session as Session>::TenantId: Clone + DeserializeOwned,
     DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
-        let default_limit = self.default_limit;
+        let limits = self.limits;
         let scope = self.scope;
         let action = self.action;
         let tenant_column = self.tenant_column;
+        let effective_graph = self
+            .graph
+            .unwrap_or_else(|| QueryGraph::new().add_model::<M>());
+        let spec = QueryRouteSpec::build::<M>(&effective_graph);
 
+        let parse_graph = effective_graph.clone();
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let params = respond::parse_query_params::<ListParams>(&req.query)?;
             let query =
-                ops::parse_query_with_limit::<M::Column>(params.q.as_deref(), default_limit)?;
+                ops::parse_query_with_graph::<M>(params.q.as_deref(), &parse_graph, &limits)?;
             Ok(Validated(query))
         });
 
-        let handle: crate::http::Handler<WithCtx<Validated<Query<M::Column>>, S>> =
+        let exec_graph = effective_graph.clone();
+        let handle: crate::http::Handler<WithCtx<Validated<Query<M>>, S>> =
             Arc::new(move |w, _req| {
+                let exec_graph = exec_graph.clone();
                 Box::pin(async move {
                     let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
-                    match ops::query::<M::Column>(pool, w.ctx.0).await {
+                    match ops::query_projections::<M>(pool, w.ctx.0, &exec_graph, &limits).await {
                         Ok(rows) => Response::json(StatusCode::OK, &rows),
                         Err(error) => error.into_response(),
                     }
@@ -139,10 +161,18 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.query_route = Some(spec);
                 meta
             })
             .with_after_validation_guard(move |state, _req, query| {
-                let result = authorize_query(state.session(), query, tenant_column, scope, action);
+                let result = authorize_query(
+                    state.session(),
+                    query,
+                    &effective_graph,
+                    tenant_column,
+                    scope,
+                    action,
+                );
                 async move { result.err().map(ApiError::into_response) }
             });
 
