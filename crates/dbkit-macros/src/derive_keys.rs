@@ -169,12 +169,26 @@ fn key_struct(
 ) -> TokenStream {
     let mut definitions = Vec::new();
     let mut decoders = Vec::new();
+    let mut schema_fields = Vec::new();
 
     for (field, ty) in fields {
         let literal = syn::LitStr::new(field.to_string().trim_start_matches("r#"), field.span());
 
         definitions.push(quote!(pub #field: #ty));
         decoders.push(quote!(#field: row.try_get(#literal)?));
+        schema_fields.push(quote! {
+            fields.push(::dbkit::SchemaField::new(
+                #literal,
+                {
+                    #[allow(unused_imports)]
+                    use ::dbkit::wire_schema::FallbackSchema as _;
+                    #[allow(unused_imports)]
+                    use ::dbkit::wire_schema::HasSchema as _;
+                    (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                },
+                false,
+            ));
+        });
     }
 
     quote! {
@@ -183,6 +197,19 @@ fn key_struct(
         #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
         #visibility struct #name {
             #(#definitions),*
+        }
+
+        #[automatically_derived]
+        impl ::dbkit::Schema for #name {
+            fn schema() -> ::dbkit::SchemaExpr {
+                let mut fields = ::std::vec::Vec::new();
+                #(#schema_fields)*
+                ::dbkit::SchemaExpr::named(
+                    ::core::stringify!(#name),
+                    ::dbkit::SchemaExpr::obj(fields, ::core::option::Option::None),
+                    ::core::option::Option::None,
+                )
+            }
         }
 
         impl<'r> ::sqlx::FromRow<'r, ::sqlx::postgres::PgRow> for #name {

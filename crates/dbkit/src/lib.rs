@@ -11,6 +11,7 @@ pub mod patch;
 pub mod query;
 pub mod schema;
 mod select;
+pub mod wire_schema;
 
 pub use columns::Column;
 pub use columns::Columns;
@@ -120,3 +121,10 @@ pub use select::Selected;
 pub use select::selected;
 pub use select::selected_if;
 pub use serde_json;
+pub use wire_schema::NamedSchemaDef;
+pub use wire_schema::Schema;
+pub use wire_schema::SchemaExpr;
+pub use wire_schema::SchemaField;
+pub use wire_schema::SchemaProbe;
+pub use wire_schema::SchemaRegistry;
+pub use wire_schema::SchemaRegistryError;

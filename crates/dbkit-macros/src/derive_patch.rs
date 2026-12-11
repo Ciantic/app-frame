@@ -50,6 +50,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut id_fields: Vec<(&Ident, TokenStream)> = Vec::new();
     let mut separate_tenant: Option<(&Ident, TokenStream)> = None;
     let mut version_field: Option<&Ident> = None;
+    let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
         let (field_name, ty, nullable, pg_type, pg_default, generated, triggers) = match column {
@@ -125,6 +126,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         self
                     }
                 });
+                schema_pushes.push(quote! {
+                    let nested_schema = {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#nested>::new()).probe_schema()
+                    };
+                    if let ::dbkit::SchemaExpr::Object { fields: nested_fields, .. } =
+                        nested_schema.unwrap_nominal().clone()
+                    {
+                        fields.extend(nested_fields);
+                    }
+                });
                 continue;
             }
         };
@@ -141,6 +156,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         };
 
         if annotations.primary_key.contains(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
@@ -149,10 +165,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             key_parameters.push(quote!(#field_name: #ty));
             id_fields.push((field_name, pg_type_expr));
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    false,
+                ));
+            });
             continue;
         }
 
         if version == Some(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
@@ -161,10 +191,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             version_parameter = Some(quote!(#field_name: #ty));
             version_field = Some(field_name);
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    false,
+                ));
+            });
             continue;
         }
 
         if annotations.tenant.as_ref() == Some(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
@@ -173,6 +217,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
             tenant_parameter = Some(quote!(#field_name: #ty));
             separate_tenant = Some((field_name, pg_type_expr));
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    false,
+                ));
+            });
             continue;
         }
 
@@ -207,6 +264,22 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let field = field_text(field_name);
         let col_lit = syn::LitStr::new(&field, field_name.span());
+
+        schema_pushes.push(quote! {
+            let base = {
+                #[allow(unused_imports)]
+                use ::dbkit::wire_schema::FallbackSchema as _;
+                #[allow(unused_imports)]
+                use ::dbkit::wire_schema::HasSchema as _;
+                (&&::dbkit::SchemaProbe::<#inner>::new()).probe_schema()
+            };
+            let field_schema = if #nullable {
+                ::dbkit::SchemaExpr::nullable(base)
+            } else {
+                base
+            };
+            fields.push(::dbkit::SchemaField::new(#col_lit, field_schema, true));
+        });
 
         let updated_at_default_sql = if is_updated_at {
             match pg_default {
@@ -450,12 +523,33 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         quote!()
     };
 
+    let schema_impl = if input.generics.params.is_empty() {
+        quote! {
+            #[automatically_derived]
+            impl ::dbkit::Schema for #patch {
+                fn schema() -> ::dbkit::SchemaExpr {
+                    let mut fields = ::std::vec::Vec::new();
+                    #(#schema_pushes)*
+                    ::dbkit::SchemaExpr::named(
+                        ::core::stringify!(#patch),
+                        ::dbkit::SchemaExpr::obj(fields, ::core::option::Option::None),
+                        ::core::option::Option::None,
+                    )
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
         #visibility struct #patch #generics {
             #(#definitions),*
         }
+
+        #schema_impl
 
         #builder
 

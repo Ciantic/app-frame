@@ -45,6 +45,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut setters = Vec::new();
     let mut columns = Vec::new();
     let mut assertions = Vec::new();
+    let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
         match column {
@@ -72,6 +73,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     columns.extend(
                         <#nested as ::dbkit::InsertRow>::columns(&self.#field),
                     );
+                });
+                schema_pushes.push(quote! {
+                    let nested_schema = {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#nested>::new()).probe_schema()
+                    };
+                    if let ::dbkit::SchemaExpr::Object { fields: nested_fields, .. } =
+                        nested_schema.unwrap_nominal().clone()
+                    {
+                        fields.extend(nested_fields);
+                    }
                 });
                 continue;
             }
@@ -102,6 +117,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 let garde = garde(inner, role);
                 let setter = format_ident!("set_{text}");
                 let doc = format!("Sets `{text}` on this insert.");
+
+                schema_pushes.push(quote! {
+                    fields.push(::dbkit::SchemaField::new(
+                        #column,
+                        {
+                            #[allow(unused_imports)]
+                            use ::dbkit::wire_schema::FallbackSchema as _;
+                            #[allow(unused_imports)]
+                            use ::dbkit::wire_schema::HasSchema as _;
+                            (&&::dbkit::SchemaProbe::<#inner>::new()).probe_schema()
+                        },
+                        #optional,
+                    ));
+                });
 
                 if optional {
                     definitions.push(quote! {
@@ -211,12 +240,33 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         annotations::Shape::SubQuery(_) | annotations::Shape::Fragment => quote!(),
     };
 
+    let schema_impl = if input.generics.params.is_empty() {
+        quote! {
+            #[automatically_derived]
+            impl ::dbkit::Schema for #insert {
+                fn schema() -> ::dbkit::SchemaExpr {
+                    let mut fields = ::std::vec::Vec::new();
+                    #(#schema_pushes)*
+                    ::dbkit::SchemaExpr::named(
+                        ::core::stringify!(#insert),
+                        ::dbkit::SchemaExpr::obj(fields, ::core::option::Option::None),
+                        ::core::option::Option::None,
+                    )
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
         #visibility struct #insert #generics {
             #(#definitions),*
         }
+
+        #schema_impl
 
         impl #impl_generics #insert #type_generics #where_clause {
             #[doc = "Starts an insert with the required fields; every optional column is absent."]

@@ -3,16 +3,29 @@ use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
+use httpkit::sdk::TsOptions;
 use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
 use sqlx::PgPool;
+use std::path::PathBuf;
 use tokio::net::TcpListener;
+use user_service::db::models::tenant::TenantId;
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(name = "example-backend")]
 struct Cli {
     #[arg(long)]
     schema: bool,
+
+    #[arg(long)]
+    sdk_ts: bool,
+
+    #[arg(long, default_value = "sdk-ts/src/generated")]
+    sdk_out: PathBuf,
+
+    #[arg(long)]
+    wire_types: bool,
 
     #[arg(long)]
     serve: bool,
@@ -30,6 +43,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     if cli.schema {
         print!("{}", SCHEMA.all_sql());
+        return Ok(());
+    }
+
+    if cli.sdk_ts {
+        let router = build_router(dev_authenticator(TenantId(Uuid::nil())));
+        let mut opts = TsOptions::default();
+        opts.zod.emit_wire_types = cli.wire_types;
+        httpkit::sdk::write_ts(&router, &cli.sdk_out, &opts)?;
+        println!("Wrote TypeScript SDK files to {}", cli.sdk_out.display());
         return Ok(());
     }
 

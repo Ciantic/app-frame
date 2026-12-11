@@ -11,6 +11,7 @@ mod permission;
 pub mod respond;
 mod route;
 mod router;
+pub mod sdk;
 mod server;
 mod state;
 
@@ -27,10 +28,14 @@ pub use crud::insert_route;
 pub use crud::merge_route;
 pub use crud::patch_route;
 pub use crud::query_route;
+#[doc(hidden)]
+pub use dbkit;
 pub use error::ApiError;
 pub use error::ApiResult;
 pub use httpkit_macros::Stateful;
 pub use httpkit_macros::http_route;
+pub use middleware::ErrorSpec;
+pub use middleware::ErrorVariant;
 pub use middleware::Middleware;
 pub use middleware::RouteMeta;
 pub use ops::DEFAULT_LIMIT;

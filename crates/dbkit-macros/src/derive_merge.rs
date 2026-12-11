@@ -40,6 +40,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut pk_fields: Vec<(&Ident, TokenStream)> = Vec::new();
     let mut separate_tenant: Option<(&Ident, TokenStream)> = None;
     let mut version_field: Option<&Ident> = None;
+    let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
         let (field_name, ty, nullable, pg_type, pg_default, generated, triggers) = match column {
@@ -92,6 +93,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     offset += count;
                 });
+                schema_pushes.push(quote! {
+                    let nested_schema = {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#nested>::new()).probe_schema()
+                    };
+                    if let ::dbkit::SchemaExpr::Object { fields: nested_fields, .. } =
+                        nested_schema.unwrap_nominal().clone()
+                    {
+                        fields.extend(nested_fields);
+                    }
+                });
                 continue;
             }
         };
@@ -108,26 +123,55 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         };
 
         if annotations.primary_key.contains(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
             pk_fields.push((field_name, pg_type_expr));
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    false,
+                ));
+            });
             continue;
         }
 
         if annotations.tenant.as_ref() == Some(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
             separate_tenant = Some((field_name, pg_type_expr));
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    false,
+                ));
+            });
             continue;
         }
 
         if version == Some(field_name) {
+            let col = field_text(field_name);
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[garde(skip)]
@@ -137,6 +181,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #field_name: ::core::option::Option::Some(self.#field_name.clone())
             });
             version_field = Some(field_name);
+            schema_pushes.push(quote! {
+                fields.push(::dbkit::SchemaField::new(
+                    #col,
+                    {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    },
+                    true,
+                ));
+            });
             continue;
         }
 
@@ -156,6 +213,27 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let col_lit = syn::LitStr::new(&field, field_name.span());
         let is_pg_array = matches!(pg_type, annotations::PgType::Declared(s) if s.trim().ends_with("[]"))
             || is_vec_type(inner);
+
+        schema_pushes.push(quote! {
+            let base = {
+                #[allow(unused_imports)]
+                use ::dbkit::wire_schema::FallbackSchema as _;
+                #[allow(unused_imports)]
+                use ::dbkit::wire_schema::HasSchema as _;
+                (&&::dbkit::SchemaProbe::<#inner>::new()).probe_schema()
+            };
+            let (field_schema, is_opt) = if #has_db_default || #nullable {
+                let s = if #nullable {
+                    ::dbkit::SchemaExpr::nullable(base)
+                } else {
+                    base
+                };
+                (s, true)
+            } else {
+                (base, false)
+            };
+            fields.push(::dbkit::SchemaField::new(#col_lit, field_schema, is_opt));
+        });
 
         merge_col_pushes.push(quote! {
             cols.push(::dbkit::MergeColumnSpec {
@@ -479,12 +557,33 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    let schema_impl = if input.generics.params.is_empty() {
+        quote! {
+            #[automatically_derived]
+            impl ::dbkit::Schema for #merge {
+                fn schema() -> ::dbkit::SchemaExpr {
+                    let mut fields = ::std::vec::Vec::new();
+                    #(#schema_pushes)*
+                    ::dbkit::SchemaExpr::named(
+                        ::core::stringify!(#merge),
+                        ::dbkit::SchemaExpr::obj(fields, ::core::option::Option::None),
+                        ::core::option::Option::None,
+                    )
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
         #[doc = #doc]
         #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
         #visibility struct #merge #generics {
             #(#definitions),*
         }
+
+        #schema_impl
 
         impl #impl_generics ::core::convert::From<#name #type_generics> for #merge #type_generics #where_clause {
             fn from(value: #name #type_generics) -> Self {

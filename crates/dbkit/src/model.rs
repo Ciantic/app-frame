@@ -185,6 +185,16 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     /// Triggers that fill this column, in declaration order.
     fn triggers(&self) -> &'static [TriggerRef];
 
+    /// Target-neutral wire schema for a scalar value of this column.
+    fn scalar_schema(&self) -> crate::SchemaExpr {
+        crate::SchemaExpr::Unknown
+    }
+
+    /// Target-neutral wire schema for an element of an array column, if applicable.
+    fn elem_schema(&self) -> Option<crate::SchemaExpr> {
+        None
+    }
+
     /// Parses one JSON value into a bound parameter for this column.
     fn decode_json_scalar(
         &self,
@@ -534,6 +544,8 @@ pub trait Selectable: Model {
 
 /// A row type of one table, the rows one query produces, or a group of columns embedded in a table or a subquery.
 pub trait Model {
+    const ENTITY_NAME: &'static str;
+
     /// What the model describes, built on first use and cached.
     fn meta() -> Meta;
 }
@@ -554,7 +566,6 @@ pub trait TenantRow {
 
 /// A model whose columns can be queried via `<Model>Column`.
 pub trait Queryable: Model + Sized + 'static {
-    const ENTITY_NAME: &'static str;
     type Column: crate::Column<Model = Self>;
 }
 

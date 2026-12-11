@@ -8,6 +8,20 @@ use crate::http::Response;
 use std::future::Future;
 use std::sync::Arc;
 
+/// One variant of a typed HTTP error payload for SDK/OpenAPI metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorVariant {
+    pub code: String,
+    pub status: u16,
+}
+
+/// Typed error schema and variants attached to a route's metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorSpec {
+    pub schema: dbkit::SchemaExpr,
+    pub variants: Vec<ErrorVariant>,
+}
+
 /// Route-level metadata inspected or updated by middlewares and batching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteMeta {
@@ -18,6 +32,11 @@ pub struct RouteMeta {
     pub tenant_permissions: Vec<String>,
     pub require_auth: bool,
     pub query_route: Option<dbkit::QueryRouteSpec>,
+    pub query_schema: Option<dbkit::SchemaExpr>,
+    pub body_schema: Option<dbkit::SchemaExpr>,
+    pub output_schema: Option<dbkit::SchemaExpr>,
+    pub extra_schemas: Vec<dbkit::SchemaExpr>,
+    pub errors: Vec<ErrorSpec>,
 }
 
 impl Default for RouteMeta {
@@ -30,6 +49,11 @@ impl Default for RouteMeta {
             tenant_permissions: Vec::new(),
             require_auth: false,
             query_route: None,
+            query_schema: None,
+            body_schema: None,
+            output_schema: None,
+            extra_schemas: Vec::new(),
+            errors: Vec::new(),
         }
     }
 }

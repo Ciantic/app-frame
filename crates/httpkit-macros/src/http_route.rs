@@ -151,6 +151,8 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
     let mut validated_types = Vec::new();
     let mut validated_vars = Vec::new();
     let mut call_args = Vec::new();
+    let mut query_schema_ty: Option<Type> = None;
+    let mut body_schema_ty: Option<Type> = None;
 
     for (index, input) in func.sig.inputs.iter_mut().enumerate() {
         let FnArg::Typed(pat_type) = input else {
@@ -195,6 +197,9 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
             }
             ParamKind::Query => {
                 let var = format_ident!("__arg_{index}");
+                if query_schema_ty.is_none() {
+                    query_schema_ty = Some((**ty).clone());
+                }
                 extract_stmts.push(quote! {
                     let #var = ::httpkit::respond::parse_query_params::<#ty>(&req.query)?;
                 });
@@ -214,6 +219,9 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
             }
             ParamKind::Body => {
                 let var = format_ident!("__arg_{index}");
+                if body_schema_ty.is_none() && args.codec == Codec::Json {
+                    body_schema_ty = Some((**ty).clone());
+                }
                 let parser = match args.codec {
                     Codec::Json => quote!(::httpkit::respond::parse_json_body::<#ty>(&req.body)?),
                     Codec::Text => quote!(::httpkit::respond::parse_text_body::<#ty>(&req.body)?),
@@ -287,6 +295,48 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         None => quote!(),
     };
 
+    let query_meta = match query_schema_ty {
+        Some(ty) => quote! {
+            {
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::FallbackSchema as _;
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::HasSchema as _;
+                meta.query_schema =
+                    (&&::httpkit::dbkit::SchemaProbe::<#ty>::new()).probe_opt_schema();
+            }
+        },
+        None => quote!(),
+    };
+
+    let body_meta = match body_schema_ty {
+        Some(ty) => quote! {
+            {
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::FallbackSchema as _;
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::HasSchema as _;
+                meta.body_schema =
+                    (&&::httpkit::dbkit::SchemaProbe::<#ty>::new()).probe_opt_schema();
+            }
+        },
+        None => quote!(),
+    };
+
+    let output_meta = match extract_output_type(&func.sig.output) {
+        Some(ty) => quote! {
+            {
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::FallbackSchema as _;
+                #[allow(unused_imports)]
+                use ::httpkit::dbkit::wire_schema::HasSchema as _;
+                meta.output_schema =
+                    (&&::httpkit::dbkit::SchemaProbe::<#ty>::new()).probe_opt_schema();
+            }
+        },
+        None => quote!(),
+    };
+
     Ok(quote! {
         #func
 
@@ -322,6 +372,12 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                     .with_operation_id(#op_id)
                     .with_batchable(#batchable)
                     .with_transactional(#transactional)
+                    .with_meta(|mut meta| {
+                        #query_meta
+                        #body_meta
+                        #output_meta
+                        meta
+                    })
                     #permission_wrap
             }
         }
@@ -378,4 +434,52 @@ fn param_ident(pat_type: &PatType) -> syn::Result<&syn::Ident> {
             "`#[http_route]` parameters must be simple identifiers",
         )),
     }
+}
+
+fn extract_output_type(output: &syn::ReturnType) -> Option<Type> {
+    let syn::ReturnType::Type(_, ty) = output else {
+        return Some(syn::parse_quote!(()));
+    };
+    let unwrapped = unwrap_result_ok(ty);
+    let unwrapped = unwrap_status_tuple(unwrapped);
+    if matches_ident(unwrapped, "StatusCode") || matches_ident(unwrapped, "Response") {
+        return None;
+    }
+    Some(unwrapped.clone())
+}
+
+fn unwrap_result_ok(ty: &Type) -> &Type {
+    let Type::Path(path) = ty else {
+        return ty;
+    };
+    let Some(seg) = path.path.segments.last() else {
+        return ty;
+    };
+    if seg.ident != "Result" && seg.ident != "ApiResult" {
+        return ty;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return ty;
+    };
+    match args.args.first() {
+        Some(syn::GenericArgument::Type(inner)) => inner,
+        _ => ty,
+    }
+}
+
+fn unwrap_status_tuple(ty: &Type) -> &Type {
+    let Type::Tuple(tuple) = ty else {
+        return ty;
+    };
+    if tuple.elems.len() == 2 && matches_ident(&tuple.elems[0], "StatusCode") {
+        return &tuple.elems[1];
+    }
+    ty
+}
+
+fn matches_ident(ty: &Type, name: &str) -> bool {
+    matches!(
+        ty,
+        Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name)
+    )
 }

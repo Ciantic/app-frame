@@ -44,6 +44,16 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     /// Triggers that fill this column, in declaration order.
     fn triggers(self) -> &'static [TriggerRef];
 
+    /// Target-neutral wire schema for a scalar value of this column.
+    fn scalar_schema(self) -> crate::SchemaExpr {
+        crate::SchemaExpr::Unknown
+    }
+
+    /// Target-neutral wire schema for an element of an array column, if applicable.
+    fn elem_schema(self) -> Option<crate::SchemaExpr> {
+        None
+    }
+
     /// Parses one JSON value into a bound parameter for this column.
     fn decode_json_scalar(
         self,
@@ -110,6 +120,14 @@ impl<C: Column> ErasedColumn for C {
 
     fn triggers(&self) -> &'static [TriggerRef] {
         Column::triggers(*self)
+    }
+
+    fn scalar_schema(&self) -> crate::SchemaExpr {
+        Column::scalar_schema(*self)
+    }
+
+    fn elem_schema(&self) -> Option<crate::SchemaExpr> {
+        Column::elem_schema(*self)
     }
 
     fn decode_json_scalar(

@@ -33,6 +33,8 @@ pub(crate) fn expand(
     let mut operators = Vec::new();
     let mut orderability = Vec::new();
     let mut trigger_lists = Vec::new();
+    let mut scalar_schemas = Vec::new();
+    let mut elem_schemas = Vec::new();
     let mut json_scalar_decoders = Vec::new();
     let mut json_list_decoders = Vec::new();
     let mut json_elem_decoders = Vec::new();
@@ -135,6 +137,33 @@ pub(crate) fn expand(
                     .collect();
                 trigger_lists.push(quote!(Self::#variant => &[#(#triggers),*]));
 
+                scalar_schemas.push(quote! {
+                    Self::#variant => {
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::FallbackSchema as _;
+                        #[allow(unused_imports)]
+                        use ::dbkit::wire_schema::HasSchema as _;
+                        (&&::dbkit::SchemaProbe::<#ty>::new()).probe_schema()
+                    }
+                });
+
+                let vec_elem = vec_element_type(ty);
+                if let Some(elem) = vec_elem {
+                    elem_schemas.push(quote! {
+                        Self::#variant => {
+                            #[allow(unused_imports)]
+                            use ::dbkit::wire_schema::FallbackSchema as _;
+                            #[allow(unused_imports)]
+                            use ::dbkit::wire_schema::HasSchema as _;
+                            ::core::option::Option::Some(
+                                (&&::dbkit::SchemaProbe::<#elem>::new()).probe_schema(),
+                            )
+                        }
+                    });
+                } else {
+                    elem_schemas.push(quote!(Self::#variant => ::core::option::Option::None));
+                }
+
                 let has_non_nullary = declared.iter().any(|op| {
                     !matches!(
                         op,
@@ -222,6 +251,10 @@ pub(crate) fn expand(
                     .push(quote!(Self::#variant(inner) => ::dbkit::Column::orderable(inner)));
                 trigger_lists
                     .push(quote!(Self::#variant(inner) => ::dbkit::Column::triggers(inner)));
+                scalar_schemas
+                    .push(quote!(Self::#variant(inner) => ::dbkit::Column::scalar_schema(inner)));
+                elem_schemas
+                    .push(quote!(Self::#variant(inner) => ::dbkit::Column::elem_schema(inner)));
                 json_scalar_decoders.push(quote! {
                     Self::#variant(inner) => ::dbkit::Column::decode_json_scalar(inner, value)
                 });
@@ -312,7 +345,6 @@ pub(crate) fn expand(
 
         #[automatically_derived]
         impl ::dbkit::Queryable for #name {
-            const ENTITY_NAME: &'static str = ::core::stringify!(#name);
             type Column = #columns;
         }
 
@@ -385,6 +417,18 @@ pub(crate) fn expand(
                     #(#trigger_lists),*
                 }
             }
+
+            pub fn scalar_schema(self) -> ::dbkit::SchemaExpr {
+                match self {
+                    #(#scalar_schemas),*
+                }
+            }
+
+            pub fn elem_schema(self) -> ::core::option::Option<::dbkit::SchemaExpr> {
+                match self {
+                    #(#elem_schemas),*
+                }
+            }
         }
 
         impl ::dbkit::Column for #columns {
@@ -428,6 +472,14 @@ pub(crate) fn expand(
 
             fn triggers(self) -> &'static [::dbkit::TriggerRef] {
                 #columns::triggers(self)
+            }
+
+            fn scalar_schema(self) -> ::dbkit::SchemaExpr {
+                #columns::scalar_schema(self)
+            }
+
+            fn elem_schema(self) -> ::core::option::Option<::dbkit::SchemaExpr> {
+                #columns::elem_schema(self)
             }
 
             fn decode_json_scalar(

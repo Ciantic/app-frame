@@ -391,6 +391,7 @@ dependencies = [
  "garde",
  "indexmap",
  "pgtest-server",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sqlx",

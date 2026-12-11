@@ -482,6 +482,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::dbkit::Model for #name #type_generics #where_clause {
+            const ENTITY_NAME: &'static str = ::core::stringify!(#name);
+
             fn meta() -> ::dbkit::Meta {
                 #metadata
             }
@@ -523,6 +525,7 @@ fn expand_type(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let pg_type = &annotations.pg_type;
     let pg_default = optional(annotations.pg_default.as_deref());
+    let schema_impl = expand_type_schema(input, &annotations);
 
     Ok(syn::parse_quote! {
         #[automatically_derived]
@@ -530,5 +533,86 @@ fn expand_type(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const PG_TYPE: &'static str = #pg_type;
             const PG_DEFAULT: ::core::option::Option<&'static str> = #pg_default;
         }
+
+        #schema_impl
     })
+}
+
+fn expand_type_schema(
+    input: &DeriveInput,
+    annotations: &annotations::TypeAnnotations,
+) -> TokenStream2 {
+    let syn::Data::Struct(data) = &input.data else {
+        return quote!();
+    };
+    let syn::Fields::Unnamed(fields) = &data.fields else {
+        return quote!();
+    };
+    if fields.unnamed.len() != 1 || !input.generics.params.is_empty() {
+        return quote!();
+    }
+    let field = &fields.unnamed[0];
+    let inner_ty = &field.ty;
+    let name = &input.ident;
+    let is_uuidv7 = annotations.pg_default.as_deref() == Some("uuidv7()")
+        && matches!(
+            inner_ty,
+            syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Uuid")
+        );
+
+    let mut is_email = false;
+    let mut min_len: Option<i128> = None;
+    let mut max_len: Option<i128> = None;
+    for attr in &field.attrs {
+        if !attr.path().is_ident("garde") {
+            continue;
+        }
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("email") {
+                is_email = true;
+            } else if meta.path.is_ident("length") {
+                let _ = meta.parse_nested_meta(|nested| {
+                    if nested.path.is_ident("min") {
+                        let lit: syn::LitInt = nested.value()?.parse()?;
+                        min_len = lit.base10_parse().ok();
+                    } else if nested.path.is_ident("max") {
+                        let lit: syn::LitInt = nested.value()?.parse()?;
+                        max_len = lit.base10_parse().ok();
+                    }
+                    Ok(())
+                });
+            }
+            Ok(())
+        });
+    }
+
+    let mut base = if is_uuidv7 {
+        quote!(::dbkit::SchemaExpr::UuidV7)
+    } else if is_email {
+        quote!(::dbkit::SchemaExpr::Email)
+    } else {
+        quote!({
+            #[allow(unused_imports)]
+            use ::dbkit::wire_schema::FallbackSchema as _;
+            #[allow(unused_imports)]
+            use ::dbkit::wire_schema::HasSchema as _;
+            (&&::dbkit::SchemaProbe::<#inner_ty>::new()).probe_schema()
+        })
+    };
+
+    if let Some(min) = min_len {
+        base = quote!(::dbkit::SchemaExpr::min(#base, #min));
+    }
+    if let Some(max) = max_len {
+        base = quote!(::dbkit::SchemaExpr::max(#base, #max));
+    }
+
+    quote! {
+        #[automatically_derived]
+        impl ::dbkit::Schema for #name {
+            fn schema() -> ::dbkit::SchemaExpr {
+                ::dbkit::SchemaExpr::brand_primitive(::core::stringify!(#name), #base)
+            }
+        }
+    }
 }

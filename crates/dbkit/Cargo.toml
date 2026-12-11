@@ -8,6 +8,7 @@ chrono.workspace = true
 dbkit-macros = { path = "../dbkit-macros" }
 garde.workspace = true
 indexmap.workspace = true
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

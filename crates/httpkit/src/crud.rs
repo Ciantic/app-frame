@@ -19,19 +19,24 @@ use crate::http::StatusCode;
 use crate::ops;
 use crate::respond;
 use dbkit::Deletable;
+use dbkit::DeleteKey;
 use dbkit::DeleteLimits;
 use dbkit::InsertRow;
 use dbkit::Insertable;
 use dbkit::MergeLimits;
+use dbkit::MergeRow;
 use dbkit::Mergeable;
 use dbkit::Model;
 use dbkit::PatchLimits;
+use dbkit::PatchRow;
 use dbkit::Patchable;
 use dbkit::Query;
 use dbkit::QueryGraph;
 use dbkit::QueryLimits;
 use dbkit::QueryRouteSpec;
 use dbkit::Queryable;
+use dbkit::Schema;
+use dbkit::SchemaExpr;
 use dbkit::Selectable;
 use garde::Validate;
 use serde::Serialize;
@@ -155,9 +160,13 @@ where
                 })
             });
 
-        let mut route = Route::new(Method::GET, self.path, middleware, handle)
+        let route = Route::new(Method::GET, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_operation_id(
+                self.operation_id
+                    .unwrap_or_else(|| format!("query{}", M::ENTITY_NAME)),
+            )
             .with_meta(move |mut meta| {
                 let perm = format!("{scope}:{action}");
                 if tenant_column.is_some() {
@@ -165,6 +174,7 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.extra_schemas.extend(spec.all_schema_exprs());
                 meta.query_route = Some(spec);
                 meta
             })
@@ -179,10 +189,6 @@ where
                 );
                 async move { result.err().map(ApiError::into_response) }
             });
-
-        if let Some(op_id) = self.operation_id {
-            route = route.with_operation_id(op_id);
-        }
 
         route.seal()
     }
@@ -231,8 +237,8 @@ impl<M> InsertRoute<M> {
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for InsertRoute<M>
 where
     M: Insertable,
-    M::Insert: DeserializeOwned + Validate + Send + Sync + 'static,
-    <M::Insert as InsertRow>::Key: Serialize,
+    M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
+    <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
@@ -259,9 +265,13 @@ where
                 })
             });
 
-        let mut route = Route::new(Method::POST, self.path, middleware, handle)
+        let route = Route::new(Method::POST, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_operation_id(
+                self.operation_id
+                    .unwrap_or_else(|| format!("insert{}", M::ENTITY_NAME)),
+            )
             .with_meta(move |mut meta| {
                 let perm = format!("{scope}:{action}");
                 if has_tenant {
@@ -269,16 +279,16 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.body_schema = Some(SchemaExpr::array(<M::Insert as Schema>::schema()));
+                meta.output_schema = Some(SchemaExpr::array(
+                    <<M::Insert as InsertRow>::Key as Schema>::schema(),
+                ));
                 meta
             })
             .with_after_validation_guard(move |state, _req, entries| {
                 let result = authorize_rows(state.session(), entries, scope, action);
                 async move { result.err().map(ApiError::into_response) }
             });
-
-        if let Some(op_id) = self.operation_id {
-            route = route.with_operation_id(op_id);
-        }
 
         route.seal()
     }
@@ -339,7 +349,8 @@ impl<M> PatchRoute<M> {
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for PatchRoute<M>
 where
     M: Patchable,
-    M::Patch: DeserializeOwned + Validate + Send + Sync + 'static,
+    M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
+    <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
@@ -371,9 +382,13 @@ where
                 })
             });
 
-        let mut route = Route::new(Method::PATCH, self.path, middleware, handle)
+        let route = Route::new(Method::PATCH, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_operation_id(
+                self.operation_id
+                    .unwrap_or_else(|| format!("patch{}", M::ENTITY_NAME)),
+            )
             .with_meta(move |mut meta| {
                 let perm = format!("{scope}:{action}");
                 if has_tenant {
@@ -381,16 +396,16 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.body_schema = Some(SchemaExpr::array(<M::Patch as Schema>::schema()));
+                meta.output_schema = Some(SchemaExpr::array(
+                    <<M::Patch as PatchRow>::Result as Schema>::schema(),
+                ));
                 meta
             })
             .with_after_validation_guard(move |state, _req, entries| {
                 let result = authorize_rows(state.session(), entries, scope, action);
                 async move { result.err().map(ApiError::into_response) }
             });
-
-        if let Some(op_id) = self.operation_id {
-            route = route.with_operation_id(op_id);
-        }
 
         route.seal()
     }
@@ -451,7 +466,8 @@ impl<M> MergeRoute<M> {
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for MergeRoute<M>
 where
     M: Mergeable,
-    M::Merge: DeserializeOwned + Validate + Send + Sync + 'static,
+    M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
+    <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
@@ -483,9 +499,13 @@ where
                 })
             });
 
-        let mut route = Route::new(Method::PUT, self.path, middleware, handle)
+        let route = Route::new(Method::PUT, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_operation_id(
+                self.operation_id
+                    .unwrap_or_else(|| format!("merge{}", M::ENTITY_NAME)),
+            )
             .with_meta(move |mut meta| {
                 let perm = format!("{scope}:{action}");
                 if has_tenant {
@@ -493,16 +513,17 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.body_schema = Some(SchemaExpr::array(<M::Merge as Schema>::schema()));
+                meta.output_schema = Some(SchemaExpr::array(<dbkit::MergeOutcome<
+                    <M::Merge as MergeRow>::Result,
+                > as Schema>::schema(
+                )));
                 meta
             })
             .with_after_validation_guard(move |state, _req, entries| {
                 let result = authorize_rows(state.session(), entries, scope, action);
                 async move { result.err().map(ApiError::into_response) }
             });
-
-        if let Some(op_id) = self.operation_id {
-            route = route.with_operation_id(op_id);
-        }
 
         route.seal()
     }
@@ -563,7 +584,8 @@ impl<M> DeleteRoute<M> {
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for DeleteRoute<M>
 where
     M: Deletable,
-    M::DeleteKey: DeserializeOwned + Serialize + Send + Sync + 'static,
+    M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
+    <M::DeleteKey as DeleteKey>::Key: Schema,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
     DbIdx: 'static,
@@ -591,9 +613,13 @@ where
                 })
             });
 
-        let mut route = Route::new(Method::DELETE, self.path, middleware, handle)
+        let route = Route::new(Method::DELETE, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_operation_id(
+                self.operation_id
+                    .unwrap_or_else(|| format!("delete{}", M::ENTITY_NAME)),
+            )
             .with_meta(move |mut meta| {
                 let perm = format!("{scope}:{action}");
                 if has_tenant {
@@ -601,16 +627,16 @@ where
                 } else {
                     meta.add_permission(perm);
                 }
+                meta.body_schema = Some(SchemaExpr::array(<M::DeleteKey as Schema>::schema()));
+                meta.output_schema = Some(SchemaExpr::array(
+                    <<M::DeleteKey as DeleteKey>::Key as Schema>::schema(),
+                ));
                 meta
             })
             .with_after_validation_guard(move |state, _req, keys| {
                 let result = authorize_rows(state.session(), keys, scope, action);
                 async move { result.err().map(ApiError::into_response) }
             });
-
-        if let Some(op_id) = self.operation_id {
-            route = route.with_operation_id(op_id);
-        }
 
         route.seal()
     }
