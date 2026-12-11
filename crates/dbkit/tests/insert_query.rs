@@ -356,7 +356,7 @@ fn the_key_structs_hold_only_key_and_version_columns() {
 
 #[test]
 fn an_empty_batch_renders_nothing() {
-    let rendered = Widget::insert([]).render().unwrap();
+    let rendered = Widget::insert(Vec::<WidgetInsert>::new()).render().unwrap();
 
     assert!(rendered.is_empty());
 }
@@ -418,5 +418,49 @@ fn validation_dives_into_required_payloads() {
         WidgetInsert::new(Label("ab".to_owned()))
             .validate()
             .is_err()
+    );
+}
+
+#[test]
+fn to_insert_and_from_model_convert_models_and_fragments() {
+    let ts = Utc.with_ymd_and_hms(2026, 4, 1, 12, 0, 0).unwrap();
+    let widget = Widget {
+        id: id(),
+        name: Label("abc".to_owned()),
+        note: Some("kept".to_owned()),
+        created_at: ts,
+        updated_at: ts,
+        version: 4,
+    };
+
+    let via_ref = widget.to_insert();
+    let via_from = WidgetInsert::from(widget.clone());
+    assert_eq!(via_ref.id, Some(id()));
+    assert_eq!(via_ref.name, Label("abc".to_owned()));
+    assert_eq!(via_ref.note.as_deref(), Some("kept"));
+    assert_eq!(via_ref.created_at, Some(ts));
+    assert_eq!(via_ref.updated_at, Some(ts));
+    assert_eq!(via_ref.version, None);
+    assert_eq!(via_from.id, via_ref.id);
+    assert_eq!(via_from.version, None);
+
+    let rendered = Widget::insert([widget]).render().unwrap();
+    assert_eq!(
+        rendered[0].sql,
+        r#"INSERT INTO "widget" ("id", "name", "note", "created_at", "updated_at") VALUES ($1, $2, $3, $4, $5) RETURNING "id""#,
+    );
+
+    let frame = Frame {
+        id: Uuid::from_u128(1),
+        size: Size {
+            width: 800,
+            note: Some("wide".to_owned()),
+        },
+        label: "banner".to_owned(),
+    };
+    let frame_rendered = Frame::insert([frame]).render().unwrap();
+    assert_eq!(
+        frame_rendered[0].sql,
+        r#"INSERT INTO "frame" ("id", "width", "note", "label") VALUES ($1, $2, $3, $4) RETURNING "id""#,
     );
 }

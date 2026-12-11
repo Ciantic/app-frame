@@ -46,6 +46,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut columns = Vec::new();
     let mut assertions = Vec::new();
     let mut schema_pushes = Vec::new();
+    let mut to_insert_fields = Vec::new();
+    let mut from_model_fields = Vec::new();
 
     for column in &annotations.columns {
         match column {
@@ -74,6 +76,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         <#nested as ::dbkit::InsertRow>::columns(&self.#field),
                     );
                 });
+                to_insert_fields.push(quote!(#field: self.#field.to_insert()));
+                from_model_fields.push(quote!(#field: ::core::convert::From::from(value.#field)));
                 schema_pushes.push(quote! {
                     let nested_schema = {
                         #[allow(unused_imports)]
@@ -113,6 +117,18 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     PgDefault::Declared(_) | PgDefault::Inherited => true,
                     PgDefault::None => *nullable,
                 };
+                if annotations.version.as_ref() == Some(field) && optional {
+                    to_insert_fields.push(quote!(#field: ::core::option::Option::None));
+                    from_model_fields.push(quote!(#field: ::core::option::Option::None));
+                } else if optional && !*nullable {
+                    to_insert_fields
+                        .push(quote!(#field: ::core::option::Option::Some(self.#field.clone())));
+                    from_model_fields
+                        .push(quote!(#field: ::core::option::Option::Some(value.#field)));
+                } else {
+                    to_insert_fields.push(quote!(#field: self.#field.clone()));
+                    from_model_fields.push(quote!(#field: value.#field));
+                }
                 let inner = non_optional(ty);
                 let garde = garde(inner, role);
                 let setter = format_ident!("set_{text}");
@@ -226,18 +242,40 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         },
     };
 
-    let insert_method = match annotations.shape {
+    let model_methods = match annotations.shape {
         annotations::Shape::Table(_) => quote! {
             impl #impl_generics #name #type_generics #where_clause {
+                #[doc = "Converts this row into an insert input, omitting version and generated columns."]
+                #[allow(dead_code)]
+                pub fn to_insert(&self) -> #insert #type_generics {
+                    #insert {
+                        #(#to_insert_fields),*
+                    }
+                }
+
                 #[doc = "A transaction that inserts the given rows and returns their primary keys."]
                 pub fn insert(
-                    entries: impl ::core::iter::IntoIterator<Item = #insert #type_generics>,
+                    entries: impl ::core::iter::IntoIterator<
+                        Item = impl ::core::convert::Into<#insert #type_generics>,
+                    >,
                 ) -> ::dbkit::InsertQuery<#insert #type_generics> {
-                    ::dbkit::InsertQuery::new(entries)
+                    ::dbkit::InsertQuery::new(
+                        entries.into_iter().map(::core::convert::Into::into),
+                    )
                 }
             }
         },
-        annotations::Shape::SubQuery(_) | annotations::Shape::Fragment => quote!(),
+        annotations::Shape::SubQuery(_) | annotations::Shape::Fragment => quote! {
+            impl #impl_generics #name #type_generics #where_clause {
+                #[doc = "Converts this fragment into an insert input."]
+                #[allow(dead_code)]
+                pub fn to_insert(&self) -> #insert #type_generics {
+                    #insert {
+                        #(#to_insert_fields),*
+                    }
+                }
+            }
+        },
     };
 
     let schema_impl = if input.generics.params.is_empty() {
@@ -296,9 +334,17 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             type Insert = #insert #type_generics;
         }
 
+        impl #impl_generics ::core::convert::From<#name #type_generics> for #insert #type_generics #where_clause {
+            fn from(value: #name #type_generics) -> Self {
+                Self {
+                    #(#from_model_fields),*
+                }
+            }
+        }
+
         #tenant_row
 
-        #insert_method
+        #model_methods
     })
 }
 

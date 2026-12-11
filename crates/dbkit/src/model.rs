@@ -250,17 +250,6 @@ pub enum Cardinality {
     Many,
 }
 
-/// A related field declared with `#[db(relation)]`; it has no column of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RelationMeta {
-    pub field: &'static str,
-    pub model: &'static str,
-    pub table: &'static str,
-    pub cardinality: Cardinality,
-    pub local_key: &'static [&'static str],
-    pub target_key: &'static [&'static str],
-}
-
 /// A foreign key declared with `#[db(foreign_key(...))]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForeignKey {
@@ -409,8 +398,6 @@ pub struct TableMeta {
     pub tenant: Option<&'static str>,
     /// Every column in declaration order, with the columns of `#[db(flatten)]` fields spliced in place.
     pub columns: &'static [&'static dyn ErasedColumn],
-    /// Related fields declared with `#[db(relation)]`, in declaration order.
-    pub relations: &'static [RelationMeta],
     /// Optional `ORDER BY` tiebreaker columns overriding `primary_key`.
     pub tiebreaker: Option<&'static [&'static str]>,
     /// Optional `scope:action` query permission overrides from `#[db(query_permission(...))]`.

@@ -137,14 +137,6 @@ struct Annotated {
     ))]
     widget_id: Option<Uuid>,
 
-    #[db(relation(
-        one,
-        table = "widget",
-        local_key = [tenant_id, widget_id],
-        target_key = [tenant_id, id]
-    ))]
-    widget: Option<Widget>,
-
     #[db(pgtype = "text")]
     #[db(unique)]
     name: String,
@@ -297,15 +289,6 @@ fn derive_generates_relations_constraints_and_generated_columns() {
         columns,
         ["id", "tenant_id", "widget_id", "name", "generated"]
     );
-
-    assert_eq!(meta.relations.len(), 1);
-    let relation = meta.relations[0];
-    assert_eq!(relation.field, "widget");
-    assert_eq!(relation.model, "Widget");
-    assert_eq!(relation.table, "widget");
-    assert_eq!(relation.cardinality, dbkit::Cardinality::One);
-    assert_eq!(relation.local_key, ["tenant_id", "widget_id"]);
-    assert_eq!(relation.target_key, ["tenant_id", "id"]);
 
     assert_eq!(meta.foreign_keys.len(), 1);
     let foreign_key = meta.foreign_keys[0];

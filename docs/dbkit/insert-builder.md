@@ -78,7 +78,7 @@ pub struct UserPKV {
 - A defaulted column is optional even when it is not nullable: omitting it lets
   the database fill it in.
 - A `pg_virtual` or trigger-maintained column is omitted; PostgreSQL computes
-  it. A `relation` field is not a column and is omitted.
+  it.
 - A composite key is classified one column at a time. A defaulted key column is
   optional; one without a default is required.
 - `DbModel` also generates `{Model}PK`, holding exactly the primary key fields,
@@ -178,8 +178,11 @@ let second = UserInsert::new(Email("two@example.com".to_owned()))
 User::insert([first, second]).execute(&pool).await?;
 ```
 
-- One row is `User::insert([user])`; several are an array or a `Vec`. Rust has no
-  variadic methods, so `insert` takes any `IntoIterator`.
+- One row is `User::insert([user])`; several are an array or a `Vec`.
+  `insert` accepts any `Into<UserInsert>`, including a full `User` via
+  `From<User> for UserInsert` (or `user.to_insert()`), which omits `version`
+  and computed columns so PostgreSQL can supply them. Rust has no variadic
+  methods, so `insert` takes any `IntoIterator`.
 - `execute` renders every entry before opening a transaction, so a bind error
   never leaves a half-applied batch.
 - A pool or plain connection opens a transaction and commits after every entry
@@ -255,10 +258,12 @@ table, the entry point:
 
 ```rust
 impl User {
+    pub fn to_insert(&self) -> UserInsert { ... }
+
     pub fn insert(
-        entries: impl IntoIterator<Item = UserInsert>,
+        entries: impl IntoIterator<Item = impl Into<UserInsert>>,
     ) -> dbkit::InsertQuery<UserInsert> {
-        dbkit::InsertQuery::new(entries)
+        dbkit::InsertQuery::new(entries.into_iter().map(Into::into))
     }
 }
 ```

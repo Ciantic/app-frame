@@ -270,8 +270,48 @@ async fn a_composite_key_inserts_and_returns_its_key() {
 async fn an_empty_batch_is_a_no_op() {
     let db = database().await;
 
-    let rows = WidgetLive::insert([]).execute(&db).await.unwrap();
+    let rows = WidgetLive::insert(Vec::<WidgetLiveInsert>::new())
+        .execute(&db)
+        .await
+        .unwrap();
 
     assert!(rows.is_empty());
     assert_eq!(count(&db).await, 0);
+}
+
+#[tokio::test]
+async fn insert_accepts_model_and_insert_input() {
+    let db = database().await;
+    let at = Utc.with_ymd_and_hms(2026, 4, 1, 12, 0, 0).unwrap();
+
+    let first = WidgetLive::insert([WidgetLiveInsert::new("one")])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+
+    let model = WidgetLive {
+        id: WidgetLiveId(Uuid::from_u128(42)),
+        name: "two".to_owned(),
+        note: Some("copied".to_owned()),
+        created_at: at,
+        updated_at: at,
+        version: 9,
+    };
+
+    let second = WidgetLive::insert([model.clone()])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, model.id);
+
+    let loaded: WidgetLive = sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
+        .bind(model.id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(loaded.name, "two");
+    assert_eq!(loaded.note.as_deref(), Some("copied"));
+    assert_eq!(loaded.version, 0);
 }

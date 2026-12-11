@@ -215,43 +215,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let updated_at = optional(annotations.updated_at.as_ref());
             let tenant = optional(annotations.tenant.as_ref());
 
-            let relations: Vec<TokenStream2> = annotations
-                .relations
-                .iter()
-                .map(|relation| {
-                    let field = relation
-                        .field
-                        .to_string()
-                        .trim_start_matches("r#")
-                        .to_owned();
-                    let model = &relation.model;
-                    let table = &relation.table;
-                    let cardinality = match relation.cardinality {
-                        annotations::RelationCardinality::One => {
-                            quote!(::dbkit::Cardinality::One)
-                        }
-                        annotations::RelationCardinality::Many => {
-                            quote!(::dbkit::Cardinality::Many)
-                        }
-                    };
-                    let local_key: Vec<&str> =
-                        relation.local_key.iter().map(String::as_str).collect();
-                    let target_key: Vec<&str> =
-                        relation.target_key.iter().map(String::as_str).collect();
-
-                    quote! {
-                        ::dbkit::RelationMeta {
-                            field: #field,
-                            model: #model,
-                            table: #table,
-                            cardinality: #cardinality,
-                            local_key: &[#(#local_key),*],
-                            target_key: &[#(#target_key),*],
-                        }
-                    }
-                })
-                .collect();
-
             let foreign_keys: Vec<TokenStream2> = annotations
                 .foreign_keys
                 .iter()
@@ -401,7 +364,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         ::std::vec::Vec::new();
                     #(#push_columns)*
 
-                    let relations: ::std::vec::Vec<::dbkit::RelationMeta> = vec![#(#relations),*];
                     let foreign_keys: ::std::vec::Vec<::dbkit::ForeignKey> =
                         vec![#(#foreign_keys),*];
                     let unique_keys: ::std::vec::Vec<::dbkit::UniqueKey> =
@@ -419,7 +381,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         updated_at: #updated_at,
                         tenant: #tenant,
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
-                        relations: ::std::boxed::Box::leak(relations.into_boxed_slice()),
                         foreign_keys: ::std::boxed::Box::leak(foreign_keys.into_boxed_slice()),
                         unique_keys: ::std::boxed::Box::leak(unique_keys.into_boxed_slice()),
                         indexes: ::std::boxed::Box::leak(indexes.into_boxed_slice()),

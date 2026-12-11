@@ -59,7 +59,6 @@ pub use model::Meta;
 pub use model::Model;
 pub use model::Patchable;
 pub use model::Queryable;
-pub use model::RelationMeta;
 pub use model::Selectable;
 pub use model::SubQuery;
 pub use model::TableFragment;

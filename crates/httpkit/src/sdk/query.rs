@@ -79,8 +79,7 @@ fn emit_query_entity_types(timestamp_target: TimestampTarget, entity: &QueryEnti
             "export type {e}Selected<\n  TQuery extends {{\n    readonly select?: readonly {e}Field[] | null | undefined;\n    readonly include?: {e}Include | null | undefined;\n  }} | undefined = undefined,\n> =\n  SelectedFields<\n    {e}Fields,\n    TQuery extends {{ readonly select: infer S extends readonly {e}Field[] | null | undefined }}\n      ? S\n      : TQuery extends {{ readonly select?: infer S extends readonly {e}Field[] | null | undefined }}\n        ? (S extends readonly (infer K)[] ? ({e}Field extends K ? S : undefined) : undefined)\n        : undefined\n  > & (TQuery extends {{ readonly include: infer I extends {e}Include }}\n    ? {e}Included<I>\n    : TQuery extends {{ readonly include?: infer I extends {e}Include | null | undefined }}\n      ? ({e}Include extends NonNullable<I> ? {e}Included<NonNullable<I>> : unknown)\n      : unknown);"
         ));
     } else {
-        blocks.push(
-            format!(
+        blocks.push(format!(
                 "export type {e}Selected<\n  TQuery extends {{\n    readonly select?: readonly \
                  {e}Field[] | null | undefined;\n  }} | undefined = undefined,\n> =\n  \
                  SelectedFields<\n    {e}Fields,\n    TQuery extends {{ readonly select: infer S \
@@ -88,8 +87,7 @@ fn emit_query_entity_types(timestamp_target: TimestampTarget, entity: &QueryEnti
                  extends {{ readonly select?: infer S extends readonly {e}Field[] | null | \
                  undefined }}\n        ? (S extends readonly (infer K)[] ? ({e}Field extends K ? \
                  S : undefined) : undefined)\n        : undefined\n  >;"
-            ),
-        );
+            ));
     }
 
     blocks.join("\n\n")

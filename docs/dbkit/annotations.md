@@ -76,8 +76,8 @@ pub struct Email {
 ```
 
 Fields without a role are ordinary business columns. They are the fields a
-generated patch would expose unless they are `pg_virtual`, trigger-maintained
-or a relation; role-annotated fields never are.
+generated patch would expose unless they are `pg_virtual` or trigger-maintained;
+role-annotated fields never are.
 
 ## Where annotations may appear
 
@@ -90,8 +90,7 @@ or a relation; role-annotated fields never are.
   `#[db(unique(columns = [...]))]` and `#[db(index(columns = [...]))]` on a
   table row.
 - `#[db(pgtype = "...")]` on every field that is not `#[db(flatten)]`,
-  `#[db(relation)]`, unless the field type implements `dbkit::DbType`, exactly
-  once.
+  unless the field type implements `dbkit::DbType`, exactly once.
 - `#[db(pgdefault = "...")]` on a field, at most once.
 - `#[db(pgtype = "...")]` and `#[db(pgdefault = "...")]` on the struct of a
   value type that derives `DbType`, instead of on a field.
@@ -100,8 +99,8 @@ or a relation; role-annotated fields never are.
 - `#[db(query_ops(...))]` on a field, at most once; the parentheses hold a
   comma-separated operator list.
 - `#[db(orderable)]` on a field, at most once.
-- `#[db(pg_virtual = "...")]`, `#[db(unique)]`, `#[db(foreign_key(...))]` or
-  `#[db(relation(...))]` on a field, at most once each.
+- `#[db(pg_virtual = "...")]`, `#[db(unique)]` or `#[db(foreign_key(...))]` on a
+  field, at most once each.
 - `#[db(pg_trigger(...))]` on a field may hold a full definition or reference a
   trigger declared elsewhere; see [`pg_trigger`](#pg_trigger).
 - `#[db(flatten)]` on a field of a table row or a subquery row, at most once.
@@ -119,8 +118,8 @@ not use that form:
 
 - One annotation per line, each in its own `#[db(...)]` attribute.
 - Role first, then `pgtype`, then `pgdefault`, then `query_ops`, then
-  `orderable`, then `pg_trigger`, then `pg_virtual`, `unique`, `foreign_key` or
-  `relation`: `#[db(primary_key)]` above `#[db(pgtype = "uuid")]` above
+  `orderable`, then `pg_trigger`, then `pg_virtual`, `unique` or `foreign_key`:
+  `#[db(primary_key)]` above `#[db(pgtype = "uuid")]` above
   `#[db(pgdefault = "uuidv7()")]` above `#[db(query_ops(eq, any))]` above
   `#[db(orderable)]` above `#[db(pg_trigger = "...")]`.
 - Struct-level `pg_trigger`, `unique(columns = [...])` and
@@ -689,51 +688,6 @@ pub struct Invoice { /* ... */ }
   ignoring partial and expression indexes.
 - The schema generator emits `create index ... on ... (...)`.
 
-## `relation`
-
-Declares a non-column field that carries another model. The field is skipped by
-`FromRow`, the column enum, projections, inserts and patches; it is serialized
-when set.
-
-```rust
-#[db(relation(
-    one,
-    table = "customer",
-    local_key = [tenant_id, customer_id],
-    target_key = [tenant_id, id]
-))]
-#[sqlx(skip)]
-#[serde(default, skip_serializing_if = "Option::is_none")]
-pub customer: Option<Customer>,
-
-#[db(relation(
-    many,
-    table = "invoice_row",
-    local_key = [tenant_id, id],
-    target_key = [tenant_id, invoice_id]
-))]
-#[sqlx(skip)]
-#[serde(default, skip_serializing_if = "Vec::is_empty")]
-pub rows: Vec<InvoiceRow>,
-```
-
-- Legal on: a table row, at most once. Not legal on a fragment or a subquery.
-- Cardinality is explicit: `one` pairs with `Option<T>`, `many` with `Vec<T>`.
-  A required `T` is not supported.
-- `table` is a required non-empty string literal. `local_key` and `target_key`
-  are one or more column names; a single name is a bare identifier, a composite
-  key is a bracketed list. Both lists must have the same length.
-- Every `local_key` must name a scalar column of this model. The macro cannot
-  check `target_key` against the related table.
-- A relation is not necessarily a foreign key; it may join on any columns.
-  `foreign_key` describes the constraint, `relation` describes the loaded field.
-- dbkit does not load relations. A higher layer fills the field after the row
-  query.
-- The annotation must not combine with `pgtype`, `pgdefault`, `query_ops`,
-  `orderable`, a role, `flatten`, `unique`, `foreign_key`, `pg_trigger` or
-  `pg_virtual`.
-- There is no schema-test counterpart; a relation is not a DDL object.
-
 ## Legality rules enforced by the derive
 
 Every rule below produces a compile error.
@@ -749,22 +703,19 @@ Every rule below produces a compile error.
 - A table row must declare `primary_key` at least once; a subquery and a
   fragment must not carry it or any other role.
 - `DbPatch` and `DbInsert` cannot be derived for a subquery row.
-- Every field that is not `#[db(flatten)]` or `#[db(relation)]` must carry
+- Every field that is not `#[db(flatten)]` must carry
   `#[db(pgtype = "...")]` or have a type that implements `dbkit::DbType`.
 - `#[db(flatten)]` cannot be combined with `pgtype`, `pgdefault`, `query_ops`,
-  `orderable`, `pg_trigger`, `pg_virtual`, `unique`, `foreign_key`, `relation`
+  `orderable`, `pg_trigger`, `pg_virtual`, `unique`, `foreign_key`
   or a role, and its field must not be `Option`.
 - A fragment cannot `#[db(flatten)]` another struct.
-- `#[db(relation)]` is legal only on a table row; its field must be `Option<T>`
-  for `one` or `Vec<T>` for `many`, and it cannot combine with a column
-  annotation or a role.
 - `#[db(pg_trigger)]` is legal only on a table row or a scalar field of a table
   row. A name is required and must be non-empty. A definition also needs
   `timing`, `events(...)` and `body`; a reference accepts only `name` and
   `on`. `truncate` requires `level = statement` and no `condition`;
   a `condition` requires a row-level trigger. Conflicting definitions for the
   same `(on, name)` are an error. A trigger field cannot combine with a role,
-  `pg_virtual`, `flatten` or `relation`.
+  `pg_virtual` or `flatten`.
 - `#[db(foreign_key)]` is legal only on a scalar field of a table row; `table`
   and `column` are required, `scope` must name another scalar column, and
   `on_delete`/`on_update` must be one of the accepted actions.
@@ -894,7 +845,6 @@ For reference when reading a compile failure:
 - `` `#[db(pg_trigger)]` cannot be combined with `pg_virtual` ``
 - `` `#[db(pg_trigger)]` cannot be combined with a role ``
 - `` `#[db(flatten)]` cannot be combined with `pg_trigger` ``
-- `` `#[db(relation)]` cannot be combined with `pg_trigger` ``
 - `` `#[db(pg_virtual)]` is only legal on a table row ``
 - `` `#[db(pg_virtual)]` cannot be combined with a role ``
 - `` `#[db(pg_virtual)]` cannot be combined with `pgdefault` ``
@@ -902,10 +852,6 @@ For reference when reading a compile failure:
 - `` `foreign_key` requires `table = "..."` `` (and the same for `column`)
 - `` `scope` `name` is not a scalar column ``
 - ``expected `no_action`, `restrict`, `cascade`, `set_null` or `set_default` ``
-- `` `#[db(relation)]` is only legal on a table row ``
-- `` `#[db(relation)]` field must be `Option<T>` or `Vec<T>` ``
-- `` `local_key` `name` is not a scalar column ``
-- `` `local_key` and `target_key` must have the same length ``
 - `` `#[db(unique)]` is only legal on a table row ``
 - `` `#[db(unique)]` is redundant on a primary-key field ``
 - `` `unique` column `name` is not a scalar column ``
@@ -919,7 +865,7 @@ For reference when reading a compile failure:
 All problems found in one struct are reported together, so a single compile
 fixes the whole annotation block.
 
-A non-relation field with neither `pgtype` nor a type that implements `DbType`
+A field with neither `pgtype` nor a type that implements `DbType`
 is not caught by the derive, because it cannot resolve types; rustc reports the
 unsatisfied `dbkit::DbType` bound on the field type instead.
 
@@ -952,8 +898,6 @@ matches `Meta` and panics on the other variants:
   or an empty slice, `orderable` says whether the column declared
   `#[db(orderable)]`, and `triggers()` lists the trigger references that fill
   the column in declaration order, or an empty slice.
-- `relations` — every `#[db(relation)]` field in declaration order, with its
-  field name, model name, target table, cardinality, local key and target key.
 - `foreign_keys` — every `#[db(foreign_key)]` in declaration order, with its
   local columns, target table, referenced columns and `on_delete`/`on_update`
   actions.
@@ -1555,11 +1499,9 @@ These are deliberately out of scope until a model needs them:
 - Marking a column unselectable: every column becomes a `<Model>Column`
   variant today, so restricting a sensitive column such as a token hash needs a
   new annotation.
-- Loading a `#[db(relation)]`: the annotation records the field and the join,
-  but dbkit does not execute the second query.
 - Generating `schema.sql` covers tables, keys, indexes and triggers, but not
   check constraints, domains, extensions or other unmodelled DDL. See
   [Schema SQL generator](schema-generator.md).
 - Stored generated columns: `#[db(pg_virtual)]` describes a virtual column.
-- Propagating foreign keys, unique keys, indexes, triggers or relations through
+- Propagating foreign keys, unique keys, indexes or triggers through
   `#[db(flatten)]` fragments.

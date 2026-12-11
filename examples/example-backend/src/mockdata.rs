@@ -2,16 +2,12 @@ use chrono::DateTime;
 use chrono::Utc;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
-use invoice_service::db::models::customer::CustomerInsert;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceId;
-use invoice_service::db::models::invoice::InvoiceInsert;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
-use invoice_service::db::models::invoice_row::InvoiceRowInsert;
 use invoice_service::db::models::seller::Seller;
 use invoice_service::db::models::seller::SellerId;
-use invoice_service::db::models::seller::SellerInsert;
 use invoice_service::db::primitives::email_address::EmailAddress;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
@@ -75,54 +71,93 @@ pub async fn seed_mockdata(
     .execute(&mut *tx)
     .await?;
 
-    Seller::insert([
-        SellerInsert::new(ids.tenant_id, "Acme Invoicing Oy", "7654321-0")
-            .set_id(ids.seller_id)
-            .set_created_at(customer_time)
-            .set_updated_at(customer_time),
-    ])
+    Seller::insert([Seller {
+        id: ids.seller_id,
+        tenant_id: ids.tenant_id,
+        name: "Acme Invoicing Oy".to_owned(),
+        business_id: "7654321-0".to_owned(),
+        e_invoice_address: None,
+        e_invoice_operator: None,
+        language: None,
+        created_at: customer_time,
+        updated_at: customer_time,
+        version: 0,
+    }])
     .execute(&mut *tx)
     .await?;
 
-    Customer::insert([CustomerInsert::new(
-        ids.tenant_id,
-        "Nordic Widgets Oy",
-        EmailAddress("billing@nordicwidgets.example".to_owned()),
-        "Mannerheimintie 1, Helsinki",
-        "1234567-8",
-    )
-    .set_id(ids.customer_id)
-    .set_created_at(customer_time)
-    .set_updated_at(customer_time)])
+    Customer::insert([Customer {
+        id: ids.customer_id,
+        tenant_id: ids.tenant_id,
+        name: "Nordic Widgets Oy".to_owned(),
+        email: EmailAddress("billing@nordicwidgets.example".to_owned()),
+        address: "Mannerheimintie 1, Helsinki".to_owned(),
+        business_id: "1234567-8".to_owned(),
+        e_invoice_address: None,
+        e_invoice_operator: None,
+        language: None,
+        created_at: customer_time,
+        updated_at: customer_time,
+        version: 0,
+    }])
     .execute(&mut *tx)
     .await?;
 
     Invoice::insert([
-        InvoiceInsert::new(ids.tenant_id)
-            .set_id(ids.invoice1_id)
-            .set_number("INV-2026-001")
-            .set_customer_id(ids.customer_id)
-            .set_seller_id(ids.seller_id)
-            .set_notes("Standard widget order")
-            .set_created_at(invoice1_time)
-            .set_updated_at(invoice1_time),
-        InvoiceInsert::new(ids.tenant_id)
-            .set_id(ids.invoice2_id)
-            .set_number("INV-2026-VIP")
-            .set_customer_id(ids.customer_id)
-            .set_seller_id(ids.seller_id)
-            .set_notes("Priority VIP contract")
-            .set_created_at(invoice2_time)
-            .set_updated_at(invoice2_time),
-        InvoiceInsert::new(ids.tenant_id)
-            .set_id(ids.invoice3_id)
-            .set_number("INV-2025-OLD")
-            .set_customer_id(ids.customer_id)
-            .set_seller_id(ids.seller_id)
-            .set_notes("Archived invoice")
-            .set_created_at(invoice3_time)
-            .set_updated_at(invoice3_time)
-            .set_deleted_at(deleted_time),
+        Invoice {
+            id: ids.invoice1_id,
+            tenant_id: ids.tenant_id,
+            number: Some("INV-2026-001".to_owned()),
+            customer_id: Some(ids.customer_id),
+            seller_id: Some(ids.seller_id),
+            language: None,
+            issue_date: None,
+            due_date: None,
+            net_amount: Money(Decimal::ZERO),
+            tax_amount: Money(Decimal::ZERO),
+            total_amount: Money(Decimal::ZERO),
+            notes: Some("Standard widget order".to_owned()),
+            created_at: invoice1_time,
+            updated_at: invoice1_time,
+            deleted_at: None,
+            version: 0,
+        },
+        Invoice {
+            id: ids.invoice2_id,
+            tenant_id: ids.tenant_id,
+            number: Some("INV-2026-VIP".to_owned()),
+            customer_id: Some(ids.customer_id),
+            seller_id: Some(ids.seller_id),
+            language: None,
+            issue_date: None,
+            due_date: None,
+            net_amount: Money(Decimal::ZERO),
+            tax_amount: Money(Decimal::ZERO),
+            total_amount: Money(Decimal::ZERO),
+            notes: Some("Priority VIP contract".to_owned()),
+            created_at: invoice2_time,
+            updated_at: invoice2_time,
+            deleted_at: None,
+            version: 0,
+        },
+        Invoice {
+            id: ids.invoice3_id,
+            tenant_id: ids.tenant_id,
+            number: Some("INV-2025-OLD".to_owned()),
+            customer_id: Some(ids.customer_id),
+            seller_id: Some(ids.seller_id),
+            language: None,
+            issue_date: None,
+            due_date: None,
+            net_amount: Money(Decimal::ZERO),
+            tax_amount: Money(Decimal::ZERO),
+            total_amount: Money(Decimal::ZERO),
+            notes: Some("Archived invoice".to_owned()),
+            created_at: invoice3_time,
+            updated_at: invoice3_time,
+            deleted_at: Some(deleted_time),
+            version: 0,
+        },
     ])
     .execute(&mut *tx)
     .await?;
@@ -184,19 +219,26 @@ pub async fn seed_mockdata(
         ),
     ];
 
-    let rows: Vec<InvoiceRowInsert> = row_specs
+    let rows: Vec<InvoiceRow> = row_specs
         .into_iter()
-        .map(|(id, invoice_id, description, qty, unit, price, ts)| {
-            InvoiceRowInsert::new(ids.tenant_id, invoice_id)
-                .set_id(InvoiceRowId(Uuid::parse_str(id).unwrap()))
-                .set_description(description)
-                .set_quantity(Quantity(Decimal::new(qty, 0)))
-                .set_unit(Unit(unit.to_owned()))
-                .set_unit_price(Money(Decimal::new(price, 0)))
-                .set_tax_rate(vat_25)
-                .set_created_at(ts)
-                .set_updated_at(ts)
-        })
+        .map(
+            |(id, invoice_id, description, qty, unit, price, ts)| InvoiceRow {
+                id: InvoiceRowId(Uuid::parse_str(id).unwrap()),
+                tenant_id: ids.tenant_id,
+                invoice_id,
+                description: Some(description.to_owned()),
+                quantity: Some(Quantity(Decimal::new(qty, 0))),
+                unit: Some(Unit(unit.to_owned())),
+                unit_price: Some(Money(Decimal::new(price, 0))),
+                tax_rate: Some(vat_25),
+                net_amount: Money(Decimal::ZERO),
+                tax_amount: Money(Decimal::ZERO),
+                total_amount: Money(Decimal::ZERO),
+                created_at: ts,
+                updated_at: ts,
+                version: 0,
+            },
+        )
         .collect();
 
     InvoiceRow::insert(rows).execute(&mut *tx).await?;

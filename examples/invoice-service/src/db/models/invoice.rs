@@ -74,16 +74,6 @@ pub struct Invoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub customer_id: Option<CustomerId>,
 
-    #[db(relation(
-        one,
-        table = "customer",
-        local_key = [tenant_id, customer_id],
-        target_key = [tenant_id, id]
-    ))]
-    #[sqlx(skip)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub customer: Option<Customer>,
-
     #[db(query_ops(eq, any))]
     #[db(foreign_key(table = "seller", column = "id", scope = "tenant_id"))]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,16 +114,6 @@ end;"#
 
     #[db(pg_virtual = "\"net_amount\" + \"tax_amount\"")]
     pub total_amount: Money,
-
-    #[db(relation(
-        many,
-        table = "invoice_row",
-        local_key = [tenant_id, id],
-        target_key = [tenant_id, invoice_id]
-    ))]
-    #[sqlx(skip)]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rows: Vec<InvoiceRow>,
 
     #[db(pgtype = "text")]
     #[serde(skip_serializing_if = "Option::is_none")]
