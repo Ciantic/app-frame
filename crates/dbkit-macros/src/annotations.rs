@@ -2332,6 +2332,42 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_query_ops_for_pgtype() {
+        for (field, msg_part) in [
+            (
+                r#"#[db(pgtype = "text[]", query_ops(any))] tags: Vec<String>"#,
+                "`any`/`not_any` cannot be used on an array column",
+            ),
+            (
+                r#"#[db(pgtype = "int8", query_ops(like))] total: i64"#,
+                "pattern `query_ops` require a text column",
+            ),
+            (
+                r#"#[db(pgtype = "text", query_ops(overlaps))] name: String"#,
+                "array `query_ops` (`overlaps`/`contains_all`) require an array column",
+            ),
+            (
+                r#"#[db(pgtype = "text", query_ops(is_null))] name: String"#,
+                "nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column",
+            ),
+        ] {
+            let err = parse_model(&format!(
+                r#"
+                #[db(table = "widget")]
+                struct Widget {{
+                    #[db(primary_key, pgtype = "uuid")]
+                    id: WidgetId,
+                    {field},
+                }}
+                "#
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(msg_part), "expected `{msg_part}`, got `{err}`");
+        }
+    }
+
+    #[test]
     fn reads_orderable() {
         let model = parse_model(
             r#"

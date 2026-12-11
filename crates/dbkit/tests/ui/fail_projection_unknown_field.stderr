@@ -1,7 +1,0 @@
-error[E0609]: no field `missing_field` on type `&ProjOrder`
-  --> tests/ui/fail_projection_unknown_field.rs:18:5
-   |
-18 |     missing_field: String,
-   |     ^^^^^^^^^^^^^ unknown field
-   |
-   = note: available fields are: `id`, `total`

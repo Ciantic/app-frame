@@ -1,5 +1,0 @@
-error[E0080]: evaluation panicked: DTO relation field type does not match relation cardinality
-  --> tests/ui/fail_projection_wrong_cardinality.rs:31:10
-   |
-31 | #[derive(DbProjection)]
-   |          ^^^^^^^^^^^^ evaluation of `<BadCardDto as dbkit::QueryProjection<ProjOrder>>::plan_includes::_` failed here

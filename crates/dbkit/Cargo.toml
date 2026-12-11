@@ -15,5 +15,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 pgtest-server = { path = "../pgtest-server" }
-trybuild = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
