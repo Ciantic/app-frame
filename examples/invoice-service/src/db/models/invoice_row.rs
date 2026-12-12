@@ -129,6 +129,7 @@ end;"#
 
     #[db(pgdefault = inherit)]
     #[db(pg_trigger = "invoice_row_amounts")]
+    #[db(orderable)]
     pub total_amount: Money,
 
     #[db(created_at)]

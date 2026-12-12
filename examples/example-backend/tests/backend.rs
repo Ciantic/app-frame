@@ -164,6 +164,56 @@ async fn seller_crud_roundtrip_works() {
     assert_eq!(deleted.status, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn customer_invoice_summary_route_aggregates_and_scopes_by_tenant() {
+    let (router, state, ids) = setup().await;
+    let x_user = header::HeaderName::from_static("x-user");
+
+    let alice_summaries = router
+        .call(
+            &state,
+            Request::get("/api/customer-invoice-summaries").with_header(x_user.clone(), "alice"),
+        )
+        .await;
+    assert_eq!(alice_summaries.status, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_slice(&alice_summaries.body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["customer_id"], ids.customer_id.0.to_string());
+    assert_eq!(
+        rows[0]["invoice_count"], 2,
+        "the deleted invoice is left out"
+    );
+    assert_eq!(rows[0]["net_amount"], "1550.00");
+    assert_eq!(rows[0]["tax_amount"], "387.50");
+    assert_eq!(rows[0]["total_amount"], "1937.50");
+
+    let bob_unfiltered = router
+        .call(
+            &state,
+            Request::get("/api/customer-invoice-summaries").with_header(x_user.clone(), "bob"),
+        )
+        .await;
+    assert_eq!(bob_unfiltered.status, StatusCode::FORBIDDEN);
+
+    let q_json = serde_json::json!({ "filters": { "tenant_id": ids.tenant_id.0 } }).to_string();
+    let query = serde_urlencoded::to_string([("q", q_json)]).unwrap();
+    let bob_filtered = router
+        .call(
+            &state,
+            Request::get("/api/customer-invoice-summaries")
+                .with_query(query)
+                .with_header(x_user, "bob"),
+        )
+        .await;
+    assert_eq!(bob_filtered.status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&bob_filtered.body)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn dev_session_checks_global_and_tenant_permissions() {
     let _ = std::any::type_name::<DevSession>();

@@ -77,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/customers'");
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/invoice-rows'");
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/sellers'");
+    println!("  curl -H 'X-User: alice' 'http://{addr}/api/customer-invoice-summaries'");
 
     router.serve(AppState { db: pool }, listener).await?;
     Ok(())

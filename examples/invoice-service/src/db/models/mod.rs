@@ -1,4 +1,5 @@
 pub mod customer;
+pub mod customer_invoice_summary;
 pub mod invoice;
 pub mod invoice_row;
 pub mod seller;

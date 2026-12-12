@@ -99,4 +99,9 @@ pub struct Customer {
 impl Customer {
     pub const INVOICES: dbkit::Relation<Customer, super::invoice::Invoice> =
         super::invoice::Invoice::CUSTOMER.inverse("invoices", dbkit::Cardinality::Many);
+    pub const INVOICE_SUMMARY: dbkit::Relation<
+        Customer,
+        super::customer_invoice_summary::CustomerInvoiceSummary,
+    > = super::customer_invoice_summary::CustomerInvoiceSummary::CUSTOMER
+        .inverse("invoice_summary", dbkit::Cardinality::OptionalOne);
 }

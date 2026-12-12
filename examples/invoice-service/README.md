@@ -10,6 +10,9 @@ Demonstration of invoices in the app frame; not a production billing system.
   change with PostgreSQL triggers.
 - Provide `Customer`, `Seller`, `Invoice` and `InvoiceRow` models with dbkit
   query, insert, patch, delete and select derives.
+- Provide a read-only `CustomerInvoiceSummary` subquery model that aggregates
+  non-deleted invoice totals per customer, with relations both ways between a
+  summary and its customer.
 - Describe the customer and row relations and the schema constraints with
   dbkit annotations; dbkit records the joins but does not load them.
 - Expose the schema as `invoice_service::db::schema::SCHEMA`.

@@ -13,6 +13,7 @@ use httpkit::merge_route;
 use httpkit::patch_route;
 use httpkit::query_route;
 use invoice_service::db::models::customer::Customer;
+use invoice_service::db::models::customer_invoice_summary::CustomerInvoiceSummary;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::seller::Seller;
@@ -33,13 +34,22 @@ pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
         .add_model::<Invoice>()
         .add_model::<Customer>()
         .add_model::<InvoiceRow>()
-        .add_model::<Seller>();
+        .add_model::<Seller>()
+        .add_model::<CustomerInvoiceSummary>();
 
     Router::<WithCtx<Auth<DevSession>, AppState>>::new()
         .add_route(query_route::<Invoice>("/api/invoices").graph(graph.clone()))
         .add_route(query_route::<Customer>("/api/customers").graph(graph.clone()))
         .add_route(query_route::<InvoiceRow>("/api/invoice-rows").graph(graph.clone()))
-        .add_route(query_route::<Seller>("/api/sellers").graph(graph))
+        .add_route(query_route::<Seller>("/api/sellers").graph(graph.clone()))
+        .add_route(
+            query_route::<CustomerInvoiceSummary>("/api/customer-invoice-summaries")
+                .graph(graph)
+                // The model overrides the required permissions; this names the route's primary scope in the SDK.
+                .permission("invoice", "read")
+                // A subquery row carries no `#[db(tenant)]`, so the scope column is named explicitly.
+                .tenant_column(Some("tenant_id")),
+        )
         .add_route(insert_route::<Invoice>("/api/invoices"))
         .add_route(insert_route::<Customer>("/api/customers"))
         .add_route(insert_route::<InvoiceRow>("/api/invoice-rows"))

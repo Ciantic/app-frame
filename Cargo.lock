@@ -506,6 +506,7 @@ dependencies = [
  "invoice-service",
  "pgtest-server",
  "rust_decimal",
+ "serde",
  "serde_json",
  "serde_urlencoded",
  "sqlx",
