@@ -451,6 +451,53 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         _ => quote!(),
     };
 
+    let relations = if annotations.relations.is_empty() {
+        quote!()
+    } else {
+        let items: Vec<TokenStream2> = annotations
+            .relations
+            .iter()
+            .map(|rel| {
+                let const_name = format_ident!("{}", rel.name.to_ascii_uppercase());
+                let rel_name = &rel.name;
+                let target = &rel.target;
+                let card = match rel.cardinality {
+                    annotations::RelationCardinality::One => quote!(One),
+                    annotations::RelationCardinality::OptionalOne => quote!(OptionalOne),
+                    annotations::RelationCardinality::Many => quote!(Many),
+                };
+                let mut expr = match &rel.keys {
+                    annotations::RelationKeys::Explicit {
+                        local_key,
+                        target_key,
+                    } => quote! {
+                        ::dbkit::Relation::new(
+                            #rel_name,
+                            ::dbkit::Cardinality::#card,
+                            &[#(#local_key),*],
+                            &[#(#target_key),*],
+                        )
+                    },
+                    annotations::RelationKeys::Inverse(path) => quote! {
+                        #path.inverse(#rel_name, ::dbkit::Cardinality::#card)
+                    },
+                };
+                if !rel.includable {
+                    expr = quote!(#expr.with_includable(false));
+                }
+                quote! {
+                    pub const #const_name: ::dbkit::Relation<#name, #target> = #expr;
+                }
+            })
+            .collect();
+
+        quote! {
+            impl #name {
+                #(#items)*
+            }
+        }
+    };
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::dbkit::Model for #name #type_generics #where_clause {
@@ -466,6 +513,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         #columns
 
         #tenant_owned
+
+        #relations
     })
 }
 

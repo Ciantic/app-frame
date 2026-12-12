@@ -49,6 +49,18 @@ pub struct CustomerId(#[garde(skip)] pub Uuid);
 )]
 #[db(table = "customer")]
 #[db(unique(columns = [tenant_id, id]))]
+#[db(relation(
+    name = "invoices",
+    target = super::invoice::Invoice,
+    cardinality = many,
+    inverse = super::invoice::Invoice::CUSTOMER
+))]
+#[db(relation(
+    name = "invoice_summary",
+    target = super::customer_invoice_summary::CustomerInvoiceSummary,
+    cardinality = optional_one,
+    inverse = super::customer_invoice_summary::CustomerInvoiceSummary::CUSTOMER
+))]
 pub struct Customer {
     #[db(primary_key)]
     #[db(pgdefault = inherit)]
@@ -94,14 +106,4 @@ pub struct Customer {
     #[db(pgtype = "bigint")]
     #[db(pgdefault = "0")]
     pub version: i64,
-}
-
-impl Customer {
-    pub const INVOICES: dbkit::Relation<Customer, super::invoice::Invoice> =
-        super::invoice::Invoice::CUSTOMER.inverse("invoices", dbkit::Cardinality::Many);
-    pub const INVOICE_SUMMARY: dbkit::Relation<
-        Customer,
-        super::customer_invoice_summary::CustomerInvoiceSummary,
-    > = super::customer_invoice_summary::CustomerInvoiceSummary::CUSTOMER
-        .inverse("invoice_summary", dbkit::Cardinality::OptionalOne);
 }

@@ -1547,3 +1547,80 @@ fn query_route_spec_collects_reachable_entities_by_bfs() {
         dbkit::QueryRelationCardinality::One
     );
 }
+
+#[allow(dead_code)]
+#[derive(DbModel, DbSelect)]
+#[db(table = "graph_authors")]
+#[db(relation(
+    name = "books",
+    target = GraphBook,
+    cardinality = many,
+    local_key = id,
+    target_key = author_id
+))]
+#[db(relation(
+    name = "secret_books",
+    target = GraphBook,
+    cardinality = many,
+    local_key = id,
+    target_key = author_id,
+    includable = false
+))]
+struct GraphAuthor {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: Uuid,
+
+    #[db(pgtype = "text")]
+    name: String,
+}
+
+#[allow(dead_code)]
+#[derive(DbModel, DbSelect)]
+#[db(table = "graph_books")]
+#[db(relation(
+    name = "author",
+    target = GraphAuthor,
+    cardinality = one,
+    inverse = GraphAuthor::BOOKS
+))]
+struct GraphBook {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: Uuid,
+
+    #[db(pgtype = "uuid")]
+    author_id: Uuid,
+
+    #[db(pgtype = "text")]
+    title: String,
+}
+
+#[test]
+fn add_model_registers_cyclic_relations_and_respects_includable_false() {
+    let graph = dbkit::QueryGraph::new().add_model::<GraphAuthor>();
+
+    assert!(graph.find_table("graph_authors").is_some());
+    assert!(graph.find_table("graph_books").is_some());
+
+    let author_rels = graph.relations_from("graph_authors");
+    assert_eq!(author_rels.len(), 1);
+    assert_eq!(author_rels[0].name, "books");
+    assert!(!GraphAuthor::SECRET_BOOKS.includable);
+    assert!(
+        graph
+            .find_relation("graph_authors", "secret_books")
+            .is_none()
+    );
+
+    let book_rels = graph.relations_from("graph_books");
+    assert_eq!(book_rels.len(), 1);
+    assert_eq!(book_rels[0].name, "author");
+    assert_eq!(book_rels[0].dst_table, "graph_authors");
+
+    let dup = graph.add_relation(GraphAuthor::BOOKS);
+    assert!(matches!(
+        dup,
+        Err(dbkit::query::Error::InvalidRelation { .. })
+    ));
+}

@@ -10,7 +10,6 @@ use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
-use invoice_service::db::query_graph;
 use pgtest_server::PgtestServer;
 use sqlx::PgPool;
 
@@ -62,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         None => PgtestServer::start().await.database().await,
     };
     let ids = mockdata::setup_db(&pool).await?;
-    let graph = query_graph();
+    let graph = dbkit::QueryGraph::new().add_model::<Invoice>();
     let limits = QueryLimits::default();
 
     let ic = Invoice::columns();

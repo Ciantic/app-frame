@@ -1,6 +1,5 @@
 use crate::auth::DevHeaderAuthenticator;
 use crate::auth::DevSession;
-use dbkit::QueryGraph;
 use httpkit::Auth;
 use httpkit::Router;
 use httpkit::Stateful;
@@ -30,21 +29,14 @@ pub fn health() -> &'static str {
 }
 
 pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
-    let graph = QueryGraph::new()
-        .add_model::<Invoice>()
-        .add_model::<Customer>()
-        .add_model::<InvoiceRow>()
-        .add_model::<Seller>()
-        .add_model::<CustomerInvoiceSummary>();
-
     Router::<WithCtx<Auth<DevSession>, AppState>>::new()
-        .add_route(query_route::<Invoice>("/api/invoices").graph(graph.clone()))
-        .add_route(query_route::<Customer>("/api/customers").graph(graph.clone()))
-        .add_route(query_route::<InvoiceRow>("/api/invoice-rows").graph(graph.clone()))
-        .add_route(query_route::<Seller>("/api/sellers").graph(graph.clone()))
-        .add_route(
-            query_route::<CustomerInvoiceSummary>("/api/customer-invoice-summaries").graph(graph),
-        )
+        .add_route(query_route::<Invoice>("/api/invoices"))
+        .add_route(query_route::<Customer>("/api/customers"))
+        .add_route(query_route::<InvoiceRow>("/api/invoice-rows"))
+        .add_route(query_route::<Seller>("/api/sellers"))
+        .add_route(query_route::<CustomerInvoiceSummary>(
+            "/api/customer-invoice-summaries",
+        ))
         .add_route(insert_route::<Invoice>("/api/invoices"))
         .add_route(insert_route::<Customer>("/api/customers"))
         .add_route(insert_route::<InvoiceRow>("/api/invoice-rows"))

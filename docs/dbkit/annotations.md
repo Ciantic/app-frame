@@ -89,6 +89,8 @@ role-annotated fields never are.
   scalar field of a table row, repeatable; `#[db(unique)]` on a field,
   `#[db(unique(columns = [...]))]` and `#[db(index(columns = [...]))]` on a
   table row.
+- `#[db(relation(...))]` on a table row or subquery, repeatable; generates
+  `Model::{NAME}` and registers includable edges in `QueryGraph::add_model`.
 - `#[db(pgtype = "...")]` on every field that is not `#[db(flatten)]`,
   unless the field type implements `dbkit::DbType`, exactly once.
 - `#[db(pgdefault = "...")]` on a field, at most once.
@@ -624,6 +626,43 @@ pub customer_id: Option<CustomerId>,
   the target type; PostgreSQL enforces that.
 - The schema test compares the declared columns, target and actions with
   `pg_constraint` in both directions.
+
+## `relation`
+
+Declares a `dbkit::Relation` constant on the model (`Model::{NAME}`) and
+registers includable edges automatically when `DbSelect` and
+`QueryGraph::add_model::<Model>()` are used.
+
+```rust
+#[db(relation(
+    name = "customer",
+    target = Customer,
+    cardinality = optional_one,
+    local_key = [tenant_id, customer_id],
+    target_key = [tenant_id, id]
+))]
+```
+
+```rust
+#[db(relation(
+    name = "invoices",
+    target = super::invoice::Invoice,
+    cardinality = many,
+    inverse = super::invoice::Invoice::CUSTOMER
+))]
+```
+
+- Legal on: a table row or subquery struct, repeatable. Not legal on a fragment.
+- `name` is required (lowercase ASCII snake_case); the generated constant is
+  uppercased (`customer` -> `Model::CUSTOMER`).
+- `target` (target model type path) and `cardinality` (`one`, `optional_one`, or
+  `many`) are required.
+- Join keys are specified either with `local_key` and `target_key` (single
+  identifier or `[col1, col2]` list of equal length) or with `inverse =
+  Path::CONST` (swapping the referenced relation's keys).
+- `includable` is optional (`true` by default). Setting `includable = false`
+  still generates the constant for typed queries/projections, without
+  registering the edge in `QueryGraph`.
 
 ## `pg_virtual`
 

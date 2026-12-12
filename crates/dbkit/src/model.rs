@@ -533,6 +533,9 @@ pub trait DbType {
 pub trait Selectable: Model {
     /// The struct a projected row decodes into.
     type Select: crate::SelectRow + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin;
+
+    /// Registers this model's declared includable relations into `graph`.
+    fn register_relations(_graph: &mut crate::QueryGraph) {}
 }
 
 /// A row type of one table, the rows one query produces, or a group of columns embedded in a table or a subquery.

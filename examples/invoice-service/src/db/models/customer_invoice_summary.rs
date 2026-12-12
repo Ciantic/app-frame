@@ -24,6 +24,13 @@ GROUP BY i."tenant_id", i."customer_id"
 "#)]
 #[db(tiebreaker = [tenant_id, customer_id])]
 #[db(query_permission("invoice:read", "customer:read"))]
+#[db(relation(
+    name = "customer",
+    target = Customer,
+    cardinality = one,
+    local_key = [tenant_id, customer_id],
+    target_key = [tenant_id, id]
+))]
 pub struct CustomerInvoiceSummary {
     #[db(tenant)]
     #[db(query_ops(eq, any))]
@@ -46,13 +53,4 @@ pub struct CustomerInvoiceSummary {
     #[db(query_ops(eq, gt, gte, lt, lte, between))]
     #[db(orderable)]
     pub total_amount: Money,
-}
-
-impl CustomerInvoiceSummary {
-    pub const CUSTOMER: dbkit::Relation<CustomerInvoiceSummary, Customer> = dbkit::Relation::new(
-        "customer",
-        dbkit::Cardinality::One,
-        &["tenant_id", "customer_id"],
-        &["tenant_id", "id"],
-    );
 }

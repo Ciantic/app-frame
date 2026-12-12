@@ -214,6 +214,34 @@ async fn customer_invoice_summary_route_aggregates_and_scopes_by_tenant() {
     );
 }
 
+#[tokio::test]
+async fn invoice_route_includes_customer_and_rows_from_model_relations() {
+    let (router, state, ids) = setup().await;
+    let q_json = serde_json::json!({
+        "select": ["id", "number"],
+        "filters": { "id": ids.invoice1_id.0 },
+        "include": {
+            "customer": { "select": ["name"] },
+            "rows": { "select": ["description", "total_amount"] }
+        }
+    })
+    .to_string();
+    let query = serde_urlencoded::to_string([("q", q_json)]).unwrap();
+    let res = router
+        .call(
+            &state,
+            Request::get("/api/invoices")
+                .with_query(query)
+                .with_header(header::HeaderName::from_static("x-user"), "alice"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let rows: Vec<Value> = serde_json::from_slice(&res.body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["customer"]["name"], "Nordic Widgets Oy");
+    assert_eq!(rows[0]["rows"].as_array().unwrap().len(), 3);
+}
+
 #[test]
 fn dev_session_checks_global_and_tenant_permissions() {
     let _ = std::any::type_name::<DevSession>();

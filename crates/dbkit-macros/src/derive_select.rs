@@ -69,6 +69,27 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         quote!(#(#emptiness)&&* && self.included.is_empty())
     };
 
+    let register_relations: Vec<TokenStream> = annotations
+        .relations
+        .iter()
+        .filter(|rel| rel.includable)
+        .map(|rel| {
+            let const_name = format_ident!("{}", rel.name.to_ascii_uppercase());
+            quote! {
+                graph.register_relation(Self::#const_name);
+            }
+        })
+        .collect();
+    let register_fn = if register_relations.is_empty() {
+        quote!()
+    } else {
+        quote! {
+            fn register_relations(graph: &mut ::dbkit::QueryGraph) {
+                #(#register_relations)*
+            }
+        }
+    };
+
     Ok(quote! {
         #[doc = #doc]
         #[derive(
@@ -116,6 +137,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         impl ::dbkit::Selectable for #name {
             type Select = #select;
+
+            #register_fn
         }
     })
 }

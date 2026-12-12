@@ -53,6 +53,20 @@ pub struct InvoiceId(#[garde(skip)] pub Uuid);
 #[db(table = "invoice")]
 #[db(unique(columns = [tenant_id, id]))]
 #[db(index(columns = [customer_id]))]
+#[db(relation(
+    name = "customer",
+    target = Customer,
+    cardinality = optional_one,
+    local_key = [tenant_id, customer_id],
+    target_key = [tenant_id, id]
+))]
+#[db(relation(
+    name = "rows",
+    target = InvoiceRow,
+    cardinality = many,
+    local_key = [tenant_id, id],
+    target_key = [tenant_id, invoice_id]
+))]
 pub struct Invoice {
     #[db(primary_key)]
     #[db(pgdefault = inherit)]
@@ -140,19 +154,4 @@ end;"#
     #[db(pgtype = "bigint")]
     #[db(pgdefault = "0")]
     pub version: i64,
-}
-
-impl Invoice {
-    pub const CUSTOMER: dbkit::Relation<Invoice, Customer> = dbkit::Relation::new(
-        "customer",
-        dbkit::Cardinality::OptionalOne,
-        &["tenant_id", "customer_id"],
-        &["tenant_id", "id"],
-    );
-    pub const ROWS: dbkit::Relation<Invoice, InvoiceRow> = dbkit::Relation::new(
-        "rows",
-        dbkit::Cardinality::Many,
-        &["tenant_id", "id"],
-        &["tenant_id", "invoice_id"],
-    );
 }

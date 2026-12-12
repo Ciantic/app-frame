@@ -117,6 +117,34 @@ pub struct Annotations {
     pub tiebreaker: Option<Vec<String>>,
     /// Optional `scope:action` query permission overrides, from `#[db(query_permission(...))]`.
     pub query_permissions: Vec<String>,
+    /// Relation declarations in declaration order, from `#[db(relation(...))]`.
+    pub relations: Vec<RelationAnnotation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationCardinality {
+    One,
+    OptionalOne,
+    Many,
+}
+
+#[derive(Clone, Debug)]
+pub enum RelationKeys {
+    Explicit {
+        local_key: Vec<String>,
+        target_key: Vec<String>,
+    },
+    Inverse(syn::ExprPath),
+}
+
+#[derive(Clone, Debug)]
+pub struct RelationAnnotation {
+    pub name: String,
+    pub target: syn::TypePath,
+    pub cardinality: RelationCardinality,
+    pub keys: RelationKeys,
+    pub includable: bool,
+    pub span: proc_macro2::Span,
 }
 
 /// When a trigger fires, from `timing = before` or `timing = after`.
@@ -342,6 +370,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let mut index_inputs = Vec::new();
     let mut tiebreaker: Option<Vec<String>> = None;
     let mut query_permissions = Vec::new();
+    let mut relations = Vec::new();
     let shape = shape(
         &input.attrs,
         input.span(),
@@ -350,6 +379,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         &mut index_inputs,
         &mut tiebreaker,
         &mut query_permissions,
+        &mut relations,
         &mut errors,
     );
     let fragment = matches!(shape, Some(Shape::Fragment));
@@ -728,6 +758,36 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             "`#[db(query_permission)]` is not legal on a fragment",
         ));
     }
+    if fragment && !relations.is_empty() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "`#[db(relation)]` is not legal on a fragment",
+        ));
+    }
+    let mut seen_relations = Vec::new();
+    for relation in &relations {
+        if seen_relations.contains(&relation.name) {
+            errors.push(syn::Error::new(
+                relation.span,
+                format!("duplicate `relation` `{}`", relation.name),
+            ));
+        } else {
+            seen_relations.push(relation.name.clone());
+        }
+        if let RelationKeys::Explicit { local_key, .. } = &relation.keys {
+            for column in local_key {
+                if !is_scalar_column(&columns, column) {
+                    errors.push(syn::Error::new(
+                        relation.span,
+                        format!(
+                            "`relation` `{}` `local_key` column `{column}` is not a scalar column",
+                            relation.name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     if let Some(tb) = &tiebreaker {
         let mut seen = Vec::new();
         for column in tb {
@@ -768,6 +828,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         indexes,
         tiebreaker,
         query_permissions,
+        relations,
     })
 }
 
@@ -856,6 +917,7 @@ fn shape(
     indexes: &mut Vec<IndexInput>,
     tiebreaker: &mut Option<Vec<String>>,
     query_permissions: &mut Vec<String>,
+    relations: &mut Vec<RelationAnnotation>,
     errors: &mut Vec<syn::Error>,
 ) -> Option<Shape> {
     let mut shape = None;
@@ -959,10 +1021,13 @@ fn shape(
                     }
                     query_permissions.push(perm);
                 }
+            } else if meta.path.is_ident("relation") {
+                relations.push(parse_relation(meta)?);
             } else {
                 return Err(meta.error(
                     "unknown attribute; the struct accepts `table`, `subquery`, `fragment`, \
-                     `pg_trigger`, `unique`, `index`, `tiebreaker` or `query_permission`",
+                     `pg_trigger`, `unique`, `index`, `tiebreaker`, `query_permission` or \
+                     `relation`",
                 ));
             }
 
@@ -1644,6 +1709,137 @@ fn is(ty: &Type, name: &str) -> bool {
 /// A field or column name without a raw-identifier prefix.
 fn plain_name(name: &Ident) -> String {
     name.to_string().trim_start_matches("r#").to_owned()
+}
+
+fn is_snake_case_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn parse_relation(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<RelationAnnotation> {
+    let span = meta.path.span();
+    let mut name: Option<String> = None;
+    let mut target: Option<syn::TypePath> = None;
+    let mut cardinality: Option<RelationCardinality> = None;
+    let mut local_key: Option<Vec<String>> = None;
+    let mut target_key: Option<Vec<String>> = None;
+    let mut inverse: Option<syn::ExprPath> = None;
+    let mut includable: Option<bool> = None;
+
+    meta.parse_nested_meta(|option| {
+        if option.path.is_ident("name") {
+            if name.is_some() {
+                return Err(option.error("duplicate `relation` `name`"));
+            }
+            let value: LitStr = option.value()?.parse()?;
+            let s = value.value();
+            if !is_snake_case_name(&s) {
+                return Err(syn::Error::new(
+                    value.span(),
+                    format!("invalid `relation` `name` `{s}`; expected lowercase ASCII snake_case"),
+                ));
+            }
+            name = Some(s);
+        } else if option.path.is_ident("target") {
+            if target.is_some() {
+                return Err(option.error("duplicate `relation` `target`"));
+            }
+            target = Some(option.value()?.parse()?);
+        } else if option.path.is_ident("cardinality") {
+            if cardinality.is_some() {
+                return Err(option.error("duplicate `relation` `cardinality`"));
+            }
+            let ident: Ident = option.value()?.parse()?;
+            let parsed = match ident.to_string().as_str() {
+                "one" => RelationCardinality::One,
+                "optional_one" => RelationCardinality::OptionalOne,
+                "many" => RelationCardinality::Many,
+                other => {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "invalid `relation` `cardinality` `{other}`; expected `one`, \
+                             `optional_one` or `many`"
+                        ),
+                    ));
+                }
+            };
+            cardinality = Some(parsed);
+        } else if option.path.is_ident("local_key") {
+            if local_key.is_some() {
+                return Err(option.error("duplicate `relation` `local_key`"));
+            }
+            local_key = Some(parse_key_list(option.value()?)?);
+        } else if option.path.is_ident("target_key") {
+            if target_key.is_some() {
+                return Err(option.error("duplicate `relation` `target_key`"));
+            }
+            target_key = Some(parse_key_list(option.value()?)?);
+        } else if option.path.is_ident("inverse") {
+            if inverse.is_some() {
+                return Err(option.error("duplicate `relation` `inverse`"));
+            }
+            inverse = Some(option.value()?.parse()?);
+        } else if option.path.is_ident("includable") {
+            if includable.is_some() {
+                return Err(option.error("duplicate `relation` `includable`"));
+            }
+            let value: syn::LitBool = option.value()?.parse()?;
+            includable = Some(value.value);
+        } else {
+            return Err(option.error(
+                "unknown `relation` option; expected `name`, `target`, `cardinality`, \
+                 `local_key`, `target_key`, `inverse` or `includable`",
+            ));
+        }
+        Ok(())
+    })?;
+
+    let name = name.ok_or_else(|| meta.error("`relation` requires `name = \"...\"`"))?;
+    let target = target.ok_or_else(|| meta.error("`relation` requires `target = ...`"))?;
+    let cardinality =
+        cardinality.ok_or_else(|| meta.error("`relation` requires `cardinality = ...`"))?;
+
+    let keys = match (inverse, local_key, target_key) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+            return Err(
+                meta.error("`relation` cannot combine `inverse` with `local_key` or `target_key`")
+            );
+        }
+        (Some(path), None, None) => RelationKeys::Inverse(path),
+        (None, Some(local), Some(target_cols)) => {
+            if local.len() != target_cols.len() {
+                return Err(meta.error(
+                    "`relation` `local_key` and `target_key` must have the same number of columns",
+                ));
+            }
+            RelationKeys::Explicit {
+                local_key: local,
+                target_key: target_cols,
+            }
+        }
+        (None, Some(_), None) | (None, None, Some(_)) => {
+            return Err(meta.error("`relation` requires both `local_key` and `target_key`"));
+        }
+        (None, None, None) => {
+            return Err(meta.error(
+                "`relation` requires either `inverse = ...` or both `local_key` and `target_key`",
+            ));
+        }
+    };
+
+    Ok(RelationAnnotation {
+        name,
+        target,
+        cardinality,
+        keys,
+        includable: includable.unwrap_or(true),
+        span,
+    })
 }
 
 /// Whether `name` is a scalar column of the model.

@@ -86,7 +86,6 @@ pub use query::Combinator;
 pub use query::Filter;
 pub use query::GraphRelation;
 pub use query::GraphTable;
-pub use query::HasQueryGraph;
 pub use query::IntoColumns;
 pub use query::JoinKeyVal;
 pub use query::Operand;

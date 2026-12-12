@@ -13,7 +13,6 @@ use invoice_service::db::primitives::email_address::EmailAddress;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
 use invoice_service::db::primitives::tax_rate::TaxRate;
-use invoice_service::db::query_graph;
 use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
 use rust_decimal::Decimal;
@@ -205,7 +204,7 @@ async fn summary_orders_by_aggregates_with_the_declared_tiebreaker() {
 #[tokio::test]
 async fn summary_relates_to_its_customer_both_ways() {
     let (db, tenant, _, _) = seeded().await;
-    let graph = query_graph();
+    let graph = dbkit::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
     let limits = QueryLimits::default();
 
     let summary_columns = CustomerInvoiceSummary::columns();

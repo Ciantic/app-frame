@@ -36,7 +36,6 @@ pub use filter::RawGroup;
 pub use filter::RawLeaf;
 pub use graph::GraphRelation;
 pub use graph::GraphTable;
-pub use graph::HasQueryGraph;
 pub use graph::QueryGraph;
 pub use order::OrderDirection;
 pub use order::OrderTerm;

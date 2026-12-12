@@ -96,16 +96,16 @@ impl QueryGraph {
             .collect()
     }
 
-    /// Registers a `Queryable + Selectable` model in the graph if not already present.
+    /// Registers a `Queryable + Selectable` model and its reachable relations in the graph.
     pub fn add_model<M: Queryable + Selectable>(mut self) -> Self
     where
         M::Select: serde::Serialize,
     {
-        self.add_table_if_missing::<M>();
+        self.register_model::<M>();
         self
     }
 
-    fn add_table_if_missing<M: Queryable + Selectable>(&mut self)
+    fn register_model<M: Queryable + Selectable>(&mut self)
     where
         M::Select: serde::Serialize,
     {
@@ -125,13 +125,13 @@ impl QueryGraph {
                 Ok(serde_json::to_value(select).expect("SelectRow serializes"))
             },
         });
+        M::register_relations(self);
     }
 
-    /// Registers an includable `Relation<Src, Dst>` after validating join keys and duplicate names.
-    pub fn add_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
-        mut self,
+    fn insert_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
+        &mut self,
         rel: Relation<Src, Dst>,
-    ) -> Result<Self, Error>
+    ) -> Result<(), Error>
     where
         Src::Select: serde::Serialize,
         Dst::Select: serde::Serialize,
@@ -185,8 +185,6 @@ impl QueryGraph {
             });
         }
 
-        self.add_table_if_missing::<Src>();
-        self.add_table_if_missing::<Dst>();
         self.relations.push(GraphRelation {
             src_table: src_name,
             dst_table: dst_name,
@@ -195,6 +193,40 @@ impl QueryGraph {
             local_key: rel.local_key,
             target_key: rel.target_key,
         });
+        self.register_model::<Src>();
+        self.register_model::<Dst>();
+        Ok(())
+    }
+
+    /// Registers an includable `Relation<Src, Dst>` idempotently, panicking if the edge is invalid.
+    pub fn register_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
+        &mut self,
+        rel: Relation<Src, Dst>,
+    ) where
+        Src::Select: serde::Serialize,
+        Dst::Select: serde::Serialize,
+    {
+        if !rel.includable {
+            return;
+        }
+        let src_name = source_name_of::<Src>(Src::meta());
+        if self.find_relation(src_name, rel.name).is_some() {
+            return;
+        }
+        self.insert_relation(rel)
+            .unwrap_or_else(|error| panic!("invalid QueryGraph relation: {error}"));
+    }
+
+    /// Registers an includable `Relation<Src, Dst>` after validating join keys and duplicate names.
+    pub fn add_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
+        mut self,
+        rel: Relation<Src, Dst>,
+    ) -> Result<Self, Error>
+    where
+        Src::Select: serde::Serialize,
+        Dst::Select: serde::Serialize,
+    {
+        self.insert_relation(rel)?;
         Ok(self)
     }
 
@@ -217,9 +249,4 @@ pub(crate) fn source_name_of<M: Queryable>(meta: Meta) -> &'static str {
         Meta::Table(table) => table.table,
         Meta::SubQuery(_) | Meta::Fragment(_) => M::ENTITY_NAME,
     }
-}
-
-/// Service-level default `QueryGraph` for a root `Queryable` model `M`.
-pub trait HasQueryGraph: Queryable {
-    fn query_graph() -> QueryGraph;
 }
