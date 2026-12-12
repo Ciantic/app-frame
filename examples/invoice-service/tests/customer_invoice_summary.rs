@@ -136,6 +136,7 @@ fn summary_declares_its_order_and_permissions() {
     let meta = CustomerInvoiceSummary::meta();
     let subquery = meta.subquery().expect("a subquery model");
 
+    assert_eq!(meta.tenant(), Some("tenant_id"));
     assert_eq!(subquery.tiebreaker, &["tenant_id", "customer_id"][..]);
     assert_eq!(
         subquery.query_permissions,

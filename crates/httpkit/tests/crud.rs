@@ -147,6 +147,31 @@ async fn the_full_router_builds_with_metadata() {
     assert!(query_route_spec.find_entity("Widget").is_some());
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbSelect)]
+#[db(table = "gadget")]
+#[db(query_permission("gadget:read", "widget:read"))]
+struct Gadget {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: WidgetId,
+
+    #[db(tenant)]
+    #[db(pgtype = "uuid")]
+    tenant_id: TenantId,
+}
+
+#[test]
+fn a_query_permission_override_is_what_the_route_declares() {
+    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Gadget>("/gadgets"))
+        .with_middleware(authenticate(HeaderAuth));
+
+    assert_eq!(
+        router.routes()[0].metadata.tenant_permissions,
+        vec!["gadget:read", "widget:read"]
+    );
+}
+
 #[tokio::test]
 async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or_forbidden() {
     let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()

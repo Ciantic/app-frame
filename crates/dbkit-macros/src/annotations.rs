@@ -477,10 +477,11 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                 "a fragment cannot carry `#[db(...)]` roles",
             ));
         }
-        if subquery && !field_roles.is_empty() {
+        let only_tenant_role = field_roles.len() == 1 && field_roles[0] == Role::Tenant;
+        if subquery && !field_roles.is_empty() && !only_tenant_role {
             errors.push(syn::Error::new(
                 field.span(),
-                "a subquery cannot carry `#[db(...)]` roles",
+                "a subquery can carry only the `tenant` role, because its rows are read-only",
             ));
         }
         if field_roles.contains(&Role::Tenant) && annotations.pg_default.is_some() {
@@ -2375,8 +2376,30 @@ mod tests {
         );
 
         assert!(
-            message.contains("a subquery cannot carry `#[db(...)]` roles"),
+            message.contains("a subquery can carry only the `tenant` role"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn reads_a_tenant_role_in_a_subquery() {
+        let model = parse_model(
+            r#"
+            #[db(subquery = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id")]
+            struct WidgetSummary {
+                #[db(tenant, pgtype = "uuid")]
+                tenant_id: TenantId,
+                #[db(pgtype = "bigint")]
+                total: i64,
+            }
+        "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            model.tenant.unwrap().to_string(),
+            "tenant_id",
+            "a subquery may scope its rows by tenant"
         );
     }
 

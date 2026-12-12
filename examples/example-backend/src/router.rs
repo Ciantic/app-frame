@@ -43,12 +43,7 @@ pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
         .add_route(query_route::<InvoiceRow>("/api/invoice-rows").graph(graph.clone()))
         .add_route(query_route::<Seller>("/api/sellers").graph(graph.clone()))
         .add_route(
-            query_route::<CustomerInvoiceSummary>("/api/customer-invoice-summaries")
-                .graph(graph)
-                // The model overrides the required permissions; this names the route's primary scope in the SDK.
-                .permission("invoice", "read")
-                // A subquery row carries no `#[db(tenant)]`, so the scope column is named explicitly.
-                .tenant_column(Some("tenant_id")),
+            query_route::<CustomerInvoiceSummary>("/api/customer-invoice-summaries").graph(graph),
         )
         .add_route(insert_route::<Invoice>("/api/invoices"))
         .add_route(insert_route::<Customer>("/api/customers"))

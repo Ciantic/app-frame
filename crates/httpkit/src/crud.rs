@@ -168,11 +168,22 @@ where
                     .unwrap_or_else(|| format!("query{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
-                let perm = format!("{scope}:{action}");
-                if tenant_column.is_some() {
-                    meta.add_tenant_permission(perm);
+                // A model-level override decides authorization, so declare it rather than the builder's default scope.
+                if M::meta().query_permissions().is_empty() {
+                    let perm = format!("{scope}:{action}");
+                    if tenant_column.is_some() {
+                        meta.add_tenant_permission(perm);
+                    } else {
+                        meta.add_permission(perm);
+                    }
                 } else {
-                    meta.add_permission(perm);
+                    for perm in M::meta().query_permissions() {
+                        if tenant_column.is_some() {
+                            meta.add_tenant_permission((*perm).to_owned());
+                        } else {
+                            meta.add_permission((*perm).to_owned());
+                        }
+                    }
                 }
                 meta.extra_schemas.extend(spec.all_schema_exprs());
                 meta.query_route = Some(spec);

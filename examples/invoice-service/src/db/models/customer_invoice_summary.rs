@@ -25,6 +25,7 @@ GROUP BY i."tenant_id", i."customer_id"
 #[db(tiebreaker = [tenant_id, customer_id])]
 #[db(query_permission("invoice:read", "customer:read"))]
 pub struct CustomerInvoiceSummary {
+    #[db(tenant)]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
 

@@ -165,7 +165,8 @@ Makes the struct's rows the output of a query, read as if they were a table.
 - The SQL carries no bound parameters: the builder numbers its own filters
   from `$1`, so a placeholder in the annotation would collide.
 - The struct declares the columns the query returns. It has no primary key,
-  version or audit columns, and role annotations are rejected.
+  version or audit columns; only the [`tenant`](#tenant) role is accepted, so
+  the HTTP layer can scope the query by tenant.
 - `pgtype`, `query_ops` and `orderable` per field work as usual.
 - A subquery row is read-only: `#[derive(DbPatch)]` rejects it.
 - A subquery cannot have generic parameters, because the metadata cache is one
@@ -492,15 +493,18 @@ Marks the modification timestamp.
 
 Marks the tenant ownership column.
 
-- Legal on: one field of a table row, optional; not on a fragment or a
-  subquery.
+- Legal on: one field of a table row or a subquery row, optional; not on a
+  fragment.
 - The field must not be `Option` and must not have a default, so every write
   states its tenant explicitly.
+- On a subquery row there are no write inputs; the column only tells the HTTP
+  layer which filter scopes the query, so `query_route` needs no
+  `tenant_column` override.
 - The field may also carry `#[db(primary_key)]`. In that case the primary key
   predicate already constrains the tenant and the patch and delete renderers
   do not add it again.
-- `TableMeta::tenant` records the column name, and `#[derive(DbModel)]`
-  implements `dbkit::TenantOwned` with `TENANT_COLUMN`.
+- `TableMeta::tenant` and `SubQuery::tenant` record the column name, and
+  `#[derive(DbModel)]` implements `dbkit::TenantOwned` with `TENANT_COLUMN`.
 - The insert input keeps the tenant column as a required plain field.
 - The patch input makes it a required plain field, like the primary key and
   version; it is not `Patch<T>` and cannot be changed. The renderer adds
@@ -701,7 +705,8 @@ Every rule below produces a compile error.
 - A subquery must not end with a semicolon.
 - A table or a subquery must not have generic parameters.
 - A table row must declare `primary_key` at least once; a subquery and a
-  fragment must not carry it or any other role.
+  fragment must not carry it. A subquery accepts only the `tenant` role, and a
+  fragment accepts no role.
 - `DbPatch` and `DbInsert` cannot be derived for a subquery row.
 - Every field that is not `#[db(flatten)]` must carry
   `#[db(pgtype = "...")]` or have a type that implements `dbkit::DbType`.
@@ -796,7 +801,7 @@ For reference when reading a compile failure:
 - `` duplicate `#[db(fragment)]` ``
 - `` `table`, `subquery` and `fragment` are mutually exclusive ``
 - `` `DbModel` on a table or a subquery cannot have generic parameters; ... ``
-- `` a subquery cannot carry `#[db(...)]` roles ``
+- `` a subquery can carry only the `tenant` role, because its rows are read-only ``
 - `` `DbPatch` cannot be derived for a `#[db(subquery = "...")]` struct; a subquery is read-only ``
 - ``unknown attribute; expected `primary_key`, `version`, `created_at`,
   `updated_at`, `tenant`, `flatten`, `pgtype`, `pgdefault`, `query_ops`,

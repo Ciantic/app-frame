@@ -5,6 +5,7 @@ use dbkit::DbType;
 use dbkit::FilterOperator;
 use dbkit::Model;
 use dbkit::TableMeta;
+use dbkit::TenantOwned;
 use std::sync::LazyLock;
 use uuid::Uuid;
 
@@ -47,9 +48,13 @@ struct WidgetLog {
 
 /// A read-only row source that is a query rather than a table.
 #[derive(DbModel)]
-#[db(subquery = "SELECT status, total FROM orders WHERE vip")]
+#[db(subquery = "SELECT tenant_id, status, total FROM orders WHERE vip")]
 #[expect(dead_code, reason = "the fields exist only to derive the row metadata")]
 struct VipOrders {
+    #[db(tenant)]
+    #[db(pgtype = "uuid")]
+    #[db(query_ops(eq, any))]
+    tenant_id: Uuid,
     #[db(pgtype = "varchar(20)")]
     #[db(query_ops(eq))]
     status: String,
@@ -447,14 +452,19 @@ fn subquery_metadata_has_sql_and_no_table() {
     let subquery = meta.subquery().expect("a subquery");
 
     assert_eq!(meta.table(), None);
-    assert_eq!(subquery.sql, "SELECT status, total FROM orders WHERE vip");
+    assert_eq!(
+        subquery.sql,
+        "SELECT tenant_id, status, total FROM orders WHERE vip"
+    );
     assert_eq!(
         meta.columns()
             .iter()
             .map(|column| column.name())
             .collect::<Vec<_>>(),
-        ["status", "total"]
+        ["tenant_id", "status", "total"]
     );
+    assert_eq!(meta.tenant(), Some("tenant_id"));
+    assert_eq!(VipOrders::TENANT_COLUMN, "tenant_id");
 }
 
 #[test]

@@ -185,6 +185,16 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 .iter()
                 .map(String::as_str)
                 .collect();
+            let tenant = match &annotations.tenant {
+                Some(tenant) => {
+                    let column = syn::LitStr::new(
+                        tenant.to_string().trim_start_matches("r#"),
+                        tenant.span(),
+                    );
+                    quote!(::core::option::Option::Some(#column))
+                }
+                None => quote!(::core::option::Option::None),
+            };
 
             quote! {
                 static META: ::std::sync::OnceLock<::dbkit::SubQuery> =
@@ -200,6 +210,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
                         tiebreaker: &[#(#tiebreaker),*],
                         query_permissions: &[#(#query_permissions),*],
+                        tenant: #tenant,
                     }
                 }))
             }
@@ -398,7 +409,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let columns = derive_columns::expand(input, &annotations)?;
     let keys = derive_keys::expand(input, &annotations)?;
     let tenant_owned = match (&annotations.shape, &annotations.tenant) {
-        (annotations::Shape::Table(_), Some(tenant)) => {
+        (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
             let column =
                 syn::LitStr::new(tenant.to_string().trim_start_matches("r#"), tenant.span());
             let tenant_filterable = annotations.columns.iter().any(|col| match col {
