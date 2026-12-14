@@ -1,3 +1,4 @@
+use dbkit::Db;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceDelete;
 use invoice_service::db::models::invoice::InvoiceId;
@@ -15,7 +16,6 @@ use invoice_service::db::primitives::unit::Unit;
 use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
 use rust_decimal::Decimal;
-use sqlx::PgPool;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
@@ -23,13 +23,13 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn ensure_tenant(db: &PgPool, id: TenantId) {
+async fn ensure_tenant(db: &Db, id: TenantId) {
     sqlx::query(
         r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
     )
@@ -40,7 +40,7 @@ async fn ensure_tenant(db: &PgPool, id: TenantId) {
     .unwrap();
 }
 
-async fn invoice(db: &PgPool, id: InvoiceId) -> Invoice {
+async fn invoice(db: &Db, id: InvoiceId) -> Invoice {
     Invoice::query()
         .filters([Invoice::columns().id.eq(id)])
         .build()
@@ -50,7 +50,7 @@ async fn invoice(db: &PgPool, id: InvoiceId) -> Invoice {
         .unwrap()
 }
 
-async fn invoice_row(db: &PgPool, id: InvoiceRowId) -> InvoiceRow {
+async fn invoice_row(db: &Db, id: InvoiceRowId) -> InvoiceRow {
     InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(id)])
         .build()

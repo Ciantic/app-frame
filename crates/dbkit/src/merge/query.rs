@@ -1,5 +1,6 @@
 //! Full-record upsert via PostgreSQL 17+ `MERGE ... USING unnest(...) ... RETURNING merge_action(), ...`.
 
+use crate::Db;
 use crate::Meta;
 use crate::Model;
 use crate::TableMeta;
@@ -11,11 +12,9 @@ use crate::batch::key_string;
 use crate::query::render::push_identifier;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::Acquire;
 use sqlx::Arguments;
 use sqlx::AssertSqlSafe;
 use sqlx::FromRow;
-use sqlx::Postgres;
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgRow;
@@ -188,13 +187,7 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
-    pub async fn execute<'c, A>(
-        self,
-        acquirer: A,
-    ) -> Result<Vec<MergeOutcome<P::Result>>, MergeError>
-    where
-        A: Acquire<'c, Database = Postgres>,
-    {
+    pub async fn execute(self, db: &Db) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
         let meta = table_meta::<P>()?;
         let rendered = self.render()?;
         let expected_keys: Vec<String> = self
@@ -202,45 +195,28 @@ impl<P: MergeRow> MergeQuery<P> {
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(
-            acquirer,
-            meta,
-            &self.entries,
-            rendered,
-            &expected_keys,
-            |row| {
-                let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
-                let action = MergeAction::from_sql_str(&raw_action)
-                    .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-                let res = P::Result::from_row(row)?;
-                let key = key_string(&P::key_from_result(&res));
-                Ok((key, MergeOutcome { action, value: res }))
-            },
-        )
+        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
+            let action = MergeAction::from_sql_str(&raw_action)
+                .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+            let res = P::Result::from_row(row)?;
+            let key = key_string(&P::key_from_result(&res));
+            Ok((key, MergeOutcome { action, value: res }))
+        })
         .await
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Result>`.
-    pub async fn execute_one<'c, A>(
-        self,
-        acquirer: A,
-    ) -> Result<MergeOutcome<P::Result>, MergeError>
-    where
-        A: Acquire<'c, Database = Postgres>,
-    {
-        let mut results = self.execute(acquirer).await?;
+    pub async fn execute_one(self, db: &Db) -> Result<MergeOutcome<P::Result>, MergeError> {
+        let mut results = self.execute(db).await?;
         results
             .pop()
             .ok_or_else(|| MergeError::SqlError("merge_one returned no result".to_owned()))
     }
 
     /// Executes the merge batch and returns `MergeOutcome<P::Model>` in input order.
-    pub async fn execute_returning<'c, A>(
-        self,
-        acquirer: A,
-    ) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
+    pub async fn execute_returning(self, db: &Db) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
     where
-        A: Acquire<'c, Database = Postgres>,
         P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         let meta = table_meta::<P>()?;
@@ -250,40 +226,29 @@ impl<P: MergeRow> MergeQuery<P> {
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(
-            acquirer,
-            meta,
-            &self.entries,
-            rendered,
-            &expected_keys,
-            |row| {
-                let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
-                let action = MergeAction::from_sql_str(&raw_action)
-                    .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-                let model = P::Model::from_row(row)?;
-                let key = key_string(&P::key_from_model(&model));
-                Ok((
-                    key,
-                    MergeOutcome {
-                        action,
-                        value: model,
-                    },
-                ))
-            },
-        )
+        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
+            let action = MergeAction::from_sql_str(&raw_action)
+                .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+            let model = P::Model::from_row(row)?;
+            let key = key_string(&P::key_from_model(&model));
+            Ok((
+                key,
+                MergeOutcome {
+                    action,
+                    value: model,
+                },
+            ))
+        })
         .await
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.
-    pub async fn execute_one_returning<'c, A>(
-        self,
-        acquirer: A,
-    ) -> Result<MergeOutcome<P::Model>, MergeError>
+    pub async fn execute_one_returning(self, db: &Db) -> Result<MergeOutcome<P::Model>, MergeError>
     where
-        A: Acquire<'c, Database = Postgres>,
         P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
-        let mut rows = self.execute_returning(acquirer).await?;
+        let mut rows = self.execute_returning(db).await?;
         rows.pop()
             .ok_or_else(|| MergeError::SqlError("merge_one_returning returned no row".to_owned()))
     }
@@ -296,8 +261,8 @@ fn table_meta<P: MergeRow>() -> Result<&'static TableMeta, MergeError> {
     }
 }
 
-async fn execute_plan<'c, A, P, R>(
-    acquirer: A,
+async fn execute_plan<P, R>(
+    db: &Db,
     meta: &'static TableMeta,
     entries: &[P],
     rendered: RenderedMerge,
@@ -305,134 +270,134 @@ async fn execute_plan<'c, A, P, R>(
     decode_row: impl Fn(&PgRow) -> Result<(String, MergeOutcome<R>), sqlx::Error>,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
-    A: Acquire<'c, Database = Postgres>,
     P: MergeRow,
 {
-    let mut transaction = acquirer.begin().await?;
-    let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
-        .fetch_all(&mut *transaction)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            return Err(match classify_pg_error(&error) {
-                Some(PgConstraintError::UniqueViolation(msg)) => {
-                    MergeError::Conflict { detail: msg }
-                }
-                Some(PgConstraintError::ForeignKeyViolation(msg)) => {
-                    MergeError::ForeignKeyViolation { detail: msg }
-                }
-                None => MergeError::Sqlx(error),
-            });
-        }
-    };
-
-    let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
-    for row in &rows {
-        let (key, outcome) = decode_row(row)?;
-        returned.insert(key, outcome);
-    }
-
-    if returned.len() == expected_keys.len() {
-        let mut ordered = Vec::with_capacity(expected_keys.len());
-        for key in expected_keys {
-            let outcome = returned.remove(key).ok_or_else(|| {
-                MergeError::SqlError(format!("merge RETURNING missing expected key {key}"))
-            })?;
-            ordered.push(outcome);
-        }
-        transaction.commit().await?;
-        return Ok(ordered);
-    }
-
-    let missing_indices: Vec<usize> = expected_keys
-        .iter()
-        .enumerate()
-        .filter(|(_, key)| !returned.contains_key(key.as_str()))
-        .map(|(idx, _)| idx)
-        .collect();
-    let missing_detail = missing_indices
-        .iter()
-        .map(|&idx| expected_keys[idx].as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    if meta.version.is_some() {
-        let id_cols = P::identity_columns();
-        if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
-            let mut select_sql = String::new();
-            for (idx, col) in meta.primary_key.iter().enumerate() {
-                if idx > 0 {
-                    select_sql.push_str(", ");
-                }
-                push_identifier(&mut select_sql, col);
-            }
-            let mut table_sql = String::new();
-            push_identifier(&mut table_sql, meta.table);
-
-            let mut args = PgArguments::default();
-            let mut dummy = Vec::new();
-            let diag_sql = if missing_indices.len() == 1 {
-                entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
-                let mut where_sql = String::new();
-                for (idx, (col, _)) in id_cols.iter().enumerate() {
-                    if idx > 0 {
-                        where_sql.push_str(" AND ");
+    db.transaction(|tx| async move {
+        let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
+            .fetch_all(&tx)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                return Err(match classify_pg_error(&error) {
+                    Some(PgConstraintError::UniqueViolation(msg)) => {
+                        MergeError::Conflict { detail: msg }
                     }
-                    push_identifier(&mut where_sql, col);
-                    where_sql.push_str(&format!(" = ${}", idx + 1));
-                }
-                format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
-            } else if id_cols.len() == 1 {
-                P::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
-                let mut col_sql = String::new();
-                push_identifier(&mut col_sql, id_cols[0].0);
-                format!(
-                    "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
-                    id_cols[0].1
-                )
-            } else {
-                let mut col_list = String::new();
-                let mut unnest_args = String::new();
-                for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
-                    if idx > 0 {
-                        col_list.push_str(", ");
-                        unnest_args.push_str(", ");
+                    Some(PgConstraintError::ForeignKeyViolation(msg)) => {
+                        MergeError::ForeignKeyViolation { detail: msg }
                     }
-                    push_identifier(&mut col_list, col);
-                    P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
-                    unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
-                }
-                format!(
-                    "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * FROM \
-                     unnest({unnest_args}))"
-                )
-            };
-
-            let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
-                .fetch_all(&mut *transaction)
-                .await?;
-            let existing_keys: HashSet<String> = existing
-                .iter()
-                .map(|row| {
-                    let pk = P::Key::from_row(row)?;
-                    Ok(key_string(&pk))
-                })
-                .collect::<Result<_, sqlx::Error>>()?;
-            if missing_indices
-                .iter()
-                .any(|&idx| existing_keys.contains(&expected_keys[idx]))
-            {
-                return Err(MergeError::VersionConflict {
-                    detail: missing_detail,
+                    None => MergeError::Sqlx(error),
                 });
             }
-        }
-    }
+        };
 
-    Err(MergeError::NotFound {
-        detail: missing_detail,
+        let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let (key, outcome) = decode_row(row)?;
+            returned.insert(key, outcome);
+        }
+
+        if returned.len() == expected_keys.len() {
+            let mut ordered = Vec::with_capacity(expected_keys.len());
+            for key in expected_keys {
+                let outcome = returned.remove(key).ok_or_else(|| {
+                    MergeError::SqlError(format!("merge RETURNING missing expected key {key}"))
+                })?;
+                ordered.push(outcome);
+            }
+            return Ok(ordered);
+        }
+
+        let missing_indices: Vec<usize> = expected_keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| !returned.contains_key(key.as_str()))
+            .map(|(idx, _)| idx)
+            .collect();
+        let missing_detail = missing_indices
+            .iter()
+            .map(|&idx| expected_keys[idx].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        if meta.version.is_some() {
+            let id_cols = P::identity_columns();
+            if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+                let mut select_sql = String::new();
+                for (idx, col) in meta.primary_key.iter().enumerate() {
+                    if idx > 0 {
+                        select_sql.push_str(", ");
+                    }
+                    push_identifier(&mut select_sql, col);
+                }
+                let mut table_sql = String::new();
+                push_identifier(&mut table_sql, meta.table);
+
+                let mut args = PgArguments::default();
+                let mut dummy = Vec::new();
+                let diag_sql = if missing_indices.len() == 1 {
+                    entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
+                    let mut where_sql = String::new();
+                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            where_sql.push_str(" AND ");
+                        }
+                        push_identifier(&mut where_sql, col);
+                        where_sql.push_str(&format!(" = ${}", idx + 1));
+                    }
+                    format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
+                } else if id_cols.len() == 1 {
+                    P::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
+                    let mut col_sql = String::new();
+                    push_identifier(&mut col_sql, id_cols[0].0);
+                    format!(
+                        "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
+                        id_cols[0].1
+                    )
+                } else {
+                    let mut col_list = String::new();
+                    let mut unnest_args = String::new();
+                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            col_list.push_str(", ");
+                            unnest_args.push_str(", ");
+                        }
+                        push_identifier(&mut col_list, col);
+                        P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                        unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                    }
+                    format!(
+                        "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * \
+                         FROM unnest({unnest_args}))"
+                    )
+                };
+
+                let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
+                    .fetch_all(&tx)
+                    .await?;
+                let existing_keys: HashSet<String> = existing
+                    .iter()
+                    .map(|row| {
+                        let pk = P::Key::from_row(row)?;
+                        Ok(key_string(&pk))
+                    })
+                    .collect::<Result<_, sqlx::Error>>()?;
+                if missing_indices
+                    .iter()
+                    .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+                {
+                    return Err(MergeError::VersionConflict {
+                        detail: missing_detail,
+                    });
+                }
+            }
+        }
+
+        Err(MergeError::NotFound {
+            detail: missing_detail,
+        })
     })
+    .await
 }
 
 /// Validates batch preconditions: non-empty, `max_batch_size`, no duplicate keys, valid nulls.

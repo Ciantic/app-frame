@@ -1,5 +1,6 @@
 use crate::auth::DevHeaderAuthenticator;
 use crate::auth::DevSession;
+use dbkit::Db;
 use httpkit::Auth;
 use httpkit::Router;
 use httpkit::Stateful;
@@ -16,11 +17,10 @@ use invoice_service::db::models::customer_invoice_summary::CustomerInvoiceSummar
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::seller::Seller;
-use sqlx::PgPool;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
-    pub db: PgPool,
+    pub db: Db,
 }
 
 #[http_route(text, get, "/health", not_batchable)]

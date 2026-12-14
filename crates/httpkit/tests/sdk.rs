@@ -1,3 +1,4 @@
+use dbkit::Db;
 use dbkit::DbDelete;
 use dbkit::DbInsert;
 use dbkit::DbMerge;
@@ -29,7 +30,6 @@ use httpkit::sdk::ApiSpecError;
 use httpkit::sdk::QueryTsExtension;
 use httpkit::sdk::TsOptions;
 use httpkit::sdk::zod;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(
@@ -89,7 +89,7 @@ struct Item {
 
 #[derive(Clone, Stateful)]
 struct TestState {
-    db: PgPool,
+    db: Db,
 }
 
 #[derive(Clone)]

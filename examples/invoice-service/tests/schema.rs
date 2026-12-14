@@ -3,9 +3,9 @@ use pgtest_server::PgtestServer;
 
 #[tokio::test]
 async fn models_and_schema_share_columns() {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
 
     let problems = SCHEMA.check(&mut connection).await.unwrap();
 

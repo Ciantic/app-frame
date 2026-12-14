@@ -1,5 +1,6 @@
 use chrono::DateTime;
 use chrono::Utc;
+use dbkit::Db;
 use dbkit::DbModel;
 use dbkit::DbQuery;
 use dbkit::Filter;
@@ -7,7 +8,6 @@ use dbkit::Query;
 use dbkit::Selected;
 use pgtest_server::PgtestServer;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
@@ -70,8 +70,8 @@ const SCHEMA: &str = r#"
     )
 "#;
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
 
     sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
         .execute(&db)
@@ -82,7 +82,7 @@ async fn database() -> PgPool {
 }
 
 /// The rows the fixtures insert, in the order a test expects them back.
-async fn seeded() -> PgPool {
+async fn seeded() -> Db {
     let db = database().await;
 
     let statements = [
@@ -104,7 +104,7 @@ async fn seeded() -> PgPool {
 }
 
 /// Runs the query and returns the `total` of every row, in table order.
-async fn totals(db: &PgPool, query: &Query<OrderLive>) -> Vec<i64> {
+async fn totals(db: &Db, query: &Query<OrderLive>) -> Vec<i64> {
     query
         .build()
         .unwrap()
@@ -620,20 +620,22 @@ async fn build_surfaces_the_render_error_before_any_sql_runs() {
 async fn the_query_takes_a_transaction_and_a_connection() {
     let db = seeded().await;
 
-    let mut transaction = db.begin().await.unwrap();
-    let in_transaction: Vec<OrderLiveSelect> = OrderLive::query()
-        .select(c().total)
-        .filters([c().total.eq(100)])
-        .build_selected()
-        .unwrap()
-        .fetch_all(&mut *transaction)
+    let in_transaction: Vec<OrderLiveSelect> = db
+        .transaction(|tx| async move {
+            OrderLive::query()
+                .select(c().total)
+                .filters([c().total.eq(100)])
+                .build_selected()
+                .unwrap()
+                .fetch_all(&tx)
+                .await
+        })
         .await
         .unwrap();
-    transaction.rollback().await.unwrap();
 
     assert_eq!(in_transaction[0].total, Selected::Set(100));
 
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
     let on_connection: Vec<OrderLiveSelect> = OrderLive::query()
         .select(c().total)
         .filters([c().total.eq(250)])
@@ -747,8 +749,8 @@ struct InvoiceDto {
     items: Vec<InvoiceItemDto>,
 }
 
-async fn seeded_relations() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn seeded_relations() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
     sqlx::raw_sql(
         r#"
         CREATE TABLE customers_live (

@@ -1,3 +1,4 @@
+use dbkit::Db;
 use dbkit::Model;
 use dbkit::QueryLimits;
 use invoice_service::db::models::customer::Customer;
@@ -16,7 +17,6 @@ use invoice_service::db::primitives::tax_rate::TaxRate;
 use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
 use rust_decimal::Decimal;
-use sqlx::PgPool;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
@@ -24,13 +24,13 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn ensure_tenant(db: &PgPool, id: TenantId) {
+async fn ensure_tenant(db: &Db, id: TenantId) {
     sqlx::query(
         r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
     )
@@ -41,7 +41,7 @@ async fn ensure_tenant(db: &PgPool, id: TenantId) {
     .unwrap();
 }
 
-async fn add_customer(db: &PgPool, tenant: TenantId, name: &str) -> CustomerId {
+async fn add_customer(db: &Db, tenant: TenantId, name: &str) -> CustomerId {
     let keys = Customer::insert([CustomerInsert::new(
         tenant,
         name,
@@ -56,7 +56,7 @@ async fn add_customer(db: &PgPool, tenant: TenantId, name: &str) -> CustomerId {
 }
 
 async fn add_invoice(
-    db: &PgPool,
+    db: &Db,
     tenant: TenantId,
     customer: Option<CustomerId>,
     number: &str,
@@ -73,7 +73,7 @@ async fn add_invoice(
 }
 
 async fn add_row(
-    db: &PgPool,
+    db: &Db,
     tenant: TenantId,
     invoice: InvoiceId,
     quantity: i64,
@@ -91,7 +91,7 @@ async fn add_row(
 
 /// Seeds customer A with two live invoices and one deleted invoice, customer B with one invoice,
 /// and a live invoice without a customer.
-async fn seeded() -> (PgPool, TenantId, CustomerId, CustomerId) {
+async fn seeded() -> (Db, TenantId, CustomerId, CustomerId) {
     let db = database().await;
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
@@ -117,7 +117,7 @@ async fn seeded() -> (PgPool, TenantId, CustomerId, CustomerId) {
     (db, tenant, customer_a, customer_b)
 }
 
-async fn summaries(db: &PgPool, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
+async fn summaries(db: &Db, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
     let columns = CustomerInvoiceSummary::columns();
     let mut rows: Vec<CustomerInvoiceSummary> = CustomerInvoiceSummary::query()
         .filters([columns.tenant_id.eq(tenant)])

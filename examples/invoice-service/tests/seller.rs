@@ -1,3 +1,4 @@
+use dbkit::Db;
 use dbkit::InsertError;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceInsert;
@@ -7,17 +8,16 @@ use invoice_service::db::primitives::e_invoice_address::EInvoiceAddress;
 use invoice_service::db::primitives::language::Language;
 use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
-use sqlx::PgPool;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn ensure_tenant(db: &PgPool, id: TenantId) {
+async fn ensure_tenant(db: &Db, id: TenantId) {
     sqlx::query(
         r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
     )

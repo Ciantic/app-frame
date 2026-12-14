@@ -1,6 +1,7 @@
 //! Static typed DTO projections (`#[derive(DbProjection)]`) with batched nested relation loading.
 
 use crate::Cardinality;
+use crate::Db;
 use crate::Queryable;
 use crate::query::Error;
 use crate::query::JoinKeyVal;
@@ -19,7 +20,6 @@ use crate::query::plan::render_child_batch_plan;
 use crate::query::render::render_model;
 use indexmap::IndexMap;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use sqlx::postgres::PgRow;
 use std::collections::HashMap;
 
@@ -37,7 +37,7 @@ pub trait QueryProjection<M: Queryable>: Sized + Send + 'static {
     ) -> Result<Vec<PlannedChildQuery>, Error>;
 
     fn load_rows(
-        pool: PgPool,
+        pool: Db,
         limits: QueryLimits,
         depth: usize,
         parent_rows: Vec<PgRow>,
@@ -174,7 +174,7 @@ pub fn plan_projection_relation<Src: Queryable, Dst: Queryable, ChildDto: QueryP
 }
 
 async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProjection<Dst>>(
-    pool: &PgPool,
+    pool: &Db,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -242,7 +242,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
 
 /// Batch-loads a `Cardinality::One` relation into a `Vec<ChildDto>` aligned with `parent_rows`.
 pub async fn load_projection_one<Src: Queryable, Dst: Queryable, ChildDto: QueryProjection<Dst>>(
-    pool: &PgPool,
+    pool: &Db,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -286,7 +286,7 @@ pub async fn load_projection_opt_one<
     Dst: Queryable,
     ChildDto: QueryProjection<Dst>,
 >(
-    pool: &PgPool,
+    pool: &Db,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -325,7 +325,7 @@ pub async fn load_projection_many<
     Dst: Queryable,
     ChildDto: QueryProjection<Dst>,
 >(
-    pool: &PgPool,
+    pool: &Db,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,

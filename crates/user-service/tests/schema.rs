@@ -134,9 +134,9 @@ fn every_model_has_an_insert_fixture() {
 
 #[tokio::test]
 async fn models_and_schema_share_columns() {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
 
     let problems = SCHEMA.check(&mut connection).await.unwrap();
 
@@ -149,7 +149,7 @@ async fn models_and_schema_share_columns() {
 
 #[tokio::test]
 async fn models_insert() {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     for fixture in FIXTURES {
@@ -167,7 +167,7 @@ async fn models_insert() {
 
 #[tokio::test]
 async fn models_select() {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     for fixture in FIXTURES {

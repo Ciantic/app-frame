@@ -1,4 +1,5 @@
 use clap::Parser;
+use dbkit::Db;
 use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
@@ -6,7 +7,6 @@ use example_backend::router::build_router;
 use example_backend::schema::SCHEMA;
 use httpkit::sdk::TsOptions;
 use pgtest_server::PgtestServer;
-use sqlx::PgPool;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
 use user_service::db::models::tenant::TenantId;
@@ -72,12 +72,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     let _ = cli.serve;
-    let pool = match cli.database_url {
-        Some(url) => PgPool::connect(&url).await?,
-        None => PgtestServer::start().await.database().await,
+    let db = match cli.database_url {
+        Some(url) => Db::connect(&url).await?,
+        None => Db::from(PgtestServer::start().await.database().await),
     };
 
-    let ids = mockdata::setup_db(&pool).await?;
+    let ids = mockdata::setup_db(&db).await?;
     let auth = dev_authenticator(ids.tenant_id);
     let router = build_router(auth);
 
@@ -95,6 +95,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/sellers'");
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/customer-invoice-summaries'");
 
-    router.serve(AppState { db: pool }, listener).await?;
+    router.serve(AppState { db }, listener).await?;
     Ok(())
 }

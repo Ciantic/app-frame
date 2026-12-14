@@ -2,6 +2,7 @@
 
 use crate::ApiError;
 use crate::ApiResult;
+use dbkit::Db;
 use dbkit::DeleteKey;
 use dbkit::DeleteLimits;
 use dbkit::InsertRow;
@@ -18,7 +19,6 @@ use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::FromRow;
-use sqlx::PgPool;
 use sqlx::postgres::PgRow;
 
 /// The largest page a query endpoint returns when the request names no `limit`.
@@ -120,17 +120,17 @@ pub fn parse_query_with_graph<M: Queryable>(
     Ok(query)
 }
 
-pub async fn query<M>(pool: &PgPool, query: Query<M>) -> ApiResult<Vec<M>>
+pub async fn query<M>(db: &Db, query: Query<M>) -> ApiResult<Vec<M>>
 where
     M: Queryable + Serialize + Send + Unpin + for<'r> FromRow<'r, PgRow>,
 {
-    let rows = query.build()?.fetch_all(pool).await?;
+    let rows = query.build()?.fetch_all(db).await?;
 
     Ok(rows)
 }
 
 pub async fn query_projections<M>(
-    pool: &PgPool,
+    db: &Db,
     query: Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,
@@ -139,12 +139,12 @@ where
     M: Queryable,
     M::Select: Serialize + Send + Unpin,
 {
-    let rows = query.plan_projections(graph, limits)?.execute(pool).await?;
+    let rows = query.plan_projections(graph, limits)?.execute(db).await?;
 
     Ok(rows)
 }
 
-pub async fn insert<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
+pub async fn insert<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
 where
     P: InsertRow + DeserializeOwned + Validate,
     P::Key: Serialize,
@@ -160,21 +160,21 @@ where
         entry.validate()?;
     }
 
-    let keys = dbkit::InsertQuery::new(entries).execute(pool).await?;
+    let keys = dbkit::InsertQuery::new(entries).execute(db).await?;
 
     Ok(keys)
 }
 
-pub async fn patch<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
+pub async fn patch<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
 {
-    patch_with_limits(pool, entries, PatchLimits::default()).await
+    patch_with_limits(db, entries, PatchLimits::default()).await
 }
 
 pub async fn patch_with_limits<P>(
-    pool: &PgPool,
+    db: &Db,
     entries: Vec<P>,
     limits: PatchLimits,
 ) -> ApiResult<Vec<P::Result>>
@@ -189,22 +189,22 @@ where
 
     let results = dbkit::PatchQuery::new(entries)
         .with_limits(limits)
-        .execute(pool)
+        .execute(db)
         .await?;
 
     Ok(results)
 }
 
-pub async fn merge<P>(pool: &PgPool, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
+pub async fn merge<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
 where
     P: MergeRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
 {
-    merge_with_limits(pool, entries, MergeLimits::default()).await
+    merge_with_limits(db, entries, MergeLimits::default()).await
 }
 
 pub async fn merge_with_limits<P>(
-    pool: &PgPool,
+    db: &Db,
     entries: Vec<P>,
     limits: MergeLimits,
 ) -> ApiResult<Vec<MergeOutcome<P::Result>>>
@@ -219,21 +219,21 @@ where
 
     let outcomes = dbkit::MergeQuery::new(entries)
         .with_limits(limits)
-        .execute(pool)
+        .execute(db)
         .await?;
 
     Ok(outcomes)
 }
 
-pub async fn delete<K>(pool: &PgPool, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
+pub async fn delete<K>(db: &Db, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
 where
     K: DeleteKey + DeserializeOwned + Serialize,
 {
-    delete_with_limits(pool, keys, DeleteLimits::default()).await
+    delete_with_limits(db, keys, DeleteLimits::default()).await
 }
 
 pub async fn delete_with_limits<K>(
-    pool: &PgPool,
+    db: &Db,
     keys: Vec<K>,
     limits: DeleteLimits,
 ) -> ApiResult<Vec<K::Key>>
@@ -244,7 +244,7 @@ where
 
     let deleted = dbkit::DeleteQuery::new(keys)
         .with_limits(limits)
-        .execute(pool)
+        .execute(db)
         .await?;
 
     Ok(deleted)

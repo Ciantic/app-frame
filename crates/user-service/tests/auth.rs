@@ -14,7 +14,7 @@ use uuid::Uuid;
 const TOKEN: &str = "secret-session-token";
 
 async fn state() -> (AppState, Uuid) {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     let user_id = Uuid::from_u128(1);

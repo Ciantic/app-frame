@@ -1,13 +1,13 @@
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+use dbkit::Db;
 use dbkit::DbInsert;
 use dbkit::DbModel;
 use dbkit::DbType;
 use dbkit::InsertError;
 use pgtest_server::PgtestServer;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(
@@ -89,8 +89,8 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
 
     sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
         .execute(&db)
@@ -100,14 +100,14 @@ async fn database() -> PgPool {
     db
 }
 
-async fn count(db: &PgPool) -> i64 {
+async fn count(db: &Db) -> i64 {
     sqlx::query_scalar(r#"select count(*) from "widget_live""#)
         .fetch_one(db)
         .await
         .unwrap()
 }
 
-async fn row(db: &PgPool, id: WidgetLiveId) -> WidgetLive {
+async fn row(db: &Db, id: WidgetLiveId) -> WidgetLive {
     sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
         .bind(id)
         .fetch_one(db)
@@ -214,30 +214,34 @@ async fn a_unique_violation_rolls_back_the_earlier_entries() {
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = database().await;
-    let mut transaction = db.begin().await.unwrap();
     let id = id(1);
 
-    WidgetLive::insert([WidgetLiveInsert::new("one").set_id(id)])
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
+    let outcome: Result<(), InsertError> = db
+        .transaction(|tx| async move {
+            WidgetLive::insert([WidgetLiveInsert::new("one").set_id(id)])
+                .execute(&tx)
+                .await
+                .unwrap();
 
-    let error = WidgetLive::insert([WidgetLiveInsert::new("two").set_id(id)])
-        .execute(&mut *transaction)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
+            let error = WidgetLive::insert([WidgetLiveInsert::new("two").set_id(id)])
+                .execute(&tx)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
 
-    let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-    assert_eq!(
-        within, 1,
-        "the first insert survived the savepoint rollback"
-    );
+            let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
+                .fetch_one(&tx)
+                .await
+                .unwrap();
+            assert_eq!(
+                within, 1,
+                "the first insert survived the savepoint rollback"
+            );
 
-    transaction.rollback().await.unwrap();
+            Err(InsertError::NotATable)
+        })
+        .await;
+    assert!(matches!(outcome, Err(InsertError::NotATable)));
 
     assert_eq!(count(&db).await, 0);
 }

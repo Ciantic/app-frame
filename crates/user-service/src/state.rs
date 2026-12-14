@@ -1,13 +1,13 @@
+use dbkit::Db;
 use httpkit::Stateful;
-use sqlx::PgPool;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
-    pub db: PgPool,
+    pub db: Db,
 }
 
 impl AppState {
-    pub fn new(db: PgPool) -> Self {
+    pub fn new(db: Db) -> Self {
         Self { db }
     }
 }

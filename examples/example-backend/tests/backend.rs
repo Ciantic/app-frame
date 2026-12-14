@@ -11,7 +11,7 @@ use pgtest_server::PgtestServer;
 use serde_json::Value;
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     let ids = mockdata::setup_db(&db).await.unwrap();
     let router = build_router(dev_authenticator(ids.tenant_id)).compile();
     (router, AppState { db }, ids)

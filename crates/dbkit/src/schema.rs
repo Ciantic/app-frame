@@ -2,6 +2,7 @@
 
 mod generator;
 
+use crate::Db;
 use crate::ForeignKeyAction;
 use crate::TableMeta;
 use crate::Trigger;
@@ -10,7 +11,6 @@ use crate::TriggerLevel;
 use crate::TriggerTiming;
 use sqlx::AssertSqlSafe;
 use sqlx::PgConnection;
-use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -80,11 +80,11 @@ impl Schema {
     }
 
     /// Applies every dependency fragment and this fragment, dependencies first.
-    pub async fn apply(&self, pool: &PgPool) -> sqlx::Result<()> {
+    pub async fn apply(&self, db: &Db) -> sqlx::Result<()> {
         let sql = self
             .all_sql()
             .map_err(|problems| sqlx::Error::Protocol(problems.join("\n")))?;
-        sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
+        sqlx::raw_sql(AssertSqlSafe(sql)).execute(db).await?;
 
         Ok(())
     }

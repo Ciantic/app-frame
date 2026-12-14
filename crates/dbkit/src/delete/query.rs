@@ -1,5 +1,6 @@
 //! Hard-deleting rows by key: single-row `DELETE` or set-based `DELETE ... USING unnest(...)` with `RETURNING`.
 
+use crate::Db;
 use crate::Meta;
 use crate::Model;
 use crate::TableMeta;
@@ -8,10 +9,8 @@ use crate::batch::classify_pg_error;
 use crate::batch::key_string;
 use crate::query::render::push_identifier;
 use serde::Serialize;
-use sqlx::Acquire;
 use sqlx::AssertSqlSafe;
 use sqlx::FromRow;
-use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgRow;
 use std::collections::HashMap;
@@ -111,10 +110,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
-    pub async fn execute<'c, A>(self, acquirer: A) -> Result<Vec<K::Key>, DeleteError>
-    where
-        A: Acquire<'c, Database = Postgres>,
-    {
+    pub async fn execute(self, db: &Db) -> Result<Vec<K::Key>, DeleteError> {
         let meta = table_meta::<K>()?;
         let rendered = self.render()?;
         let expected_keys: Vec<String> = self
@@ -122,36 +118,25 @@ impl<K: DeleteKey> DeleteQuery<K> {
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(
-            acquirer,
-            meta,
-            &self.entries,
-            rendered,
-            &expected_keys,
-            |row| {
-                let key_val = K::Key::from_row(row)?;
-                let key = key_string(&key_val);
-                Ok((key, key_val))
-            },
-        )
+        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let key_val = K::Key::from_row(row)?;
+            let key = key_string(&key_val);
+            Ok((key, key_val))
+        })
         .await
     }
 
     /// Executes a single-row delete and returns its `K::Key` (`PK`).
-    pub async fn execute_one<'c, A>(self, acquirer: A) -> Result<K::Key, DeleteError>
-    where
-        A: Acquire<'c, Database = Postgres>,
-    {
-        let mut results = self.execute(acquirer).await?;
+    pub async fn execute_one(self, db: &Db) -> Result<K::Key, DeleteError> {
+        let mut results = self.execute(db).await?;
         results
             .pop()
             .ok_or_else(|| DeleteError::SqlError("delete_one returned no result".to_owned()))
     }
 
     /// Executes the delete batch and returns full deleted `K::Model` rows in input order.
-    pub async fn execute_returning<'c, A>(self, acquirer: A) -> Result<Vec<K::Model>, DeleteError>
+    pub async fn execute_returning(self, db: &Db) -> Result<Vec<K::Model>, DeleteError>
     where
-        A: Acquire<'c, Database = Postgres>,
         K::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         let meta = table_meta::<K>()?;
@@ -161,28 +146,20 @@ impl<K: DeleteKey> DeleteQuery<K> {
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(
-            acquirer,
-            meta,
-            &self.entries,
-            rendered,
-            &expected_keys,
-            |row| {
-                let model = K::Model::from_row(row)?;
-                let key = key_string(&K::key_from_model(&model));
-                Ok((key, model))
-            },
-        )
+        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let model = K::Model::from_row(row)?;
+            let key = key_string(&K::key_from_model(&model));
+            Ok((key, model))
+        })
         .await
     }
 
     /// Executes a single-row delete and returns the full deleted `K::Model` row.
-    pub async fn execute_one_returning<'c, A>(self, acquirer: A) -> Result<K::Model, DeleteError>
+    pub async fn execute_one_returning(self, db: &Db) -> Result<K::Model, DeleteError>
     where
-        A: Acquire<'c, Database = Postgres>,
         K::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
-        let mut rows = self.execute_returning(acquirer).await?;
+        let mut rows = self.execute_returning(db).await?;
         rows.pop()
             .ok_or_else(|| DeleteError::SqlError("delete_one_returning returned no row".to_owned()))
     }
@@ -195,8 +172,8 @@ fn table_meta<K: DeleteKey>() -> Result<&'static TableMeta, DeleteError> {
     }
 }
 
-async fn execute_plan<'c, A, K, R>(
-    acquirer: A,
+async fn execute_plan<K, R>(
+    db: &Db,
     meta: &'static TableMeta,
     entries: &[K],
     rendered: RenderedDelete,
@@ -204,131 +181,131 @@ async fn execute_plan<'c, A, K, R>(
     decode_row: impl Fn(&PgRow) -> Result<(String, R), sqlx::Error>,
 ) -> Result<Vec<R>, DeleteError>
 where
-    A: Acquire<'c, Database = Postgres>,
     K: DeleteKey,
 {
-    let mut transaction = acquirer.begin().await?;
-    let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
-        .fetch_all(&mut *transaction)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            return Err(match classify_pg_error(&error) {
-                Some(PgConstraintError::ForeignKeyViolation(msg)) => {
-                    DeleteError::ForeignKeyViolation { detail: msg }
-                }
-                _ => DeleteError::Sqlx(error),
-            });
-        }
-    };
-
-    let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
-    for row in &rows {
-        let (key, val) = decode_row(row)?;
-        returned.insert(key, val);
-    }
-
-    if returned.len() == expected_keys.len() {
-        let mut ordered = Vec::with_capacity(expected_keys.len());
-        for key in expected_keys {
-            let val = returned.remove(key).ok_or_else(|| {
-                DeleteError::SqlError(format!("delete RETURNING missing expected key {key}"))
-            })?;
-            ordered.push(val);
-        }
-        transaction.commit().await?;
-        return Ok(ordered);
-    }
-
-    let missing_indices: Vec<usize> = expected_keys
-        .iter()
-        .enumerate()
-        .filter(|(_, key)| !returned.contains_key(key.as_str()))
-        .map(|(idx, _)| idx)
-        .collect();
-    let missing_detail = missing_indices
-        .iter()
-        .map(|&idx| expected_keys[idx].as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    if meta.version.is_some() {
-        let id_cols = K::identity_columns();
-        if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
-            let mut select_sql = String::new();
-            for (idx, col) in meta.primary_key.iter().enumerate() {
-                if idx > 0 {
-                    select_sql.push_str(", ");
-                }
-                push_identifier(&mut select_sql, col);
-            }
-            let mut table_sql = String::new();
-            push_identifier(&mut table_sql, meta.table);
-
-            let mut args = PgArguments::default();
-            let mut dummy = Vec::new();
-            let diag_sql = if missing_indices.len() == 1 {
-                entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
-                let mut where_sql = String::new();
-                for (idx, (col, _)) in id_cols.iter().enumerate() {
-                    if idx > 0 {
-                        where_sql.push_str(" AND ");
+    db.transaction(|tx| async move {
+        let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
+            .fetch_all(&tx)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                return Err(match classify_pg_error(&error) {
+                    Some(PgConstraintError::ForeignKeyViolation(msg)) => {
+                        DeleteError::ForeignKeyViolation { detail: msg }
                     }
-                    push_identifier(&mut where_sql, col);
-                    where_sql.push_str(&format!(" = ${}", idx + 1));
-                }
-                format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
-            } else if id_cols.len() == 1 {
-                K::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
-                let mut col_sql = String::new();
-                push_identifier(&mut col_sql, id_cols[0].0);
-                format!(
-                    "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
-                    id_cols[0].1
-                )
-            } else {
-                let mut col_list = String::new();
-                let mut unnest_args = String::new();
-                for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
-                    if idx > 0 {
-                        col_list.push_str(", ");
-                        unnest_args.push_str(", ");
-                    }
-                    push_identifier(&mut col_list, col);
-                    K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
-                    unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
-                }
-                format!(
-                    "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * FROM \
-                     unnest({unnest_args}))"
-                )
-            };
-
-            let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
-                .fetch_all(&mut *transaction)
-                .await?;
-            let existing_keys: HashSet<String> = existing
-                .iter()
-                .map(|row| {
-                    let pk = K::Key::from_row(row)?;
-                    Ok(key_string(&pk))
-                })
-                .collect::<Result<_, sqlx::Error>>()?;
-            if missing_indices
-                .iter()
-                .any(|&idx| existing_keys.contains(&expected_keys[idx]))
-            {
-                return Err(DeleteError::VersionConflict {
-                    detail: missing_detail,
+                    _ => DeleteError::Sqlx(error),
                 });
             }
-        }
-    }
+        };
 
-    Err(DeleteError::NotFound {
-        detail: missing_detail,
+        let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let (key, val) = decode_row(row)?;
+            returned.insert(key, val);
+        }
+
+        if returned.len() == expected_keys.len() {
+            let mut ordered = Vec::with_capacity(expected_keys.len());
+            for key in expected_keys {
+                let val = returned.remove(key).ok_or_else(|| {
+                    DeleteError::SqlError(format!("delete RETURNING missing expected key {key}"))
+                })?;
+                ordered.push(val);
+            }
+            return Ok(ordered);
+        }
+
+        let missing_indices: Vec<usize> = expected_keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| !returned.contains_key(key.as_str()))
+            .map(|(idx, _)| idx)
+            .collect();
+        let missing_detail = missing_indices
+            .iter()
+            .map(|&idx| expected_keys[idx].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        if meta.version.is_some() {
+            let id_cols = K::identity_columns();
+            if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+                let mut select_sql = String::new();
+                for (idx, col) in meta.primary_key.iter().enumerate() {
+                    if idx > 0 {
+                        select_sql.push_str(", ");
+                    }
+                    push_identifier(&mut select_sql, col);
+                }
+                let mut table_sql = String::new();
+                push_identifier(&mut table_sql, meta.table);
+
+                let mut args = PgArguments::default();
+                let mut dummy = Vec::new();
+                let diag_sql = if missing_indices.len() == 1 {
+                    entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
+                    let mut where_sql = String::new();
+                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            where_sql.push_str(" AND ");
+                        }
+                        push_identifier(&mut where_sql, col);
+                        where_sql.push_str(&format!(" = ${}", idx + 1));
+                    }
+                    format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
+                } else if id_cols.len() == 1 {
+                    K::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
+                    let mut col_sql = String::new();
+                    push_identifier(&mut col_sql, id_cols[0].0);
+                    format!(
+                        "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
+                        id_cols[0].1
+                    )
+                } else {
+                    let mut col_list = String::new();
+                    let mut unnest_args = String::new();
+                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            col_list.push_str(", ");
+                            unnest_args.push_str(", ");
+                        }
+                        push_identifier(&mut col_list, col);
+                        K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                        unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                    }
+                    format!(
+                        "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * \
+                         FROM unnest({unnest_args}))"
+                    )
+                };
+
+                let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
+                    .fetch_all(&tx)
+                    .await?;
+                let existing_keys: HashSet<String> = existing
+                    .iter()
+                    .map(|row| {
+                        let pk = K::Key::from_row(row)?;
+                        Ok(key_string(&pk))
+                    })
+                    .collect::<Result<_, sqlx::Error>>()?;
+                if missing_indices
+                    .iter()
+                    .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+                {
+                    return Err(DeleteError::VersionConflict {
+                        detail: missing_detail,
+                    });
+                }
+            }
+        }
+
+        Err(DeleteError::NotFound {
+            detail: missing_detail,
+        })
     })
+    .await
 }
 
 /// Validates batch preconditions: non-empty, `max_batch_size`, and no duplicate keys.

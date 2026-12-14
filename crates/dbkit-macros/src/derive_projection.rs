@@ -246,7 +246,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn load_rows(
-                pool: ::sqlx::PgPool,
+                pool: ::dbkit::Db,
                 limits: ::dbkit::QueryLimits,
                 depth: usize,
                 parent_rows: ::std::vec::Vec<::sqlx::postgres::PgRow>,

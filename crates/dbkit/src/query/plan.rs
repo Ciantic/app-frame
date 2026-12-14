@@ -1,6 +1,7 @@
 //! Two-phase query planning and batched split-query execution for `include` navigation.
 
 use crate::Cardinality;
+use crate::Db;
 use crate::ErasedColumn;
 use crate::Meta;
 use crate::Queryable;
@@ -28,7 +29,6 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
 use sqlx::FromRow;
-use sqlx::PgPool;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgRow;
 use std::collections::HashMap;
@@ -95,9 +95,9 @@ impl fmt::Debug for PlannedChildQuery {
 }
 
 type PlanDecoder<T> =
-    Box<dyn FnOnce(PgPool, Vec<PgRow>) -> BoxFuture<'static, Result<Vec<T>, Error>> + Send>;
+    Box<dyn FnOnce(Db, Vec<PgRow>) -> BoxFuture<'static, Result<Vec<T>, Error>> + Send>;
 
-/// A validated, SQL-rendered query plan inspectable before execution on a [`PgPool`].
+/// A validated, SQL-rendered query plan inspectable before execution on a [`Db`].
 pub struct QueryPlan<T> {
     pub rendered: crate::query::Rendered,
     pub includes: Vec<PlannedChildQuery>,
@@ -139,13 +139,13 @@ impl<T> QueryPlan<T> {
         out
     }
 
-    /// Executes the planned root query and any split-query `include`s on `pool`.
-    pub async fn execute(self, pool: &PgPool) -> Result<Vec<T>, Error> {
+    /// Executes the planned root query and any split-query `include`s on `db`.
+    pub async fn execute(self, db: &Db) -> Result<Vec<T>, Error> {
         let crate::query::Rendered { sql, arguments, .. } = self.rendered;
         let parent_rows = sqlx::query_with(AssertSqlSafe(sql), arguments)
-            .fetch_all(pool)
+            .fetch_all(db)
             .await?;
-        (self.decoder)(pool.clone(), parent_rows).await
+        (self.decoder)(db.clone(), parent_rows).await
     }
 }
 
@@ -484,7 +484,7 @@ fn plan_includes_for_table(
 }
 
 fn load_includes_for_rows(
-    pool: PgPool,
+    pool: Db,
     graph: QueryGraph,
     limits: QueryLimits,
     depth: usize,

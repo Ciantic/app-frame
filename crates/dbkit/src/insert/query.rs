@@ -1,14 +1,13 @@
 //! Inserting rows: one `INSERT` per entry, all in one transaction, returning the inserted primary keys.
 
+use crate::Db;
 use crate::Meta;
 use crate::Model;
 use crate::TableMeta;
 use crate::query::Bind;
 use crate::query::render::push_identifier;
-use sqlx::Acquire;
 use sqlx::AssertSqlSafe;
 use sqlx::FromRow;
-use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgRow;
 use std::fmt;
@@ -65,39 +64,36 @@ impl<P: InsertRow> InsertQuery<P> {
             .collect()
     }
 
-    /// Renders first, then runs one transaction (`&mut Transaction` nests a savepoint); a failure rolls all back.
-    pub async fn execute<'c, A>(self, acquirer: A) -> Result<Vec<P::Key>, InsertError>
-    where
-        A: Acquire<'c, Database = Postgres>,
-    {
+    /// Renders first, then runs one transaction (savepoint when nested); a failure rolls all back.
+    pub async fn execute(self, db: &Db) -> Result<Vec<P::Key>, InsertError> {
         if self.entries.is_empty() {
             return Ok(Vec::new());
         }
 
         let statements = self.render()?;
-        let mut transaction = acquirer.begin().await?;
-        let mut rows = Vec::with_capacity(statements.len());
+        db.transaction(|tx| async move {
+            let mut rows = Vec::with_capacity(statements.len());
 
-        for (index, statement) in statements.into_iter().enumerate() {
-            let row = sqlx::query_as_with::<_, P::Key, _>(
-                AssertSqlSafe(statement.sql),
-                statement.arguments,
-            )
-            .fetch_one(&mut *transaction)
-            .await;
+            for (index, statement) in statements.into_iter().enumerate() {
+                let row = sqlx::query_as_with::<_, P::Key, _>(
+                    AssertSqlSafe(statement.sql),
+                    statement.arguments,
+                )
+                .fetch_one(&tx)
+                .await;
 
-            match row {
-                Ok(row) => rows.push(row),
-                Err(sqlx::Error::RowNotFound) => {
-                    return Err(InsertError::NotInserted { index });
+                match row {
+                    Ok(row) => rows.push(row),
+                    Err(sqlx::Error::RowNotFound) => {
+                        return Err(InsertError::NotInserted { index });
+                    }
+                    Err(error) => return Err(InsertError::Sqlx(error)),
                 }
-                Err(error) => return Err(InsertError::Sqlx(error)),
             }
-        }
 
-        transaction.commit().await?;
-
-        Ok(rows)
+            Ok(rows)
+        })
+        .await
     }
 }
 

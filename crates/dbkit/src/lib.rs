@@ -3,6 +3,7 @@
 #[doc(hidden)]
 pub mod batch;
 mod columns;
+mod db;
 pub mod delete;
 mod insert;
 pub mod merge;
@@ -15,6 +16,7 @@ pub mod wire_schema;
 
 pub use columns::Column;
 pub use columns::Columns;
+pub use db::Db;
 pub use dbkit_macros::DbDelete;
 pub use dbkit_macros::DbInsert;
 pub use dbkit_macros::DbMerge;

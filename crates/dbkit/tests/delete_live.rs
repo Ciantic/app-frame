@@ -1,12 +1,12 @@
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+use dbkit::Db;
 use dbkit::DbDelete;
 use dbkit::DbModel;
 use dbkit::DeleteError;
 use pgtest_server::PgtestServer;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbDelete, sqlx::FromRow)]
@@ -69,8 +69,8 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
 
     sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
         .execute(&db)
@@ -80,7 +80,7 @@ async fn database() -> PgPool {
     db
 }
 
-async fn seeded() -> PgPool {
+async fn seeded() -> Db {
     let db = database().await;
 
     for (number, name, note) in [
@@ -113,14 +113,14 @@ async fn seeded() -> PgPool {
     db
 }
 
-async fn count(db: &PgPool) -> i64 {
+async fn count(db: &Db) -> i64 {
     sqlx::query_scalar(r#"select count(*) from "widget_live""#)
         .fetch_one(db)
         .await
         .unwrap()
 }
 
-async fn note_count(db: &PgPool) -> i64 {
+async fn note_count(db: &Db) -> i64 {
     sqlx::query_scalar(r#"select count(*) from "note_live""#)
         .fetch_one(db)
         .await
@@ -240,38 +240,42 @@ async fn a_duplicate_key_rolls_back_the_batch() {
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = seeded().await;
-    let mut transaction = db.begin().await.unwrap();
 
-    WidgetLive::delete([WidgetLiveDelete {
-        id: id(1),
-        version: 0,
-    }])
-    .execute(&mut *transaction)
-    .await
-    .unwrap();
+    let outcome: Result<(), DeleteError> = db
+        .transaction(|tx| async move {
+            WidgetLive::delete([WidgetLiveDelete {
+                id: id(1),
+                version: 0,
+            }])
+            .execute(&tx)
+            .await
+            .unwrap();
 
-    let error = WidgetLive::delete([WidgetLiveDelete {
-        id: id(2),
-        version: 99,
-    }])
-    .execute(&mut *transaction)
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(error, DeleteError::VersionConflict { .. }),
-        "{error}"
-    );
+            let error = WidgetLive::delete([WidgetLiveDelete {
+                id: id(2),
+                version: 99,
+            }])
+            .execute(&tx)
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(error, DeleteError::VersionConflict { .. }),
+                "{error}"
+            );
 
-    let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-    assert_eq!(
-        within, 2,
-        "the first delete survived the savepoint rollback"
-    );
+            let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
+                .fetch_one(&tx)
+                .await
+                .unwrap();
+            assert_eq!(
+                within, 2,
+                "the first delete survived the savepoint rollback"
+            );
 
-    transaction.rollback().await.unwrap();
+            Err(DeleteError::NotATable)
+        })
+        .await;
+    assert!(matches!(outcome, Err(DeleteError::NotATable)));
 
     assert_eq!(count(&db).await, 3);
 }

@@ -18,6 +18,7 @@ use crate::http::Response;
 use crate::http::StatusCode;
 use crate::ops;
 use crate::respond;
+use dbkit::Db;
 use dbkit::Deletable;
 use dbkit::DeleteKey;
 use dbkit::DeleteLimits;
@@ -40,7 +41,6 @@ use dbkit::SchemaExpr;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::PgPool;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -124,7 +124,7 @@ impl<M, S, DbIdx> IntoRoute<S, DbIdx> for QueryRoute<M>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasSession + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: Clone + DeserializeOwned,
     DbIdx: 'static,
 {
@@ -151,7 +151,7 @@ where
             Arc::new(move |w, _req| {
                 let exec_graph = exec_graph.clone();
                 Box::pin(async move {
-                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
                     match ops::query_projections::<M>(pool, w.ctx.0, &exec_graph, &limits).await {
                         Ok(rows) => Response::json(StatusCode::OK, &rows),
                         Err(error) => error.into_response(),
@@ -250,7 +250,7 @@ where
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasSession + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
     DbIdx: 'static,
 {
@@ -267,7 +267,7 @@ where
         let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Insert>>, S>> =
             Arc::new(move |w, _req| {
                 Box::pin(async move {
-                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
                     match ops::insert::<M::Insert>(pool, w.ctx.0).await {
                         Ok(keys) => Response::json(StatusCode::CREATED, &keys),
                         Err(error) => error.into_response(),
@@ -362,7 +362,7 @@ where
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasSession + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
     DbIdx: 'static,
 {
@@ -384,7 +384,7 @@ where
         let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Patch>>, S>> =
             Arc::new(move |w, _req| {
                 Box::pin(async move {
-                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
                     match ops::patch_with_limits::<M::Patch>(pool, w.ctx.0, limits).await {
                         Ok(results) => Response::json(StatusCode::OK, &results),
                         Err(error) => error.into_response(),
@@ -479,7 +479,7 @@ where
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasSession + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
     DbIdx: 'static,
 {
@@ -501,7 +501,7 @@ where
         let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Merge>>, S>> =
             Arc::new(move |w, _req| {
                 Box::pin(async move {
-                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
                     match ops::merge_with_limits::<M::Merge>(pool, w.ctx.0, limits).await {
                         Ok(outcomes) => Response::json(StatusCode::OK, &outcomes),
                         Err(error) => error.into_response(),
@@ -596,7 +596,7 @@ where
     M: Deletable,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasSession + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: DeserializeOwned,
     DbIdx: 'static,
 {
@@ -615,7 +615,7 @@ where
         let handle: crate::http::Handler<WithCtx<Validated<Vec<M::DeleteKey>>, S>> =
             Arc::new(move |w, _req| {
                 Box::pin(async move {
-                    let pool = FromState::<PgPool, DbIdx>::from_state(&w.inner);
+                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
                     match ops::delete_with_limits::<M::DeleteKey>(pool, w.ctx.0, limits).await {
                         Ok(keys) => Response::json(StatusCode::OK, &keys),
                         Err(error) => error.into_response(),

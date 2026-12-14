@@ -1,6 +1,7 @@
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+use dbkit::Db;
 use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::MergeAction;
@@ -8,7 +9,6 @@ use dbkit::MergeError;
 use dbkit::Patch;
 use pgtest_server::PgtestServer;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
@@ -95,8 +95,8 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
     sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
         .execute(&db)
         .await

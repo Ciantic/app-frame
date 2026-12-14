@@ -13,6 +13,7 @@ edition = "2024"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+futures-core = "0.3"
 garde = { version = "0.23", features = ["derive", "email"] }
 http = "1"
 http-body-util = "0.1"

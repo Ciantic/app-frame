@@ -10,6 +10,7 @@ use httpkit::Authenticator;
 use httpkit::Permission;
 use httpkit::Router;
 use httpkit::Session;
+use httpkit::SetState;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 use httpkit::authenticate;
@@ -76,7 +77,7 @@ pub struct Widget {
 
 #[derive(Clone, Stateful)]
 struct TestState {
-    db: sqlx::PgPool,
+    db: dbkit::Db,
 }
 
 #[derive(Clone)]
@@ -115,9 +116,11 @@ impl Authenticator<TestState> for HeaderAuth {
 
 fn state() -> TestState {
     TestState {
-        db: sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/none")
-            .unwrap(),
+        db: dbkit::Db::from(
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/none")
+                .unwrap(),
+        ),
     }
 }
 
@@ -203,7 +206,7 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
 
 #[tokio::test]
 async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
-    let db = PgtestServer::start().await.database().await;
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
     sqlx::raw_sql(AssertSqlSafe(
         r#"create table "widget" (
             "id" uuid primary key,
@@ -330,4 +333,80 @@ async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
         )
         .await;
     assert_eq!(missing_delete.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
+    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    sqlx::raw_sql(AssertSqlSafe(
+        r#"create table "widget" (
+            "id" uuid primary key,
+            "tenant_id" uuid not null,
+            "name" text not null,
+            "version" bigint not null default 0
+        )"#
+        .to_owned(),
+    ))
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let base_state = TestState { db: db.clone() };
+    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Widget>("/widgets"))
+        .add_route(insert_route::<Widget>("/widgets"))
+        .with_middleware(authenticate(HeaderAuth))
+        .compile();
+
+    let id1 = Uuid::from_u128(100);
+    let tenant = Uuid::from_u128(200);
+
+    let outcome: Result<(), sqlx::Error> = db
+        .transaction(|tx| {
+            let router = &router;
+            let mut tx_state = base_state.clone();
+            SetState::<dbkit::Db, _>::set_state(&mut tx_state, tx);
+            async move {
+                let insert_res = router
+                    .call(
+                        &tx_state,
+                        Request::post("/widgets")
+                            .with_header(header::AUTHORIZATION, "allow")
+                            .with_header(header::CONTENT_TYPE, "application/json")
+                            .with_body(
+                                serde_json::to_vec(&serde_json::json!([
+                                    { "id": id1, "tenant_id": tenant, "name": "alpha" }
+                                ]))
+                                .unwrap(),
+                            ),
+                    )
+                    .await;
+                assert_eq!(insert_res.status, StatusCode::CREATED);
+
+                let query_res = router
+                    .call(
+                        &tx_state,
+                        Request::get("/widgets").with_header(header::AUTHORIZATION, "allow"),
+                    )
+                    .await;
+                assert_eq!(query_res.status, StatusCode::OK);
+                let rows: Vec<serde_json::Value> = serde_json::from_slice(&query_res.body).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["name"], "alpha");
+
+                Err(sqlx::Error::RowNotFound)
+            }
+        })
+        .await;
+    assert!(outcome.is_err());
+
+    let after_res = router
+        .call(
+            &base_state,
+            Request::get("/widgets").with_header(header::AUTHORIZATION, "allow"),
+        )
+        .await;
+    assert_eq!(after_res.status, StatusCode::OK);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&after_res.body).unwrap();
+    assert!(rows.is_empty());
 }

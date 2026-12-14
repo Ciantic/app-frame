@@ -1,13 +1,13 @@
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+use dbkit::Db;
 use dbkit::DbModel;
 use dbkit::DbPatch;
 use dbkit::Patch;
 use dbkit::PatchError;
 use pgtest_server::PgtestServer;
 use sqlx::AssertSqlSafe;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbPatch, sqlx::FromRow)]
@@ -51,8 +51,8 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
-async fn database() -> PgPool {
-    let db = PgtestServer::start().await.database().await;
+async fn database() -> Db {
+    let db = Db::from(PgtestServer::start().await.database().await);
 
     sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
         .execute(&db)
@@ -62,7 +62,7 @@ async fn database() -> PgPool {
     db
 }
 
-async fn seeded() -> PgPool {
+async fn seeded() -> Db {
     let db = database().await;
 
     for (number, name, note) in [(1, "one", None), (2, "two", Some("keep"))] {
@@ -119,7 +119,7 @@ async fn a_batch_updates_every_row() {
     assert_eq!(results[1].id, id(2));
     assert_eq!(results[1].version, 1);
 
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
     let first = row(&mut connection, id(1)).await;
     let second = row(&mut connection, id(2)).await;
 
@@ -162,7 +162,7 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
         "{error}"
     );
 
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
     let first = row(&mut connection, id(1)).await;
     let second = row(&mut connection, id(2)).await;
 
@@ -175,44 +175,47 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = seeded().await;
-    let mut transaction = db.begin().await.unwrap();
 
-    let applied = WidgetLivePatch {
-        id: id(1),
-        name: Patch::Set("one updated".to_owned()),
-        note: Patch::Absent,
-        updated_at: Patch::Absent,
-        version: 0,
-    };
-    let stale = WidgetLivePatch {
-        id: id(2),
-        name: Patch::Set("two updated".to_owned()),
-        note: Patch::Absent,
-        updated_at: Patch::Absent,
-        version: 99,
-    };
+    let outcome: Result<(), PatchError> = db
+        .transaction(|tx| async move {
+            let applied = WidgetLivePatch {
+                id: id(1),
+                name: Patch::Set("one updated".to_owned()),
+                note: Patch::Absent,
+                updated_at: Patch::Absent,
+                version: 0,
+            };
+            let stale = WidgetLivePatch {
+                id: id(2),
+                name: Patch::Set("two updated".to_owned()),
+                note: Patch::Absent,
+                updated_at: Patch::Absent,
+                version: 99,
+            };
 
-    WidgetLive::patch([applied])
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
+            WidgetLive::patch([applied]).execute(&tx).await.unwrap();
 
-    let error = WidgetLive::patch([stale])
-        .execute(&mut *transaction)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, PatchError::VersionConflict { .. }),
-        "{error}"
-    );
+            let error = WidgetLive::patch([stale]).execute(&tx).await.unwrap_err();
+            assert!(
+                matches!(error, PatchError::VersionConflict { .. }),
+                "{error}"
+            );
 
-    let within = row(&mut transaction, id(1)).await;
-    assert_eq!(within.name, "one updated");
-    assert_eq!(within.version, 1);
+            let within: WidgetLive =
+                sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
+                    .bind(id(1))
+                    .fetch_one(&tx)
+                    .await
+                    .unwrap();
+            assert_eq!(within.name, "one updated");
+            assert_eq!(within.version, 1);
 
-    transaction.rollback().await.unwrap();
+            Err(PatchError::NotATable)
+        })
+        .await;
+    assert!(matches!(outcome, Err(PatchError::NotATable)));
 
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
     let after = row(&mut connection, id(1)).await;
     assert_eq!(after.name, "one");
     assert_eq!(after.version, 0);
@@ -252,7 +255,7 @@ async fn an_empty_batch_is_rejected() {
 #[tokio::test]
 async fn empty_patch_and_execute_returning_preserve_input_order() {
     let db = seeded().await;
-    let mut connection = db.acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
     let row1 = row(&mut connection, id(1)).await;
     let row2 = row(&mut connection, id(2)).await;
 

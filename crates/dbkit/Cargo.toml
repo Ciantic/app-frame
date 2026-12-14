@@ -6,12 +6,14 @@ edition.workspace = true
 [dependencies]
 chrono.workspace = true
 dbkit-macros = { path = "../dbkit-macros" }
+futures-core.workspace = true
 garde.workspace = true
 indexmap.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]
