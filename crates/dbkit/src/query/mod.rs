@@ -210,6 +210,11 @@ impl<M: Queryable> Query<M> {
         self
     }
 
+    /// Appends one filter to the top-level conjunction.
+    pub fn push_filter(&mut self, filter: Filter<M>) {
+        self.raw.filters.push(filter.into_raw());
+    }
+
     /// Appends to the `ORDER BY` list.
     pub fn order_by(mut self, order: impl IntoIterator<Item = OrderTerm<M>>) -> Self {
         self.raw

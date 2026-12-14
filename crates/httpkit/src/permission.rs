@@ -72,39 +72,48 @@ pub fn tenant_scope<T: DeserializeOwned>(
     filters: &[RawFilter],
     tenant_column: &str,
 ) -> ApiResult<TenantScope<T>> {
-    let mut tenants = Vec::new();
-    let mut found = false;
-
-    collect_tenants(filters, tenant_column, false, &mut tenants, &mut found)?;
-
-    if found && tenants.is_empty() {
-        return Err(ApiError::bad_request("the tenant filter has no value"));
-    }
-
-    if found {
-        Ok(TenantScope::Tenants(tenants))
-    } else {
-        Ok(TenantScope::Global)
+    match filter_values(filters, tenant_column)? {
+        Some(tenants) => Ok(TenantScope::Tenants(tenants)),
+        None => Ok(TenantScope::Global),
     }
 }
 
-fn collect_tenants<T: DeserializeOwned>(
+/// Reads `eq` and `any` filter values for `column` from the top-level `AND` part of the filter tree.
+pub fn filter_values<T: DeserializeOwned>(
     filters: &[RawFilter],
-    tenant_column: &str,
+    column: &str,
+) -> ApiResult<Option<Vec<T>>> {
+    let mut values = Vec::new();
+    let mut found = false;
+
+    collect_column_values(filters, column, false, &mut values, &mut found)?;
+
+    if found && values.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "filter on `{column}` has no value"
+        )));
+    }
+
+    if found { Ok(Some(values)) } else { Ok(None) }
+}
+
+fn collect_column_values<T: DeserializeOwned>(
+    filters: &[RawFilter],
+    column: &str,
     under_or: bool,
-    tenants: &mut Vec<T>,
+    values: &mut Vec<T>,
     found: &mut bool,
 ) -> ApiResult<()> {
     for filter in filters {
         match filter {
             RawFilter::Leaf(leaf) => {
-                if leaf.column != tenant_column {
+                if leaf.column != column {
                     continue;
                 }
                 if under_or {
-                    return Err(ApiError::bad_request(
-                        "a tenant filter cannot appear under `or`",
-                    ));
+                    return Err(ApiError::bad_request(format!(
+                        "filter on `{column}` cannot appear under `or`"
+                    )));
                 }
 
                 *found = true;
@@ -112,39 +121,41 @@ fn collect_tenants<T: DeserializeOwned>(
                 match leaf.operator {
                     FilterOperator::Eq => {
                         let value = leaf.operand.value().ok_or_else(|| {
-                            ApiError::bad_request("the tenant filter has no value")
+                            ApiError::bad_request(format!("filter on `{column}` has no value"))
                         })?;
 
-                        tenants.push(deserialize(value.as_json())?);
+                        values.push(deserialize(value.as_json())?);
                     }
                     FilterOperator::Any => {
-                        let values = match &leaf.operand {
+                        let raw_values = match &leaf.operand {
                             Operand::List { values, .. } => values.as_json(),
                             _ => {
-                                return Err(ApiError::bad_request(
-                                    "the tenant `any` filter needs a list",
-                                ));
+                                return Err(ApiError::bad_request(format!(
+                                    "`any` filter on `{column}` needs a list"
+                                )));
                             }
                         };
-                        let values = values.as_array().ok_or_else(|| {
-                            ApiError::bad_request("the tenant `any` filter needs a list")
+                        let raw_values = raw_values.as_array().ok_or_else(|| {
+                            ApiError::bad_request(format!(
+                                "`any` filter on `{column}` needs a list"
+                            ))
                         })?;
 
-                        for value in values {
-                            tenants.push(deserialize(value.clone())?);
+                        for value in raw_values {
+                            values.push(deserialize(value.clone())?);
                         }
                     }
                     _ => {
-                        return Err(ApiError::bad_request(
-                            "the tenant filter must use `eq` or `any`",
-                        ));
+                        return Err(ApiError::bad_request(format!(
+                            "filter on `{column}` must use `eq` or `any`"
+                        )));
                     }
                 }
             }
             RawFilter::Group(group) => {
                 let under_or = under_or || group.combinator == Combinator::Or;
 
-                collect_tenants(&group.filters, tenant_column, under_or, tenants, found)?;
+                collect_column_values(&group.filters, column, under_or, values, found)?;
             }
         }
     }

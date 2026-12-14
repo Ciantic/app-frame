@@ -1,0 +1,18 @@
+[package]
+name = "http-custom-permissions"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+dbkit = { path = "../../crates/dbkit" }
+garde.workspace = true
+httpkit = { path = "../../crates/httpkit" }
+serde.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+pgtest-server = { path = "../../crates/pgtest-server" }
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

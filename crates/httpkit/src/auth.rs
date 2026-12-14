@@ -5,16 +5,15 @@ use crate::Auth;
 use crate::HasSession;
 use crate::Middleware;
 use crate::Permission;
-use crate::Session;
 use crate::WithCtx;
 use crate::authorize;
 use crate::http::BoxFuture;
 use crate::http::Request;
 use std::sync::Arc;
 
-/// Authenticates an incoming `Request` using state `S` and produces a `Session`.
+/// Authenticates an incoming `Request` using state `S` and produces a session value.
 pub trait Authenticator<S>: Clone + Send + Sync + 'static {
-    type Session: Session + Clone + Send + Sync + 'static;
+    type Session: Clone + Send + Sync + 'static;
 
     fn authenticate<'a>(
         &'a self,
