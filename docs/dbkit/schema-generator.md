@@ -10,7 +10,7 @@ generated or hand-written:
 ```rust
 pub static SCHEMA: Schema = Schema {
     name: "invoice",
-    sql: include_str!("../db/schema.sql"),
+    sql: include_str!("schema.sql"),
     models: &MODELS,
     dependencies: &[&user_service::db::schema::SCHEMA],
     source: SchemaSource::Generated,

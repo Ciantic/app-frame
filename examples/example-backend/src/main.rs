@@ -45,18 +45,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
 
     if let Some(path) = cli.schema_out {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, SCHEMA.all_sql())?;
+        SCHEMA
+            .write_to(&path)
+            .map_err(|problems| problems.join("\n"))?;
         println!("Wrote schema SQL to {}", path.display());
         return Ok(());
     }
 
     if cli.schema {
-        print!("{}", SCHEMA.all_sql());
+        SCHEMA.write().map_err(|problems| problems.join("\n"))?;
+        println!("Wrote schema SQL to {}", SCHEMA.path);
         return Ok(());
     }
 

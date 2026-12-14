@@ -4,10 +4,9 @@ use pgtest_server::PgtestServer;
 #[test]
 fn schema_sql_is_generated() {
     assert_eq!(
-        SCHEMA.all_sql(),
-        include_str!("../schema.sql"),
-        "regenerate with `cargo run -p example-backend --bin example-backend -- --schema \
-         --schema-out examples/example-backend/schema.sql`"
+        SCHEMA.generate().unwrap(),
+        SCHEMA.sql,
+        "regenerate with `cargo run -p example-backend --bin example-backend -- --schema`"
     );
 }
 

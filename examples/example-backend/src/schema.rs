@@ -7,8 +7,9 @@ static MODELS: LazyLock<Vec<TableMeta>> = LazyLock::new(Vec::new);
 
 pub static SCHEMA: Schema = Schema {
     name: "example-backend",
-    sql: "",
+    path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/schema.sql"),
+    sql: include_str!("schema.sql"),
     models: &MODELS,
     dependencies: &[&invoice_service::db::schema::SCHEMA],
-    source: SchemaSource::Generated,
+    source: SchemaSource::Combined,
 };
