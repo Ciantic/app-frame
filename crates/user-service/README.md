@@ -29,8 +29,8 @@ Passwords, OAuth providers and authorization rules are out of scope for now.
 
 ## Layout
 
-- [schema.sql](./src/db/schema.sql) — the `user` and `user_session` tables,
-  exposed as `user_service::db::schema::SCHEMA`.
+- [schema.rs](./src/db/schema.rs) — exposes `user_service::db::schema::SCHEMA`,
+  which generates the `user` and `user_session` tables on demand.
 - [models](./src/db/models) — `User` and `UserSession` structs plus their id
   newtypes. They serialise to JSON and derive `sqlx::FromRow`.
 - [primitives](./src/db/primitives) — value types the models use, such as

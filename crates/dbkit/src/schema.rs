@@ -16,19 +16,17 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-/// Whether a service's SQL file is generated from its models or maintained by hand.
+/// Whether a schema's SQL is generated from its models, maintained by hand, or combined from dependencies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaSource {
     Generated,
-    Handwritten,
+    Handwritten(&'static str),
     Combined,
 }
 
 /// One service's schema fragment, its models and the fragments it depends on.
 pub struct Schema {
     pub name: &'static str,
-    pub path: &'static str,
-    pub sql: &'static str,
     pub models: &'static LazyLock<Vec<TableMeta>>,
     pub dependencies: &'static [&'static Schema],
     pub source: SchemaSource,
@@ -38,31 +36,12 @@ impl Schema {
     /// Renders this service's tables, keys, indexes and triggers from its models.
     pub fn generate(&self) -> Result<String, Vec<String>> {
         match self.source {
-            SchemaSource::Handwritten => Err(vec![format!(
+            SchemaSource::Handwritten(_) => Err(vec![format!(
                 "schema \"{}\" is hand-written; switch it to `SchemaSource::Generated` first",
                 self.name,
             )]),
             SchemaSource::Generated => self.generate_fragment(),
-            SchemaSource::Combined => {
-                let mut visited = BTreeSet::new();
-                let mut raw_fragments = Vec::new();
-                for dependency in self.dependencies {
-                    dependency.collect_sql(&mut visited, &mut raw_fragments);
-                }
-                let mut fragments: Vec<(&'static str, String)> = raw_fragments
-                    .into_iter()
-                    .map(|(name, sql)| (name, sql.to_owned()))
-                    .collect();
-                if !self.models.is_empty() {
-                    fragments.push((self.name, self.generate_fragment()?));
-                }
-                Ok(format_combined_sql(
-                    &fragments
-                        .iter()
-                        .map(|(name, sql)| (*name, sql.as_str()))
-                        .collect::<Vec<_>>(),
-                ))
-            }
+            SchemaSource::Combined => self.all_sql(),
         }
     }
 
@@ -82,16 +61,8 @@ impl Schema {
         Ok(format!("{header}\n\n{body}\n"))
     }
 
-    /// Generates this schema's SQL and writes it to `self.path`.
-    pub fn write(&self) -> Result<(), Vec<String>> {
-        if self.path.is_empty() {
-            return Err(vec![format!("schema \"{}\" has no path", self.name)]);
-        }
-        self.write_to(self.path)
-    }
-
     /// Generates this schema's SQL and writes it to `path`, creating parent directories if needed.
-    pub fn write_to(&self, path: impl AsRef<Path>) -> Result<(), Vec<String>> {
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<(), Vec<String>> {
         let sql = self.generate()?;
         let path = path.as_ref();
         if let Some(parent) = path.parent()
@@ -110,9 +81,10 @@ impl Schema {
 
     /// Applies every dependency fragment and this fragment, dependencies first.
     pub async fn apply(&self, pool: &PgPool) -> sqlx::Result<()> {
-        sqlx::raw_sql(AssertSqlSafe(self.all_sql()))
-            .execute(pool)
-            .await?;
+        let sql = self
+            .all_sql()
+            .map_err(|problems| sqlx::Error::Protocol(problems.join("\n")))?;
+        sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
 
         Ok(())
     }
@@ -123,14 +95,11 @@ impl Schema {
     }
 
     /// The dependencies' SQL followed by this fragment's, each service once.
-    pub fn all_sql(&self) -> String {
-        if self.source == SchemaSource::Combined {
-            return self.sql.to_owned();
-        }
+    pub fn all_sql(&self) -> Result<String, Vec<String>> {
         let mut visited = BTreeSet::new();
         let mut fragments = Vec::new();
-        self.collect_sql(&mut visited, &mut fragments);
-        format_combined_sql(&fragments)
+        self.collect_sql(&mut visited, &mut fragments)?;
+        Ok(format_combined_sql(&fragments))
     }
 
     /// The dependencies' models followed by this fragment's, each service once.
@@ -144,17 +113,27 @@ impl Schema {
     fn collect_sql(
         &self,
         visited: &mut BTreeSet<&'static str>,
-        fragments: &mut Vec<(&'static str, &'static str)>,
-    ) {
+        fragments: &mut Vec<(&'static str, String)>,
+    ) -> Result<(), Vec<String>> {
         if !visited.insert(self.name) {
-            return;
+            return Ok(());
         }
         for dependency in self.dependencies {
-            dependency.collect_sql(visited, fragments);
+            dependency.collect_sql(visited, fragments)?;
         }
-        if self.source != SchemaSource::Combined && !self.sql.is_empty() {
-            fragments.push((self.name, self.sql));
+        match self.source {
+            SchemaSource::Handwritten(sql) => {
+                if !sql.is_empty() {
+                    fragments.push((self.name, sql.to_owned()));
+                }
+            }
+            SchemaSource::Generated | SchemaSource::Combined => {
+                if !self.models.is_empty() {
+                    fragments.push((self.name, self.generate_fragment()?));
+                }
+            }
         }
+        Ok(())
     }
 
     fn collect_models(&self, visited: &mut BTreeSet<&'static str>, models: &mut Vec<TableMeta>) {
@@ -168,10 +147,10 @@ impl Schema {
     }
 }
 
-fn format_combined_sql(fragments: &[(&'static str, &str)]) -> String {
+fn format_combined_sql(fragments: &[(&'static str, String)]) -> String {
     let body = fragments
         .iter()
-        .map(|(_, sql)| *sql)
+        .map(|(_, sql)| sql.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     if fragments.len() > 1 {
@@ -1077,33 +1056,27 @@ mod tests {
     static MODELS_B: LazyLock<Vec<TableMeta>> = LazyLock::new(Vec::new);
     static BASE: Schema = Schema {
         name: "base",
-        path: "",
-        sql: "base;",
         models: &MODELS_A,
         dependencies: &[],
-        source: SchemaSource::Handwritten,
+        source: SchemaSource::Handwritten("base;"),
     };
     static MIDDLE: Schema = Schema {
         name: "middle",
-        path: "",
-        sql: "middle;",
         models: &MODELS_B,
         dependencies: &[&BASE],
-        source: SchemaSource::Handwritten,
+        source: SchemaSource::Handwritten("middle;"),
     };
     static TOP: Schema = Schema {
         name: "top",
-        path: "",
-        sql: "top;",
         models: &MODELS_A,
         dependencies: &[&MIDDLE, &BASE],
-        source: SchemaSource::Handwritten,
+        source: SchemaSource::Handwritten("top;"),
     };
 
     #[test]
     fn composes_dependencies_once_in_order() {
         assert_eq!(
-            TOP.all_sql(),
+            TOP.all_sql().unwrap(),
             "-- Generated by dbkit from the \"base\", \"middle\", \"top\" schemas. Do not \
              edit.\n\nbase;\nmiddle;\ntop;"
         );

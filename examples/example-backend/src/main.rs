@@ -12,6 +12,8 @@ use tokio::net::TcpListener;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
+const SCHEMA_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/schema.sql");
+
 #[derive(Parser)]
 #[command(name = "example-backend")]
 struct Cli {
@@ -46,15 +48,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     if let Some(path) = cli.schema_out {
         SCHEMA
-            .write_to(&path)
+            .write(&path)
             .map_err(|problems| problems.join("\n"))?;
         println!("Wrote schema SQL to {}", path.display());
         return Ok(());
     }
 
     if cli.schema {
-        SCHEMA.write().map_err(|problems| problems.join("\n"))?;
-        println!("Wrote schema SQL to {}", SCHEMA.path);
+        SCHEMA
+            .write(SCHEMA_PATH)
+            .map_err(|problems| problems.join("\n"))?;
+        println!("Wrote schema SQL to {SCHEMA_PATH}");
         return Ok(());
     }
 

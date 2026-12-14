@@ -14,7 +14,8 @@ Recipients, retries and provider integrations are out of scope for now.
 
 ## Layout
 
-- [schema.sql](./src/db/schema.sql) — the `email` table.
+- [schema.rs](./src/db/schema.rs) — exposes `email_service::db::schema::SCHEMA`,
+  which generates the `email` table on demand.
 - [models](./src/db/models) — the `Email` struct plus its id newtype. It
   serialises to JSON and derives `sqlx::FromRow`.
 - [lib.rs](./src/lib.rs) — library entry point for other services.
