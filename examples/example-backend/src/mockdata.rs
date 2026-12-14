@@ -1,3 +1,4 @@
+use crate::schema::SCHEMA;
 use chrono::DateTime;
 use chrono::Utc;
 use invoice_service::db::models::customer::Customer;
@@ -13,7 +14,6 @@ use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
 use invoice_service::db::primitives::tax_rate::TaxRate;
 use invoice_service::db::primitives::unit::Unit;
-use invoice_service::db::schema::SCHEMA;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use user_service::db::models::tenant::TenantId;

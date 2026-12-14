@@ -3,8 +3,8 @@ use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
+use example_backend::schema::SCHEMA;
 use httpkit::sdk::TsOptions;
-use invoice_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
 use sqlx::PgPool;
 use std::path::PathBuf;
@@ -17,6 +17,9 @@ use uuid::Uuid;
 struct Cli {
     #[arg(long)]
     schema: bool,
+
+    #[arg(long)]
+    schema_out: Option<PathBuf>,
 
     #[arg(long)]
     sdk_ts: bool,
@@ -40,6 +43,17 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
+
+    if let Some(path) = cli.schema_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, SCHEMA.all_sql())?;
+        println!("Wrote schema SQL to {}", path.display());
+        return Ok(());
+    }
 
     if cli.schema {
         print!("{}", SCHEMA.all_sql());

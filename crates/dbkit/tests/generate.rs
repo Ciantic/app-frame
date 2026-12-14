@@ -123,3 +123,24 @@ fn rejects_a_handwritten_schema() {
 
     assert!(problems[0].contains("is hand-written"), "{problems:?}");
 }
+
+#[test]
+fn all_sql_skips_empty_fragments() {
+    static EMPTY_MODELS: LazyLock<Vec<TableMeta>> = LazyLock::new(Vec::new);
+    static DEP: Schema = Schema {
+        name: "dep",
+        sql: "create table \"dep\" (\"id\" uuid not null);\n",
+        models: &PARENT_MODELS,
+        dependencies: &[],
+        source: SchemaSource::Generated,
+    };
+    static COMPOSITE: Schema = Schema {
+        name: "composite",
+        sql: "",
+        models: &EMPTY_MODELS,
+        dependencies: &[&DEP],
+        source: SchemaSource::Generated,
+    };
+
+    assert_eq!(COMPOSITE.all_sql(), DEP.sql);
+}
