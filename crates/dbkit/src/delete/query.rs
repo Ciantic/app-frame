@@ -106,7 +106,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     /// Renders the `DELETE ... RETURNING` statement returning all model columns.
     pub fn render_returning(&self) -> Result<RenderedDelete, DeleteError> {
         let meta = table_meta::<K>()?;
-        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name()).collect();
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
         render_delete(&self.entries, &returning, self.limits)
     }
 

@@ -6,6 +6,7 @@ use dbkit::Cardinality;
 use dbkit::ColumnRef;
 use dbkit::DbModel;
 use dbkit::DbProjection;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use dbkit::HasBetween;
 use dbkit::HasContains;
@@ -46,7 +47,7 @@ macro_rules! assert_impl {
     };
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "orders")]
 pub struct Order {
     #[db(primary_key, pgtype = "uuid")]
@@ -77,7 +78,7 @@ pub struct Order {
 #[db(pgtype = "uuid")]
 pub struct WidgetId(pub Uuid);
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "order_items")]
 pub struct OrderItem {
     #[db(primary_key, pgtype = "uuid")]

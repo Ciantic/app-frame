@@ -35,7 +35,7 @@ impl<M: Queryable> Serialize for Query<M> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         RawQuerySer::<M> {
             raw: &self.raw,
-            columns: M::meta().columns(),
+            columns: M::query_columns(),
             _marker: PhantomData,
         }
         .serialize(serializer)
@@ -294,7 +294,7 @@ impl<'de, M: Queryable> Deserialize<'de> for Query<M> {
         let limits = QueryLimits::default();
         let meta = M::meta();
         let source_name = source_name_of::<M>(meta);
-        let columns = meta.columns();
+        let columns = M::query_columns();
         match parse_raw_from_deserializer(deserializer, source_name, columns, &graph, &limits, 0)? {
             Ok(raw) => Ok(Query::from_raw(raw)),
             Err(error) => Err(D::Error::custom(error)),
@@ -311,7 +311,7 @@ pub(crate) fn parse_with<M: Queryable>(
     let mut deserializer = serde_json::Deserializer::from_str(json);
     let meta = M::meta();
     let source_name = source_name_of::<M>(meta);
-    let columns = meta.columns();
+    let columns = M::query_columns();
 
     match parse_raw_from_deserializer(&mut deserializer, source_name, columns, graph, limits, 0) {
         Ok(Ok(raw)) => Ok(Query::from_raw(raw)),

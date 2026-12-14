@@ -1,7 +1,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use dbkit::DbModel;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use dbkit::Filter;
 use dbkit::Query;
 use dbkit::Selected;
@@ -10,7 +10,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-#[derive(DbModel, DbSelect, sqlx::FromRow)]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the table metadata"
@@ -45,7 +45,7 @@ struct OrderLive {
 }
 
 /// A model whose rows come from a query rather than a table.
-#[derive(DbModel, DbSelect, sqlx::FromRow)]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[db(subquery = "SELECT status, max(total) AS total FROM orders_live GROUP BY status")]
 struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
@@ -647,7 +647,7 @@ async fn the_query_takes_a_transaction_and_a_connection() {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "customers_live")]
 struct CustomerLive {
     #[db(primary_key, pgtype = "uuid")]
@@ -664,7 +664,7 @@ struct CustomerLive {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "invoices_live")]
 struct InvoiceLive {
     #[db(primary_key, pgtype = "uuid")]
@@ -684,7 +684,7 @@ struct InvoiceLive {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "invoice_items_live")]
 struct InvoiceItemLive {
     #[db(primary_key, pgtype = "uuid")]

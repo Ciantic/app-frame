@@ -3,7 +3,7 @@ use dbkit::DbInsert;
 use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use dbkit::QueryGraph;
 use dbkit::Schema;
@@ -60,7 +60,7 @@ struct ItemId(Uuid);
     DbPatch,
     DbMerge,
     DbDelete,
-    DbSelect,
+    DbQuery,
 )]
 #[db(table = "item")]
 struct Item {

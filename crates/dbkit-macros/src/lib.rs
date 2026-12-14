@@ -1,4 +1,4 @@
-//! Derive macros for `dbkit`: model metadata, patch, insert, delete, value and select types; see `docs/dbkit/`.
+//! Derive macros for `dbkit`: model metadata, query, patch, insert, merge, delete and value types; see `docs/dbkit/`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -15,7 +15,7 @@ mod derive_keys;
 mod derive_merge;
 mod derive_patch;
 mod derive_projection;
-mod derive_select;
+mod derive_query;
 mod derive_value;
 
 /// Reads a model's `#[db(...)]` annotations and generates `impl dbkit::Model`; see `docs/dbkit/annotations.md`.
@@ -95,12 +95,12 @@ pub fn derive_db_value(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Generates `<Model>Select`, whose `Selected<T>` fields distinguish absent columns; see `docs/dbkit/annotations.md`.
-#[proc_macro_derive(DbSelect, attributes(db))]
-pub fn derive_db_select(input: TokenStream) -> TokenStream {
+/// Generates `<Model>Column`, `<Model>Columns`, `<Model>Select`, `Model::query()`, and `impl dbkit::Queryable`.
+#[proc_macro_derive(DbQuery, attributes(db))]
+pub fn derive_db_query(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
 
-    match derive_select::expand(&input) {
+    match derive_query::expand(&input) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -120,7 +120,6 @@ pub fn derive_db_projection(input: TokenStream) -> TokenStream {
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let annotations = annotations::parse(input)?;
     let name = &input.ident;
-    let columns_type = format_ident!("{name}Column");
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
 
     // `Vec` because a `const` cannot splice another model's columns; built once and leaked for `'static`.
@@ -128,13 +127,69 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .columns
         .iter()
         .map(|column| match column {
-            annotations::Column::Scalar { name, .. } => {
-                let variant = derive_columns::variant(name);
+            annotations::Column::Scalar {
+                name,
+                ty,
+                nullable,
+                pg_type,
+                pg_default,
+                query_ops,
+                orderable,
+                generated,
+                triggers,
+            } => {
+                let literal = name.to_string();
+                let literal = literal.trim_start_matches("r#");
+                let ty = annotations::underlying(ty);
+                let pg_type = match pg_type {
+                    annotations::PgType::Declared(pg_type) => quote!(#pg_type),
+                    annotations::PgType::Inherited => quote!(<#ty as ::dbkit::DbType>::PG_TYPE),
+                };
+                let pg_default = match pg_default {
+                    annotations::PgDefault::Declared(default) => {
+                        quote!(::core::option::Option::Some(#default))
+                    }
+                    annotations::PgDefault::None => quote!(::core::option::Option::None),
+                    annotations::PgDefault::Inherited => {
+                        quote!(<#ty as ::dbkit::DbType>::PG_DEFAULT)
+                    }
+                };
+                let generated = match generated {
+                    Some(expression) => quote!(::core::option::Option::Some(#expression)),
+                    None => quote!(::core::option::Option::None),
+                };
+                let query_ops: Vec<TokenStream2> = query_ops
+                    .iter()
+                    .map(|operator| {
+                        let operator =
+                            syn::Ident::new(operator.variant(), proc_macro2::Span::call_site());
+                        quote!(::dbkit::FilterOperator::#operator)
+                    })
+                    .collect();
+                let triggers: Vec<TokenStream2> = triggers
+                    .iter()
+                    .map(|trigger| {
+                        let name = &trigger.name;
+                        let table = &trigger.table;
+                        quote! {
+                            ::dbkit::TriggerRef {
+                                name: #name,
+                                table: #table,
+                            }
+                        }
+                    })
+                    .collect();
                 syn::parse_quote! {
-                    columns.push(
-                        &#columns_type::#variant
-                            as &'static dyn ::dbkit::ErasedColumn
-                    );
+                    columns.push(::dbkit::ColumnMeta {
+                        name: #literal,
+                        pg_type: #pg_type,
+                        pg_default: #pg_default,
+                        nullable: #nullable,
+                        generated: #generated,
+                        orderable: #orderable,
+                        query_ops: &[#(#query_ops),*],
+                        triggers: &[#(#triggers),*],
+                    });
                 }
             }
             annotations::Column::Flattened { name, ty } => syn::parse_quote! {
@@ -165,7 +220,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 ::std::sync::OnceLock::new();
 
             ::dbkit::Meta::Fragment(META.get_or_init(|| {
-                let mut columns: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
+                let mut columns: ::std::vec::Vec<::dbkit::ColumnMeta> =
                     ::std::vec::Vec::new();
                 #(#push_columns)*
 
@@ -201,7 +256,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     ::std::sync::OnceLock::new();
 
                 ::dbkit::Meta::SubQuery(META.get_or_init(|| {
-                    let mut columns: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
+                    let mut columns: ::std::vec::Vec<::dbkit::ColumnMeta> =
                         ::std::vec::Vec::new();
                     #(#push_columns)*
 
@@ -371,7 +426,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     ::std::sync::OnceLock::new();
 
                 ::dbkit::Meta::Table(META.get_or_init(|| {
-                    let mut columns: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
+                    let mut columns: ::std::vec::Vec<::dbkit::ColumnMeta> =
                         ::std::vec::Vec::new();
                     #(#push_columns)*
 
@@ -406,36 +461,11 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
 
-    let columns = derive_columns::expand(input, &annotations)?;
     let keys = derive_keys::expand(input, &annotations)?;
     let tenant_owned = match (&annotations.shape, &annotations.tenant) {
         (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
             let column =
                 syn::LitStr::new(tenant.to_string().trim_start_matches("r#"), tenant.span());
-            let tenant_filterable = annotations.columns.iter().any(|col| match col {
-                annotations::Column::Scalar {
-                    name, query_ops, ..
-                } => {
-                    name == tenant
-                        && query_ops.iter().any(|op| {
-                            matches!(
-                                op,
-                                annotations::FilterOperator::Eq | annotations::FilterOperator::Any
-                            )
-                        })
-                }
-                _ => false,
-            });
-            let filterable_impl = if tenant_filterable {
-                quote! {
-                    #[automatically_derived]
-                    impl #impl_generics ::dbkit::TenantFilterable for #name #type_generics
-                        #where_clause
-                    {}
-                }
-            } else {
-                quote!()
-            };
 
             quote! {
                 #[automatically_derived]
@@ -444,8 +474,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 {
                     const TENANT_COLUMN: &'static str = #column;
                 }
-
-                #filterable_impl
             }
         }
         _ => quote!(),
@@ -509,8 +537,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
 
         #keys
-
-        #columns
 
         #tenant_owned
 

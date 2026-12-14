@@ -3,7 +3,7 @@ use dbkit::DbInsert;
 use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use httpkit::ApiError;
 use httpkit::Auth;
 use httpkit::Authenticator;
@@ -51,7 +51,7 @@ pub struct TenantId(#[garde(skip)] pub Uuid);
     DbPatch,
     DbMerge,
     DbDelete,
-    DbSelect,
+    DbQuery,
 )]
 #[db(table = "widget")]
 pub struct Widget {
@@ -147,7 +147,7 @@ async fn the_full_router_builds_with_metadata() {
     assert!(query_route_spec.find_entity("Widget").is_some());
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbSelect)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery)]
 #[db(table = "gadget")]
 #[db(query_permission("gadget:read", "widget:read"))]
 struct Gadget {

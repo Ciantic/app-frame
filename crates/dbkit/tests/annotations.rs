@@ -226,10 +226,10 @@ fn derive_generates_table_metadata() {
         .iter()
         .map(|column| {
             (
-                column.name(),
-                column.nullable(),
-                column.pg_type(),
-                column.pg_default(),
+                column.name,
+                column.nullable,
+                column.pg_type,
+                column.pg_default,
             )
         })
         .collect();
@@ -246,7 +246,7 @@ fn derive_generates_table_metadata() {
     );
 
     assert_eq!(
-        meta.columns[1].query_ops(),
+        meta.columns[1].query_ops,
         [
             FilterOperator::Eq,
             FilterOperator::Neq,
@@ -254,7 +254,7 @@ fn derive_generates_table_metadata() {
             FilterOperator::Any,
         ]
     );
-    assert!(meta.columns[0].query_ops().is_empty());
+    assert!(meta.columns[0].query_ops.is_empty());
 }
 
 #[test]
@@ -266,10 +266,10 @@ fn derive_inherits_pgtype_and_pgdefault_from_the_field_type() {
         .iter()
         .map(|column| {
             (
-                column.name(),
-                column.nullable(),
-                column.pg_type(),
-                column.pg_default(),
+                column.name,
+                column.nullable,
+                column.pg_type,
+                column.pg_default,
             )
         })
         .collect();
@@ -289,7 +289,7 @@ fn derive_inherits_pgtype_and_pgdefault_from_the_field_type() {
 fn derive_generates_relations_constraints_and_generated_columns() {
     let meta = Annotated::meta().into_table();
 
-    let columns: Vec<&str> = meta.columns.iter().map(|column| column.name()).collect();
+    let columns: Vec<&str> = meta.columns.iter().map(|column| column.name).collect();
     assert_eq!(
         columns,
         ["id", "tenant_id", "widget_id", "name", "generated"]
@@ -316,8 +316,8 @@ fn derive_generates_relations_constraints_and_generated_columns() {
     assert_eq!(meta.indexes[0].name, "annotated_name_idx");
     assert_eq!(meta.indexes[0].columns, ["name"]);
 
-    assert_eq!(meta.columns[4].generated(), Some("1"));
-    assert_eq!(meta.columns[0].generated(), None);
+    assert_eq!(meta.columns[4].generated, Some("1"));
+    assert_eq!(meta.columns[0].generated, None);
 }
 
 #[test]
@@ -373,24 +373,24 @@ fn derive_generates_trigger_declarations_and_definitions() {
     let column = |name: &str| {
         meta.columns
             .iter()
-            .find(|column| column.name() == name)
+            .find(|column| column.name == name)
             .expect("a column")
     };
     assert_eq!(
-        column("total").triggers(),
+        column("total").triggers,
         [dbkit::TriggerRef {
             name: "triggered_total",
             table: "other",
         }]
     );
     assert_eq!(
-        column("refilled").triggers(),
+        column("refilled").triggers,
         [dbkit::TriggerRef {
             name: "triggered_struct",
             table: "triggered",
         }]
     );
-    assert!(column("label").triggers().is_empty());
+    assert!(column("label").triggers.is_empty());
 }
 
 #[test]
@@ -425,7 +425,7 @@ fn generated_and_relation_fields_are_absent_from_write_inputs() {
 fn derive_splices_flattened_columns_in_place() {
     let meta = Frame::meta();
 
-    let columns: Vec<&str> = meta.columns().iter().map(|column| column.name()).collect();
+    let columns: Vec<&str> = meta.columns().iter().map(|column| column.name).collect();
     assert_eq!(columns, ["id", "width", "height", "label"]);
     assert_eq!(&meta.columns()[1..3], Size::meta().columns());
 }
@@ -439,7 +439,7 @@ fn fragment_metadata_has_no_table() {
     assert_eq!(
         meta.columns()
             .iter()
-            .map(|column| column.name())
+            .map(|column| column.name)
             .collect::<Vec<_>>(),
         ["width", "height"]
     );
@@ -459,7 +459,7 @@ fn subquery_metadata_has_sql_and_no_table() {
     assert_eq!(
         meta.columns()
             .iter()
-            .map(|column| column.name())
+            .map(|column| column.name)
             .collect::<Vec<_>>(),
         ["tenant_id", "status", "total"]
     );
@@ -474,7 +474,7 @@ fn a_subquery_splices_flattened_columns_in_place() {
     assert_eq!(
         meta.columns()
             .iter()
-            .map(|column| column.name())
+            .map(|column| column.name)
             .collect::<Vec<_>>(),
         ["width", "height"]
     );
@@ -500,12 +500,12 @@ fn derive_omits_absent_roles_and_marks_optionals() {
     assert!(
         meta.columns
             .iter()
-            .any(|column| column.name() == "note" && column.nullable())
+            .any(|column| column.name == "note" && column.nullable)
     );
     assert!(
         meta.columns
             .iter()
-            .all(|column| column.query_ops().is_empty())
+            .all(|column| column.query_ops.is_empty())
     );
 }
 

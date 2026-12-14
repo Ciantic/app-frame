@@ -5,6 +5,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use dbkit::DbModel;
 use dbkit::DbPatch;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
@@ -28,7 +29,7 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 pub struct UserSessionId(#[garde(skip)] pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbPatch)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery, DbPatch)]
 #[db(table = "user_session")]
 pub struct UserSession {
     #[db(primary_key)]

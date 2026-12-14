@@ -2,13 +2,13 @@ use super::customer::Customer;
 use super::customer::CustomerId;
 use crate::db::primitives::money::Money;
 use dbkit::DbModel;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use serde::Deserialize;
 use serde::Serialize;
 use user_service::db::models::tenant::TenantId;
 
 /// Read-only invoice totals per customer, aggregated over non-deleted invoices.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbSelect)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery)]
 #[db(subquery = r#"
 SELECT
     i."tenant_id",

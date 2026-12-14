@@ -1,7 +1,8 @@
-//! Derive of `<Model>Select`: one `Selected<T>` per column, so a missing column differs from a selected `NULL`.
+//! Derive of `DbQuery`: `<Model>Column`, `<Model>Columns`, `<Model>Select`, `Model::query()`, and `Queryable`.
 
 use crate::annotations;
 use crate::annotations::Column;
+use crate::derive_columns;
 use proc_macro2::TokenStream;
 use quote::format_ident;
 use quote::quote;
@@ -10,13 +11,16 @@ use syn::Type;
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let annotations = annotations::parse(input)?;
+    let columns = derive_columns::expand(input, &annotations)?;
     let name = &input.ident;
+    let columns_type = format_ident!("{name}Column");
     let select = format_ident!("{name}Select");
     let doc = format!(
         "One row of [`{name}`] decoded from a projection: every column is a [`dbkit::Selected`], \
          `Set` when the query selected it and `Absent` otherwise."
     );
     let generics = &input.generics;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
 
     let mut definitions = Vec::new();
     let mut decoders = Vec::new();
@@ -90,7 +94,39 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    let tenant_filterable = match (&annotations.shape, &annotations.tenant) {
+        (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
+            let is_filterable = annotations.columns.iter().any(|col| match col {
+                annotations::Column::Scalar {
+                    name, query_ops, ..
+                } => {
+                    name == tenant
+                        && query_ops.iter().any(|op| {
+                            matches!(
+                                op,
+                                annotations::FilterOperator::Eq | annotations::FilterOperator::Any
+                            )
+                        })
+                }
+                _ => false,
+            });
+            if is_filterable {
+                quote! {
+                    #[automatically_derived]
+                    impl #impl_generics ::dbkit::TenantFilterable for #name #type_generics
+                        #where_clause
+                    {}
+                }
+            } else {
+                quote!()
+            }
+        }
+        _ => quote!(),
+    };
+
     Ok(quote! {
+        #columns
+
         #[doc = #doc]
         #[derive(
             Debug,
@@ -135,11 +171,29 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
-        impl ::dbkit::Selectable for #name {
+        #[automatically_derived]
+        impl ::dbkit::Queryable for #name {
+            type Column = #columns_type;
             type Select = #select;
+
+            fn query_columns() -> &'static [&'static dyn ::dbkit::ErasedColumn] {
+                static COLUMNS: ::std::sync::OnceLock<&'static [&'static dyn ::dbkit::ErasedColumn]> =
+                    ::std::sync::OnceLock::new();
+
+                *COLUMNS.get_or_init(|| {
+                    let cols: ::std::vec::Vec<&'static dyn ::dbkit::ErasedColumn> =
+                        <#columns_type as ::dbkit::Column>::all()
+                            .iter()
+                            .map(|c| c as &'static dyn ::dbkit::ErasedColumn)
+                            .collect();
+                    ::std::boxed::Box::leak(cols.into_boxed_slice())
+                })
+            }
 
             #register_fn
         }
+
+        #tenant_filterable
     })
 }
 

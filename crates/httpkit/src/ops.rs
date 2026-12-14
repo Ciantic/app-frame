@@ -14,7 +14,6 @@ use dbkit::Query;
 use dbkit::QueryGraph;
 use dbkit::QueryLimits;
 use dbkit::Queryable;
-use dbkit::Selectable;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -137,7 +136,7 @@ pub async fn query_projections<M>(
     limits: &QueryLimits,
 ) -> ApiResult<Vec<M::Select>>
 where
-    M: Queryable + Selectable,
+    M: Queryable,
     M::Select: Serialize + Send + Unpin,
 {
     let rows = query.plan_projections(graph, limits)?.execute(pool).await?;

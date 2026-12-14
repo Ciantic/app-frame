@@ -15,7 +15,7 @@ pub(crate) fn expand(
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &input.generics,
-            "`DbModel` cannot generate a column enum for a struct with generic parameters; the \
+            "`DbQuery` cannot generate a column enum for a struct with generic parameters; the \
              column list is one `static` per type",
         ));
     }
@@ -341,11 +341,6 @@ pub(crate) fn expand(
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #visibility enum #columns {
             #(#variants),*
-        }
-
-        #[automatically_derived]
-        impl ::dbkit::Queryable for #name {
-            type Column = #columns;
         }
 
         impl #columns {

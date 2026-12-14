@@ -5,7 +5,6 @@ use crate::ErasedColumn;
 use crate::Meta;
 use crate::Queryable;
 use crate::SelectRow;
-use crate::Selectable;
 use crate::query::Bind;
 use crate::query::Combinator;
 use crate::query::Error;
@@ -185,13 +184,13 @@ impl<T> fmt::Display for QueryPlan<T> {
 /// Renders a child split-query `SELECT` at plan time with `None` placeholders for parent join keys.
 pub fn render_child_batch_plan(
     meta: Meta,
+    columns: &[&'static dyn ErasedColumn],
     local_and_target_cols: (&[&str], &[&str]),
     child_query: &RawQuery,
     is_many: bool,
     extra_select: &[&str],
     limits: &QueryLimits,
 ) -> Result<PlannedChildSql, Error> {
-    let columns = meta.columns();
     let (_, target_join_cols) = local_and_target_cols;
     if target_join_cols.is_empty() {
         return Err(Error::InvalidRelation {
@@ -239,7 +238,7 @@ pub fn render_child_batch_plan(
         format!("SELECT {select_sql} FROM {source_sql}{where_sql}")
     } else {
         let mut order_sql = String::new();
-        push_order_by(meta, &child_query.order, limits, &mut order_sql)?;
+        push_order_by(meta, columns, &child_query.order, limits, &mut order_sql)?;
         let has_paging = child_query.limit.is_some() || child_query.offset.is_some();
         if !has_paging {
             format!("SELECT {select_sql} FROM {source_sql}{where_sql}{order_sql}")
@@ -453,6 +452,7 @@ fn plan_includes_for_table(
             collect_join_cols_for_includes(dst.source_name, graph, &child_raw.includes)?;
         let planned = render_child_batch_plan(
             dst.meta,
+            dst.columns,
             (rel.local_key, rel.target_key),
             &child_raw,
             is_many,
@@ -540,6 +540,7 @@ fn load_includes_for_rows(
                     collect_join_cols_for_includes(dst.source_name, &graph, &child_raw.includes)?;
                 let planned = render_child_batch_plan(
                     dst.meta,
+                    dst.columns,
                     (rel.local_key, rel.target_key),
                     &child_raw,
                     is_many,
@@ -674,7 +675,7 @@ where
 }
 
 /// Plans a `Query<M>` for dynamic `M::Select` projection decoding and batched split-query `include`s.
-pub(crate) fn plan_projections<M: Queryable + Selectable>(
+pub(crate) fn plan_projections<M: Queryable>(
     query: &Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,
@@ -683,6 +684,7 @@ where
     M::Select: serde::Serialize + Send + Unpin,
 {
     let meta = M::meta();
+    let columns = M::query_columns();
     let source_name = source_name_of::<M>(meta);
     let extra_cols = collect_join_cols_for_includes(source_name, graph, &query.raw.includes)?;
     let rendered = render_model::<M>(&query.raw, limits, &extra_cols, true)?;
@@ -705,7 +707,7 @@ where
                     limits,
                     0,
                     source_name,
-                    meta.columns(),
+                    columns,
                     Arc::clone(&parent_rows),
                     raw_includes,
                 )

@@ -22,7 +22,7 @@ pub struct WidgetId(pub Uuid);
 #[sqlx(transparent)]
 pub struct TenantId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, dbkit::DbSelect)]
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, dbkit::DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -238,7 +238,7 @@ fn base64_and_base64url_q_param_decode_to_json() {
     serde::Deserialize,
     sqlx::FromRow,
     dbkit::DbModel,
-    dbkit::DbSelect,
+    dbkit::DbQuery,
 )]
 #[db(table = "gadget")]
 #[db(query_permission("gadget:custom_read"))]

@@ -1,4 +1,4 @@
-use crate::ErasedColumn;
+use crate::ColumnMeta;
 use crate::ForeignKeyAction;
 use crate::TableMeta;
 use crate::Trigger;
@@ -61,7 +61,7 @@ pub(crate) fn generate_body(
 fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
     let mut definitions = Vec::new();
     for column in meta.columns {
-        definitions.push(column_definition(*column, problems));
+        definitions.push(column_definition(column, problems));
     }
     let primary_key = quoted_columns(meta.primary_key, problems);
     definitions.push(format!(
@@ -84,20 +84,20 @@ fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
     )
 }
 
-fn column_definition(column: &dyn ErasedColumn, problems: &mut Vec<String>) -> String {
+fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String {
     let mut definition = format!(
         "    {} {}",
-        identifier(column.name(), problems),
-        column.pg_type(),
+        identifier(column.name, problems),
+        column.pg_type,
     );
-    if let Some(expression) = column.generated() {
+    if let Some(expression) = column.generated {
         definition.push_str(&format!(" generated always as ({expression}) virtual"));
     }
-    if !column.nullable() {
+    if !column.nullable {
         definition.push_str(" not null");
     }
-    if column.generated().is_none()
-        && let Some(default) = column.pg_default()
+    if column.generated.is_none()
+        && let Some(default) = column.pg_default
     {
         definition.push_str(&format!(" default {default}"));
     }

@@ -4,7 +4,6 @@ use crate::Column;
 use crate::Columns;
 use crate::FilterOperator;
 use crate::Queryable;
-use crate::Selectable;
 use indexmap::IndexMap;
 use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgArguments;
@@ -121,7 +120,7 @@ pub struct RawQuery {
 }
 
 /// The statement `build_selected` returns: SQL and arguments ready to run, decoding into the select type.
-pub type SelectedQuery<M> = QueryAs<'static, Postgres, <M as Selectable>::Select, PgArguments>;
+pub type SelectedQuery<M> = QueryAs<'static, Postgres, <M as Queryable>::Select, PgArguments>;
 
 /// One query of one model `M`, backed by [`RawQuery`].
 pub struct Query<M: Queryable> {
@@ -314,7 +313,6 @@ impl<M: Queryable> Query<M> {
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
     where
-        M: Selectable,
         M::Select: ::serde::Serialize + Send + Unpin,
     {
         plan::plan_projections::<M>(self, graph, limits)
@@ -360,10 +358,7 @@ impl<M: Queryable> Query<M> {
     }
 
     /// The statement decoding into `{Model}Select`; it needs an explicit `select`, else `Error::MissingSelection`.
-    pub fn build_selected(&self) -> Result<SelectedQuery<M>, Error>
-    where
-        M: Selectable,
-    {
+    pub fn build_selected(&self) -> Result<SelectedQuery<M>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
         }

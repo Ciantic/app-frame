@@ -148,6 +148,7 @@ pub fn plan_projection_relation<Src: Queryable, Dst: Queryable, ChildDto: QueryP
     let dst_name = source_name_of::<Dst>(dst_meta);
     let planned = render_child_batch_plan(
         dst_meta,
+        Dst::query_columns(),
         (rel.local_key, rel.target_key),
         &child_raw,
         is_many,
@@ -199,8 +200,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
     let (child_raw, nested_includes) =
         resolve_child_query::<Dst, ChildDto>(rel.name, rel.cardinality, child_includes)?;
 
-    let src_meta = Src::meta();
-    let row_keys = extract_row_join_keys(src_meta.columns(), rel.local_key, parent_rows)?;
+    let row_keys = extract_row_join_keys(Src::query_columns(), rel.local_key, parent_rows)?;
     let key_batches = dedup_key_tuples(&row_keys);
     if key_batches.is_empty() {
         return Ok((row_keys, HashMap::new()));
@@ -209,6 +209,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
     let dst_meta = Dst::meta();
     let planned = render_child_batch_plan(
         dst_meta,
+        Dst::query_columns(),
         (rel.local_key, rel.target_key),
         &child_raw,
         is_many,
@@ -224,7 +225,8 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
         return Ok((row_keys, HashMap::new()));
     }
 
-    let child_target_keys = extract_row_join_keys(dst_meta.columns(), rel.target_key, &child_rows)?;
+    let child_target_keys =
+        extract_row_join_keys(Dst::query_columns(), rel.target_key, &child_rows)?;
     let child_dtos =
         ChildDto::load_rows(pool.clone(), limits, depth + 1, child_rows, nested_includes).await?;
 

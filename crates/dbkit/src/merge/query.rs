@@ -183,7 +183,7 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Renders the `MERGE ... RETURNING` statement returning `MergeOutcome<P::Model>`.
     pub fn render_returning(&self) -> Result<RenderedMerge, MergeError> {
         let meta = table_meta::<P>()?;
-        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name()).collect();
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
         render_merge(&self.entries, &returning, self.limits)
     }
 

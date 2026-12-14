@@ -146,7 +146,7 @@ impl<P: PatchRow> PatchQuery<P> {
     /// Renders the `UPDATE ... RETURNING` statement returning all model columns.
     pub fn render_returning(&self) -> Result<RenderedPatch, PatchError> {
         let meta = table_meta::<P>()?;
-        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name()).collect();
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
         render_patch(&self.entries, &returning, self.limits)
     }
 

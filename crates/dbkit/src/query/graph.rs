@@ -5,7 +5,6 @@ use crate::ErasedColumn;
 use crate::Meta;
 use crate::Queryable;
 use crate::SelectRow;
-use crate::Selectable;
 use crate::query::Error;
 use crate::query::Relation;
 use indexmap::IndexMap;
@@ -60,7 +59,7 @@ impl QueryGraph {
         }
     }
 
-    /// Minimal single-table graph for parse/render paths where `M` may not implement `Selectable`.
+    /// Minimal single-table graph for parse/render paths without registered relations.
     pub fn for_model<M: Queryable>() -> Self {
         let mut graph = Self::new();
         let meta = M::meta();
@@ -70,7 +69,7 @@ impl QueryGraph {
             source_name,
             meta,
             query_permissions: meta.query_permissions(),
-            columns: meta.columns(),
+            columns: M::query_columns(),
             decode_projection_json: |_, _, _| Err(Error::MissingSelection),
         });
         graph
@@ -96,8 +95,8 @@ impl QueryGraph {
             .collect()
     }
 
-    /// Registers a `Queryable + Selectable` model and its reachable relations in the graph.
-    pub fn add_model<M: Queryable + Selectable>(mut self) -> Self
+    /// Registers a `Queryable` model and its reachable relations in the graph.
+    pub fn add_model<M: Queryable>(mut self) -> Self
     where
         M::Select: serde::Serialize,
     {
@@ -105,7 +104,7 @@ impl QueryGraph {
         self
     }
 
-    fn register_model<M: Queryable + Selectable>(&mut self)
+    fn register_model<M: Queryable>(&mut self)
     where
         M::Select: serde::Serialize,
     {
@@ -119,7 +118,7 @@ impl QueryGraph {
             source_name,
             meta,
             query_permissions: meta.query_permissions(),
-            columns: meta.columns(),
+            columns: M::query_columns(),
             decode_projection_json: |row, requested, included| {
                 let select = M::Select::from_row_selected(row, requested, included)?;
                 Ok(serde_json::to_value(select).expect("SelectRow serializes"))
@@ -128,7 +127,7 @@ impl QueryGraph {
         M::register_relations(self);
     }
 
-    fn insert_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
+    fn insert_relation<Src: Queryable, Dst: Queryable>(
         &mut self,
         rel: Relation<Src, Dst>,
     ) -> Result<(), Error>
@@ -199,10 +198,8 @@ impl QueryGraph {
     }
 
     /// Registers an includable `Relation<Src, Dst>` idempotently, panicking if the edge is invalid.
-    pub fn register_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
-        &mut self,
-        rel: Relation<Src, Dst>,
-    ) where
+    pub fn register_relation<Src: Queryable, Dst: Queryable>(&mut self, rel: Relation<Src, Dst>)
+    where
         Src::Select: serde::Serialize,
         Dst::Select: serde::Serialize,
     {
@@ -218,7 +215,7 @@ impl QueryGraph {
     }
 
     /// Registers an includable `Relation<Src, Dst>` after validating join keys and duplicate names.
-    pub fn add_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
+    pub fn add_relation<Src: Queryable, Dst: Queryable>(
         mut self,
         rel: Relation<Src, Dst>,
     ) -> Result<Self, Error>
@@ -231,10 +228,7 @@ impl QueryGraph {
     }
 
     /// Registers an includable `Relation<Src, Dst>` without returning a `Result` (panics on invalid edge).
-    pub fn with_relation<Src: Queryable + Selectable, Dst: Queryable + Selectable>(
-        self,
-        rel: Relation<Src, Dst>,
-    ) -> Self
+    pub fn with_relation<Src: Queryable, Dst: Queryable>(self, rel: Relation<Src, Dst>) -> Self
     where
         Src::Select: serde::Serialize,
         Dst::Select: serde::Serialize,

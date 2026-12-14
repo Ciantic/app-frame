@@ -8,7 +8,7 @@ use dbkit::DbInsert;
 use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
@@ -44,7 +44,7 @@ pub struct SellerId(#[garde(skip)] pub Uuid);
     DbInsert,
     DbMerge,
     DbDelete,
-    DbSelect,
+    DbQuery,
 )]
 #[db(table = "seller")]
 #[db(unique(columns = [tenant_id, id]))]

@@ -116,17 +116,24 @@ pub(crate) fn render_model<M: Queryable>(
     extra_select: &[&str],
     apply_default_limit: bool,
 ) -> Result<Rendered, Error> {
-    render_select(M::meta(), raw, limits, extra_select, apply_default_limit)
+    render_select(
+        M::meta(),
+        M::query_columns(),
+        raw,
+        limits,
+        extra_select,
+        apply_default_limit,
+    )
 }
 
 pub(crate) fn render_select(
     meta: Meta,
+    columns: &[&'static dyn ErasedColumn],
     raw: &RawQuery,
     limits: &QueryLimits,
     extra_select: &[&str],
     apply_default_limit: bool,
 ) -> Result<Rendered, Error> {
-    let columns = meta.columns();
     let mut renderer = Renderer::new(limits);
 
     renderer.sql.push_str("SELECT ");
@@ -145,7 +152,7 @@ pub(crate) fn render_select(
         renderer.level(columns, &raw.filters, Combinator::And, 0)?;
     }
 
-    push_order_by(meta, &raw.order, limits, &mut renderer.sql)?;
+    push_order_by(meta, columns, &raw.order, limits, &mut renderer.sql)?;
 
     let effective_limit = if apply_default_limit {
         Some(raw.limit.unwrap_or(limits.default_limit))
@@ -230,11 +237,11 @@ pub(crate) fn push_select_list(
 
 pub(crate) fn push_order_by(
     meta: Meta,
+    columns: &[&'static dyn ErasedColumn],
     order: &[RawOrderTerm],
     limits: &QueryLimits,
     sql: &mut String,
 ) -> Result<(), Error> {
-    let columns = meta.columns();
     if order.len() > limits.max_order_terms {
         return Err(Error::OrderTerms { len: order.len() });
     }

@@ -3,19 +3,21 @@ use chrono::Utc;
 use dbkit::Column;
 use dbkit::Columns;
 use dbkit::DbModel;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use dbkit::ErasedColumn;
 use dbkit::FilterOperator;
 use dbkit::Model;
+use dbkit::Queryable;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(pgdefault = "uuidv7()")]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -43,7 +45,7 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
@@ -53,7 +55,7 @@ pub struct Size {
     pub height: i32,
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "frame")]
 pub struct Frame {
     #[db(primary_key)]
@@ -278,12 +280,12 @@ fn metadata_columns_are_the_enum_variants() {
 
     assert_eq!(meta.columns().len(), WidgetColumn::all().len());
     for (column, variant) in meta.columns().iter().zip(WidgetColumn::all()) {
-        assert_eq!(column.name(), variant.name());
-        assert_eq!(column.pg_type(), variant.pg_type());
-        assert_eq!(column.pg_default(), variant.pg_default());
-        assert_eq!(column.nullable(), variant.nullable());
-        assert_eq!(column.query_ops(), variant.query_ops());
-        assert_eq!(column.orderable(), variant.orderable());
+        assert_eq!(column.name, variant.name());
+        assert_eq!(column.pg_type, variant.pg_type());
+        assert_eq!(column.pg_default, variant.pg_default());
+        assert_eq!(column.nullable, variant.nullable());
+        assert_eq!(column.query_ops, variant.query_ops());
+        assert_eq!(column.orderable, variant.orderable());
     }
 }
 
@@ -291,8 +293,10 @@ fn metadata_columns_are_the_enum_variants() {
 fn a_column_is_found_by_name() {
     let expected: &dyn ErasedColumn = &WidgetColumn::EmailVerifiedAt;
 
-    let column = Widget::meta()
-        .column("email_verified_at")
+    let column = Widget::query_columns()
+        .iter()
+        .copied()
+        .find(|column| column.name() == "email_verified_at")
         .expect("a column");
     assert_eq!(column, expected);
     assert!(Widget::meta().column("password").is_none());
@@ -324,9 +328,9 @@ fn a_flattened_table_matches_the_metadata_columns() {
 
     assert_eq!(meta.columns().len(), FrameColumn::all().len());
     for (column, variant) in meta.columns().iter().zip(FrameColumn::all()) {
-        assert_eq!(column.name(), variant.name());
-        assert_eq!(column.pg_type(), variant.pg_type());
-        assert_eq!(column.nullable(), variant.nullable());
+        assert_eq!(column.name, variant.name());
+        assert_eq!(column.pg_type, variant.pg_type());
+        assert_eq!(column.nullable, variant.nullable());
     }
 }
 

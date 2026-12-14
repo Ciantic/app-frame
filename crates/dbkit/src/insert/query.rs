@@ -166,7 +166,7 @@ fn render_entry<P: InsertRow>(meta: &TableMeta, entry: &P) -> Result<RenderedIns
         .filter_map(|column| {
             provided
                 .iter()
-                .find(|assignment| assignment.column == column.name())
+                .find(|assignment| assignment.column == column.name)
                 .copied()
         })
         .collect();

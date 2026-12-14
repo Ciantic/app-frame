@@ -6,7 +6,6 @@ use crate::Meta;
 use crate::Queryable;
 use crate::SchemaExpr;
 use crate::SchemaField;
-use crate::Selectable;
 use crate::query::GraphTable;
 use crate::query::QueryGraph;
 use crate::query::graph::source_name_of;
@@ -73,7 +72,7 @@ pub struct QueryRouteSpec {
 
 impl QueryRouteSpec {
     /// Builds a [`QueryRouteSpec`] by BFS from root model `M` across `graph`.
-    pub fn build<M: Queryable + Selectable>(graph: &QueryGraph) -> Self
+    pub fn build<M: Queryable>(graph: &QueryGraph) -> Self
     where
         M::Select: serde::Serialize,
     {

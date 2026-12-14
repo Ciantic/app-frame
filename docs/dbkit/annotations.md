@@ -176,7 +176,7 @@ Makes the struct's rows the output of a query, read as if they were a table.
 - Subqueries are not listed in `MODELS`, because they are not tables.
 
 ```rust
-#[derive(DbModel, DbSelect, sqlx::FromRow)]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[db(subquery = "SELECT status, max(total) AS total FROM orders GROUP BY status")]
 pub struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
@@ -630,7 +630,7 @@ pub customer_id: Option<CustomerId>,
 ## `relation`
 
 Declares a `dbkit::Relation` constant on the model (`Model::{NAME}`) and
-registers includable edges automatically when `DbSelect` and
+registers includable edges automatically when `DbQuery` and
 `QueryGraph::add_model::<Model>()` are used.
 
 ```rust
@@ -931,17 +931,17 @@ matches `Meta` and panics on the other variants:
 - `version`, `created_at`, `updated_at`, `tenant` — the annotated field names,
   or `None` for absent optional roles. A table with `tenant` also implements
   `dbkit::TenantOwned` with `TENANT_COLUMN`.
-- `columns` — every column in declaration order as
-  `&'static dyn dbkit::ErasedColumn`, whose `name()`, `nullable()`,
-  `pg_type()`, `pg_default()`, `generated()` and `query_ops()` answer like the
-  generated `<Model>Column` variants. `nullable` is true exactly when the field
-  type is `Option<_>`, `pg_type` is the field's `pgtype` annotation or its
-  `DbType` type's `PG_TYPE`, `pg_default` is its `pgdefault` annotation, its
-  `DbType` type's `PG_DEFAULT`, or `None`, `generated` is the `pg_virtual`
-  expression or `None`, `query_ops` is the `query_ops` list in declaration order
-  or an empty slice, `orderable` says whether the column declared
-  `#[db(orderable)]`, and `triggers()` lists the trigger references that fill
-  the column in declaration order, or an empty slice.
+- `columns` — every column in declaration order as `dbkit::ColumnMeta`, whose
+  `name`, `nullable`, `pg_type`, `pg_default`, `generated`, `query_ops`,
+  `orderable` and `triggers` fields record the model's declared metadata.
+  `nullable` is true exactly when the field type is `Option<_>`, `pg_type` is
+  the field's `pgtype` annotation or its `DbType` type's `PG_TYPE`,
+  `pg_default` is its `pgdefault` annotation, its `DbType` type's `PG_DEFAULT`,
+  or `None`, `generated` is the `pg_virtual` expression or `None`, `query_ops`
+  is the `query_ops` list in declaration order or an empty slice, `orderable`
+  says whether the column declared `#[db(orderable)]`, and `triggers` lists the
+  trigger references that fill the column in declaration order, or an empty
+  slice.
 - `foreign_keys` — every `#[db(foreign_key)]` in declaration order, with its
   local columns, target table, referenced columns and `on_delete`/`on_update`
   actions.
@@ -1391,10 +1391,10 @@ WidgetColumn::Total.generated();           // Some("net_amount + tax_amount"), f
 WidgetColumn::Name.query_ops();            // [Eq, Neq, Like], from #[db(query_ops(...))]
 ```
 
-A model's `TableMeta::columns` holds the same values as
-`&'static dyn ErasedColumn`; `dbkit` implements `ErasedColumn` for every
-`Column`, so the erased view is a forward, not a second description. That is
-what the JSON face of [`Query`](query-builder.md) reads to pick the concrete
+`#[derive(DbQuery)]` emits `impl dbkit::Queryable` with `query_columns()` returning
+`&'static [&'static dyn ErasedColumn]`; `dbkit` implements `ErasedColumn` for
+every `Column`, so the erased view is a forward, not a second description. That
+is what the JSON face of [`Query`](query-builder.md) reads to pick the concrete
 type of a filter value, and what `build()` reads to reject an operator the
 column does not declare.
 
@@ -1403,10 +1403,10 @@ explicitly empty list is an error rather than a second spelling of "all".
 
 `dbkit::Query` is what turns a [`Columns`](query-builder.md) selection and a
 tree of filters into SQL, so a handler does not build the statement. With
-`#[derive(DbSelect)]` on the model it also decodes the rows:
+`#[derive(DbQuery)]` on the model it also decodes projections into `<Model>Select`:
 
 ```rust
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     /* ... */

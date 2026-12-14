@@ -3,7 +3,7 @@ use chrono::Utc;
 use dbkit::Bind;
 use dbkit::Columns;
 use dbkit::DbModel;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use dbkit::DbValue;
 use dbkit::Filter;
@@ -23,7 +23,7 @@ use uuid::Uuid;
 #[db(pgtype = "uuid")]
 struct OrderId(pub Uuid);
 
-#[derive(DbModel, DbSelect, sqlx::FromRow)]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the table metadata"
@@ -65,7 +65,7 @@ struct Order {
     deleted_at: Option<DateTime<Utc>>,
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the table metadata"
@@ -89,7 +89,7 @@ struct Odd {
 }
 
 /// A model whose row source is a query, written with a `WITH` clause.
-#[derive(DbModel, DbSelect, sqlx::FromRow)]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[expect(dead_code, reason = "the fields exist only to derive the row metadata")]
 #[db(
     subquery = "WITH vip AS (SELECT status, total FROM orders WHERE vip) SELECT status, total \
@@ -1007,7 +1007,7 @@ fn text_contains_renders_escaped_like() {
     assert_eq!(built.values_json(), vec![json!("%100\\%\\_open%")]);
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the table metadata"
@@ -1254,7 +1254,7 @@ fn a_leaf_checks_the_operand_arity() {
     );
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the column metadata"
@@ -1269,7 +1269,7 @@ struct Size {
     height_label: String,
 }
 
-#[derive(DbModel)]
+#[derive(DbModel, DbQuery)]
 #[expect(
     dead_code,
     reason = "the fields exist only to derive the table metadata"
@@ -1381,7 +1381,7 @@ fn a_newtype_takes_a_borrow() {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "accounts")]
 struct Account {
     #[db(primary_key, pgtype = "uuid")]
@@ -1397,7 +1397,7 @@ struct Account {
     name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "projects")]
 struct Project {
     #[db(primary_key, pgtype = "uuid")]
@@ -1418,7 +1418,7 @@ struct Project {
     title: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbSelect, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "tasks")]
 struct Task {
     #[db(primary_key, pgtype = "uuid")]
@@ -1549,7 +1549,7 @@ fn query_route_spec_collects_reachable_entities_by_bfs() {
 }
 
 #[allow(dead_code)]
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "graph_authors")]
 #[db(relation(
     name = "books",
@@ -1576,7 +1576,7 @@ struct GraphAuthor {
 }
 
 #[allow(dead_code)]
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[db(table = "graph_books")]
 #[db(relation(
     name = "author",

@@ -1,7 +1,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use dbkit::DbModel;
-use dbkit::DbSelect;
+use dbkit::DbQuery;
 use dbkit::DbType;
 use dbkit::Selected;
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 #[db(pgtype = "uuid")]
 struct OrderId(pub Uuid);
 
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[expect(dead_code, reason = "the fields exist only to derive the metadata")]
 #[db(table = "orders")]
 struct Order {
@@ -89,7 +89,7 @@ fn a_selected_null_is_not_an_absent_column() {
     assert_eq!(serde_json::to_string(&unselected).unwrap(), "{}");
 }
 
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[expect(dead_code, reason = "the fields exist only to derive the metadata")]
 #[db(fragment)]
 struct Size {
@@ -100,7 +100,7 @@ struct Size {
     height: i32,
 }
 
-#[derive(DbModel, DbSelect)]
+#[derive(DbModel, DbQuery)]
 #[expect(dead_code, reason = "the fields exist only to derive the metadata")]
 #[db(table = "frame")]
 struct Frame {

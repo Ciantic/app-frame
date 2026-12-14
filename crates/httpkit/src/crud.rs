@@ -37,7 +37,6 @@ use dbkit::QueryRouteSpec;
 use dbkit::Queryable;
 use dbkit::Schema;
 use dbkit::SchemaExpr;
-use dbkit::Selectable;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -123,7 +122,7 @@ impl<M> QueryRoute<M> {
 
 impl<M, S, DbIdx> IntoRoute<S, DbIdx> for QueryRoute<M>
 where
-    M: Queryable + Selectable,
+    M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
     S: HasSession + FromState<PgPool, DbIdx> + Clone + Send + Sync + 'static,
     <S::Session as Session>::TenantId: Clone + DeserializeOwned,
