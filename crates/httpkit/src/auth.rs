@@ -2,11 +2,8 @@
 
 use crate::ApiError;
 use crate::Auth;
-use crate::HasSession;
 use crate::Middleware;
-use crate::Permission;
 use crate::WithCtx;
-use crate::authorize;
 use crate::http::BoxFuture;
 use crate::http::Request;
 use std::sync::Arc;
@@ -44,21 +41,6 @@ where
     })
     .with_meta(|mut meta| {
         meta.require_auth = true;
-        meta
-    })
-}
-
-/// Builds a middleware requiring global permission `scope:action` on an authenticated state.
-pub fn require_permission<S>(scope: &'static str, action: &'static str) -> Middleware<S, S>
-where
-    S: HasSession + Clone + Send + Sync + 'static,
-{
-    Middleware::guard(move |state: &S, _req: &Request| {
-        let result = authorize(state.session(), &Permission::global(scope, action));
-        async move { result.err().map(ApiError::into_response) }
-    })
-    .with_meta(move |mut meta| {
-        meta.add_permission(format!("{scope}:{action}"));
         meta
     })
 }

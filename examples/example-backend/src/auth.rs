@@ -1,29 +1,27 @@
 use crate::router::AppState;
 use httpkit::ApiError;
 use httpkit::Authenticator;
-use httpkit::Permission;
-use httpkit::Session;
-use httpkit::SessionAuth;
 use httpkit::http::BoxFuture;
 use httpkit::http::HeaderName;
 use httpkit::http::Request;
 use std::collections::HashMap;
 use std::sync::Arc;
 use user_service::db::models::tenant::TenantId;
+use user_service::permissions::Permission;
+use user_service::permissions::TenantAuth;
+use user_service::permissions::TenantSession;
 
 static X_USER: HeaderName = HeaderName::from_static("x-user");
 
-#[derive(Debug, Clone, SessionAuth)]
+#[derive(Debug, Clone)]
 pub struct DevSession {
     pub user: String,
     pub global_permissions: Vec<(String, String)>,
     pub tenant_permissions: Vec<(TenantId, String, String)>,
 }
 
-impl Session for DevSession {
-    type TenantId = TenantId;
-
-    fn has_permission(&self, permission: &Permission<TenantId>) -> bool {
+impl TenantSession for DevSession {
+    fn has_permission(&self, permission: &Permission<'_>) -> bool {
         match permission {
             Permission::Global { scope, action } => self
                 .global_permissions
@@ -52,7 +50,7 @@ pub struct DevHeaderAuthenticator {
 }
 
 impl Authenticator<AppState> for DevHeaderAuthenticator {
-    type Session = DevSession;
+    type Session = TenantAuth<DevSession>;
 
     fn authenticate<'a>(
         &'a self,
@@ -61,7 +59,11 @@ impl Authenticator<AppState> for DevHeaderAuthenticator {
     ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
         Box::pin(async move {
             let user = req.header(&X_USER).ok_or(ApiError::Unauthorized)?;
-            self.users.get(user).cloned().ok_or(ApiError::Unauthorized)
+            self.users
+                .get(user)
+                .cloned()
+                .map(TenantAuth)
+                .ok_or(ApiError::Unauthorized)
         })
     }
 }

@@ -1,9 +1,7 @@
-//! Compile-time session-middleware checks without spawning nested `cargo` builds.
+//! Compile-time auth-middleware checks without spawning nested `cargo` builds.
 
 use httpkit::Auth;
-use httpkit::HasSession;
-use httpkit::Permission;
-use httpkit::Session;
+use httpkit::HasAuth;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 
@@ -43,16 +41,8 @@ struct AppState {
 #[derive(Clone)]
 struct TestSession;
 
-impl Session for TestSession {
-    type TenantId = ();
-
-    fn has_permission(&self, _permission: &Permission<()>) -> bool {
-        true
-    }
-}
-
-assert_not_impl!(AppState: HasSession);
-assert_impl!(WithCtx<Auth<TestSession>, AppState>: HasSession);
+assert_not_impl!(AppState: HasAuth);
+assert_impl!(WithCtx<Auth<TestSession>, AppState>: HasAuth);
 
 #[test]
-fn permission_routes_require_authenticated_session_state() {}
+fn auth_routes_require_authenticated_state() {}

@@ -11,15 +11,22 @@ use dbkit::Schema;
 use dbkit::SchemaExpr;
 use dbkit::SchemaField;
 use dbkit::SchemaRegistry;
+use httpkit::ApiResult;
 use httpkit::Auth;
 use httpkit::Authenticator;
+use httpkit::DeleteAuthorizer;
+use httpkit::InsertAuthorizer;
+use httpkit::MergeAuthorizer;
+use httpkit::PatchAuthorizer;
+use httpkit::QueryAuthContext;
+use httpkit::QueryAuthorizer;
+use httpkit::RouteMeta;
 use httpkit::Router;
-use httpkit::Session;
-use httpkit::SessionAuth;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 use httpkit::authenticate;
 use httpkit::delete_route;
+use httpkit::http::BoxFuture;
 use httpkit::http::Request;
 use httpkit::http_route;
 use httpkit::insert_route;
@@ -93,14 +100,76 @@ struct TestState {
     db: Db,
 }
 
-#[derive(Clone, SessionAuth)]
+#[derive(Clone)]
 struct DummySession;
 
-impl Session for DummySession {
-    type TenantId = Uuid;
+impl<S: Sync> QueryAuthorizer<S, Item> for DummySession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _c: QueryAuthContext<'a, Item>,
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
 
-    fn has_permission(&self, _permission: &httpkit::Permission<Self::TenantId>) -> bool {
-        true
+    fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
+        meta.add_permission("item:read".to_owned());
+    }
+}
+
+impl<S: Sync> InsertAuthorizer<S, Item> for DummySession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Item as dbkit::Insertable>::Insert],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("item:create".to_owned());
+    }
+}
+
+impl<S: Sync> PatchAuthorizer<S, Item> for DummySession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Item as dbkit::Patchable>::Patch],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("item:patch".to_owned());
+    }
+}
+
+impl<S: Sync> MergeAuthorizer<S, Item> for DummySession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Item as dbkit::Mergeable>::Merge],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("item:merge".to_owned());
+    }
+}
+
+impl<S: Sync> DeleteAuthorizer<S, Item> for DummySession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Item as dbkit::Deletable>::DeleteKey],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("item:delete".to_owned());
     }
 }
 

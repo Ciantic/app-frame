@@ -2,10 +2,9 @@ use httpkit::ApiError;
 use httpkit::ApiResult;
 use httpkit::Auth;
 use httpkit::Authenticator;
+use httpkit::HasAuth;
 use httpkit::Middleware;
-use httpkit::Permission;
 use httpkit::Router;
-use httpkit::Session;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 use httpkit::authenticate;
@@ -32,17 +31,18 @@ struct UserSession {
     can_send: bool,
 }
 
-impl Session for UserSession {
-    type TenantId = u64;
-
-    fn has_permission(&self, permission: &Permission<u64>) -> bool {
-        match permission {
-            Permission::Global { scope, action } => {
-                self.can_send && *scope == "invoice" && *action == "send"
-            }
-            Permission::Tenant { .. } => false,
-        }
-    }
+fn require_send<S>(scope: &'static str, action: &'static str) -> Middleware<S, S>
+where
+    S: HasAuth<Auth = UserSession> + Clone + Send + Sync + 'static,
+{
+    Middleware::guard(move |state: &S, _req: &Request| {
+        let allowed = state.auth().can_send;
+        async move { (!allowed).then(|| ApiError::Forbidden.into_response()) }
+    })
+    .with_meta(move |mut meta| {
+        meta.add_permission(format!("{scope}:{action}"));
+        meta
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +95,11 @@ async fn get_item(
     })
 }
 
-#[http_route(post, "/invoices/send", transactional, permission = "invoice:send")]
+#[http_route(post, "/invoices/send", transactional)]
+#[http_route_guard(
+    where(S: HasAuth<Auth = UserSession>),
+    before(require_send("invoice", "send"))
+)]
 async fn send_invoices(
     #[dep] session: UserSession,
     ids: Vec<u64>,

@@ -13,10 +13,10 @@ routes.
 - One insert, one patch and one delete endpoint per entity.
 - No separate list/get endpoints: a client filters by primary key with `eq` for
   one row and `any` for a batch.
-- Permission checks go through `UserSession::has_permission`, which takes an
-  `httpkit::Permission` and handles both global and tenant cases.
-- `httpkit` stays independent of `user-service`; the service supplies the
-  session extractor and the `Session` implementation.
+- Permission checks go through `UserSession::has_permission`, which takes a
+  `user_service::permissions::Permission` and handles both global and tenant cases.
+- `httpkit` stays independent of `user-service` and tenancy; `user-service`
+  supplies `TenantSession`, `TenantAuth`, and the permission attributes.
 
 ## Routes
 
@@ -73,24 +73,23 @@ The tenant rule:
 - A model without a tenant column cannot produce a tenant scope, so its query
   is global.
 
-The helper lives in `httpkit` and walks the public filter tree:
+`httpkit::filter_values` walks the public filter tree generically, and `user-service`
+builds `tenant_scope` on top of it:
 
 ```rust
-enum TenantScope<T> {
+enum TenantScope {
     Global,
-    Tenants(Vec<T>),
+    Tenants(Vec<TenantId>),
 }
 
-fn tenant_scope<C: Column, T: DeserializeOwned>(
-    filters: &[Filter<C>],
+fn tenant_scope(
+    filters: &[RawFilter],
     tenant_column: &str,
-) -> Result<TenantScope<T>, ApiError>;
+) -> ApiResult<TenantScope>;
 ```
 
 Values are read through `Operand::One` and `Operand::List` using
-`Bind::as_json()` and deserialized into `T`. In `user-service`, `T` is
-`TenantId`, so the filter value goes through the same newtype deserialization
-as the rest of the API.
+`Bind::as_json()` and deserialized into `TenantId`.
 
 ## Tenant-owned models
 
@@ -137,7 +136,7 @@ pub trait TenantRow {
 insert, patch and key type implements it: a tenant-owned model returns
 `Some(&self.tenant_id)`, a model without `#[db(tenant)]` returns `None`. The
 renderers append the tenant predicate whenever `tenant()` is `Some`, and the
-HTTP permission helper parses the value into `Session::TenantId` through
+`user-service` permission helper parses the value into `TenantId` through
 `Bind::as_json()`.
 
 This keeps `#[db(tenant)]` as the single source of truth. The macro cannot see
@@ -159,23 +158,21 @@ predicate makes that write affect zero rows, which becomes `409 Conflict`.
 
 ## Writes and tenancy
 
-`httpkit` checks a write batch through one helper:
+`user-service` checks a write batch through one helper:
 
 ```rust
-fn authorize_rows<S: Session, T: TenantRow>(
+fn authorize_rows<S: TenantSession, R: TenantRow>(
     session: &S,
-    rows: &[T],
+    rows: &[R],
     scope: &str,
     action: &str,
-) -> Result<(), ApiError>
-where
-    S::TenantId: DeserializeOwned;
+) -> ApiResult<()>;
 ```
 
 For each row it reads `TenantRow::tenant()`:
 
 - `Some(value)` checks a tenant permission after deserializing the value into
-  `S::TenantId`;
+  `TenantId`;
 - `None` checks a global permission.
 
 Then:
@@ -193,38 +190,37 @@ check; one denial rejects the whole batch before any SQL runs.
 
 ## Session and permissions
 
-`httpkit` defines the session contract, without knowing how to load a session:
+`httpkit` exposes generic `*Authorizer` traits (`QueryAuthorizer`, `InsertAuthorizer`,
+`PatchAuthorizer`, `MergeAuthorizer`, `DeleteAuthorizer`) and `HasAuth` without knowing
+about `TenantId` or `scope:action` permissions.
+
+`user-service` defines the `TenantSession` contract and `TenantAuth<Sess>` wrapper:
 
 ```rust
-pub trait Session {
-    type TenantId;
-
-    fn has_permission(&self, permission: &Permission<Self::TenantId>) -> bool;
+pub trait TenantSession {
+    fn has_permission(&self, permission: &Permission<'_>) -> bool;
 }
 
-pub enum Permission<'a, T> {
+pub enum Permission<'a> {
     Global { scope: &'a str, action: &'a str },
-    Tenant { tenant_id: T, scope: &'a str, action: &'a str },
+    Tenant { tenant_id: TenantId, scope: &'a str, action: &'a str },
 }
 
-pub fn authorize<S: Session>(
+pub fn authorize<S: TenantSession>(
     session: &S,
-    permission: &Permission<'_, S::TenantId>,
-) -> Result<(), ApiError>;
+    permission: &Permission<'_>,
+) -> ApiResult<()>;
 ```
 
 One method is enough because the enum already separates global from tenant
 permission. `authorize` becomes a thin mapping from `false` to `403`, and a new
 permission variant later does not grow the session trait.
 
-The associated type keeps `httpkit` independent of `user-service`. The service
-picks `TenantId`; `httpkit` only requires whatever type it picks to deserialize
-from a filter value.
+`user-service` owns the authenticator and implements `TenantSession` for `UserSession`:
 
-`user-service` owns the extractor and implements the trait for its session:
-
-- `CurrentSession(pub UserSession)` implements `FromRequestParts<AppState>`.
-- It reads `Cookie: session=...` first and falls back to
+- `pub type CurrentSession = TenantAuth<UserSession>;` implements `httpkit`'s
+  `*Authorizer` traits generically.
+- `SessionAuthenticator` reads `Cookie: session=...` first and falls back to
   `Authorization: Bearer ...`.
 - It hashes the raw token with SHA-256 and compares the lowercase hex against
   `user_session.token_hash`, then rejects revoked or expired sessions.
@@ -233,15 +229,13 @@ from a filter value.
 - `UserSession::token_hash` carries `#[db(query_ops(eq))]` for the lookup.
 
 ```rust
-impl httpkit::Session for UserSession {
-    type TenantId = crate::db::models::tenant::TenantId;
-
-    fn has_permission(&self, permission: &httpkit::Permission<TenantId>) -> bool {
+impl crate::permissions::TenantSession for UserSession {
+    fn has_permission(&self, permission: &crate::permissions::Permission<'_>) -> bool {
         match permission {
-            httpkit::Permission::Global { scope, action } => {
+            crate::permissions::Permission::Global { scope, action } => {
                 self.has_global_permissions(scope, action)
             }
-            httpkit::Permission::Tenant {
+            crate::permissions::Permission::Tenant {
                 tenant_id,
                 scope,
                 action,
@@ -252,7 +246,7 @@ impl httpkit::Session for UserSession {
 ```
 
 The two named methods above are implementation details of `UserSession`, not
-part of the `Session` contract; they can also be inlined into `has_permission`.
+part of the `TenantSession` contract; they can also be inlined into `has_permission`.
 The public session API is the single enum-based method.
 
 The sketch currently returns `true`; the real checks must land before any route
@@ -406,11 +400,11 @@ Every error is `application/problem+json`.
 - `Tenant` exists in `user-service` with `id: TenantId` and `name: String`.
 - Primary keys carry `#[db(query_ops(eq, any))]`; `token_hash` carries
   `#[db(query_ops(eq))]`.
-- `httpkit` has `ApiError`, `DbState`, `Session`, `Permission`,
-  `tenant_scope`, `authorize_query`, `authorize_rows`, the generic operations
-  and the extractors.
-- `user-service` has `AppState`, `CurrentSession` and the `Session`
-  implementation.
+- `httpkit` has `ApiError`, `HasAuth`, `filter_values`, the `*Authorizer` traits,
+  the generic operations, and `#[http_route]` / `#[http_route_guard]`.
+- `user-service` has `AppState`, `CurrentSession` (`TenantAuth<UserSession>`),
+  `TenantSession`, `Permission`, `tenant_scope`, `authorize_query`, `authorize_rows`,
+  and `user-service-macros` (`#[global_permission]`, `#[tenant_permission]`, `#[derive(OwnerTenantIds)]`).
 - `httpkit-macros` provides `crud!`, including opt-in operations.
 
 ## Remaining work

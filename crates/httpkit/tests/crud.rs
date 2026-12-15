@@ -17,13 +17,10 @@ use httpkit::DeleteAuthorizer;
 use httpkit::InsertAuthorizer;
 use httpkit::MergeAuthorizer;
 use httpkit::PatchAuthorizer;
-use httpkit::Permission;
 use httpkit::QueryAuthContext;
 use httpkit::QueryAuthorizer;
 use httpkit::RouteMeta;
 use httpkit::Router;
-use httpkit::Session;
-use httpkit::SessionAuth;
 use httpkit::SetState;
 use httpkit::Stateful;
 use httpkit::WithCtx;
@@ -97,16 +94,109 @@ struct TestState {
     db: dbkit::Db,
 }
 
-#[derive(Clone, SessionAuth)]
+#[derive(Clone)]
 struct TestSession {
     allow: bool,
 }
 
-impl Session for TestSession {
-    type TenantId = TenantId;
+impl TestSession {
+    fn check(&self) -> ApiResult<()> {
+        if self.allow {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden)
+        }
+    }
+}
 
-    fn has_permission(&self, _permission: &Permission<TenantId>) -> bool {
-        self.allow
+impl<S: Sync> QueryAuthorizer<S, Widget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _c: QueryAuthContext<'a, Widget>,
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
+        meta.add_tenant_permission("widget:read".to_owned());
+    }
+}
+
+impl<S: Sync> QueryAuthorizer<S, Gadget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _c: QueryAuthContext<'a, Gadget>,
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
+        meta.add_tenant_permission("gadget:read".to_owned());
+        meta.add_tenant_permission("widget:read".to_owned());
+    }
+}
+
+impl<S: Sync> InsertAuthorizer<S, Widget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Widget as Insertable>::Insert],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_tenant_permission("widget:create".to_owned());
+    }
+}
+
+impl<S: Sync> PatchAuthorizer<S, Widget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Widget as Patchable>::Patch],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_tenant_permission("widget:patch".to_owned());
+    }
+}
+
+impl<S: Sync> MergeAuthorizer<S, Widget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Widget as Mergeable>::Merge],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_tenant_permission("widget:merge".to_owned());
+    }
+}
+
+impl<S: Sync> DeleteAuthorizer<S, Widget> for TestSession {
+    fn authorize<'a>(
+        &'a self,
+        _s: &'a S,
+        _e: &'a [<Widget as Deletable>::DeleteKey],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        let res = self.check();
+        Box::pin(async move { res })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_tenant_permission("widget:delete".to_owned());
     }
 }
 

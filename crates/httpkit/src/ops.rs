@@ -2,19 +2,23 @@
 
 use crate::ApiError;
 use crate::ApiResult;
+use dbkit::Combinator;
 use dbkit::Db;
 use dbkit::DeleteKey;
 use dbkit::DeleteLimits;
+use dbkit::FilterOperator;
 use dbkit::InsertRow;
 use dbkit::MergeLimits;
 use dbkit::MergeOutcome;
 use dbkit::MergeRow;
+use dbkit::Operand;
 use dbkit::PatchLimits;
 use dbkit::PatchRow;
 use dbkit::Query;
 use dbkit::QueryGraph;
 use dbkit::QueryLimits;
 use dbkit::Queryable;
+use dbkit::RawFilter;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -248,4 +252,95 @@ where
         .await?;
 
     Ok(deleted)
+}
+
+/// Reads `eq` and `any` filter values for `column` from the top-level `AND` part of the filter tree.
+pub fn filter_values<T: DeserializeOwned>(
+    filters: &[RawFilter],
+    column: &str,
+) -> ApiResult<Option<Vec<T>>> {
+    let mut values = Vec::new();
+    let mut found = false;
+
+    collect_column_values(filters, column, false, &mut values, &mut found)?;
+
+    if found && values.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "filter on `{column}` has no value"
+        )));
+    }
+
+    if found { Ok(Some(values)) } else { Ok(None) }
+}
+
+fn collect_column_values<T: DeserializeOwned>(
+    filters: &[RawFilter],
+    column: &str,
+    under_or: bool,
+    values: &mut Vec<T>,
+    found: &mut bool,
+) -> ApiResult<()> {
+    for filter in filters {
+        match filter {
+            RawFilter::Leaf(leaf) => {
+                if leaf.column != column {
+                    continue;
+                }
+                if under_or {
+                    return Err(ApiError::bad_request(format!(
+                        "filter on `{column}` cannot appear under `or`"
+                    )));
+                }
+
+                *found = true;
+
+                match leaf.operator {
+                    FilterOperator::Eq => {
+                        let value = leaf.operand.value().ok_or_else(|| {
+                            ApiError::bad_request(format!("filter on `{column}` has no value"))
+                        })?;
+
+                        values.push(deserialize(value.as_json(), column)?);
+                    }
+                    FilterOperator::Any => {
+                        let raw_values = match &leaf.operand {
+                            Operand::List { values, .. } => values.as_json(),
+                            _ => {
+                                return Err(ApiError::bad_request(format!(
+                                    "`any` filter on `{column}` needs a list"
+                                )));
+                            }
+                        };
+                        let raw_values = raw_values.as_array().ok_or_else(|| {
+                            ApiError::bad_request(format!(
+                                "`any` filter on `{column}` needs a list"
+                            ))
+                        })?;
+
+                        for value in raw_values {
+                            values.push(deserialize(value.clone(), column)?);
+                        }
+                    }
+                    _ => {
+                        return Err(ApiError::bad_request(format!(
+                            "filter on `{column}` must use `eq` or `any`"
+                        )));
+                    }
+                }
+            }
+            RawFilter::Group(group) => {
+                let under_or = under_or || group.combinator == Combinator::Or;
+
+                collect_column_values(&group.filters, column, under_or, values, found)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn deserialize<T: DeserializeOwned>(value: serde_json::Value, column: &str) -> ApiResult<T> {
+    serde_json::from_value(value).map_err(|error| {
+        ApiError::bad_request(format!("invalid filter value for `{column}`: {error}"))
+    })
 }

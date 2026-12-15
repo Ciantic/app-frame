@@ -1,6 +1,5 @@
 //! Typed application state, context layering, and compile-time dependency extraction.
 
-use crate::Session;
 use std::marker::PhantomData;
 
 /// Index marker for a field directly on the root application state.
@@ -78,29 +77,6 @@ pub struct Auth<Sess>(pub Sess);
 impl<Sess, S> FromState<Sess, AuthIdx> for WithCtx<Auth<Sess>, S> {
     fn from_state(&self) -> &Sess {
         &self.ctx.0
-    }
-}
-
-/// Proof that state `S` carries an authenticated `Session`.
-pub trait HasSession {
-    type Session: Session;
-
-    fn session(&self) -> &Self::Session;
-}
-
-impl<Sess: Session, S> HasSession for WithCtx<Auth<Sess>, S> {
-    type Session = Sess;
-
-    fn session(&self) -> &Self::Session {
-        &self.ctx.0
-    }
-}
-
-impl<I, S: HasSession> HasSession for WithCtx<crate::Validated<I>, S> {
-    type Session = S::Session;
-
-    fn session(&self) -> &Self::Session {
-        self.inner.session()
     }
 }
 

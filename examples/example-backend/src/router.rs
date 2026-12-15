@@ -17,13 +17,14 @@ use invoice_service::db::models::customer_invoice_summary::CustomerInvoiceSummar
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::seller::Seller;
+use user_service::permissions::TenantAuth;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
     pub db: Db,
 }
 
-type RequestState = WithCtx<Auth<DevSession>, AppState>;
+type RequestState = WithCtx<Auth<TenantAuth<DevSession>>, AppState>;
 
 #[http_route(text, get, "/health", not_batchable)]
 pub fn health() -> &'static str {

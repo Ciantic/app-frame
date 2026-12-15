@@ -11,6 +11,7 @@ use syn::Pat;
 use syn::PatType;
 use syn::Token;
 use syn::Type;
+use syn::ext::IdentExt;
 use syn::parse::Parse;
 use syn::parse::ParseStream;
 
@@ -27,7 +28,74 @@ struct RouteArgs {
     not_batchable: bool,
     transactional: bool,
     operation_id: Option<LitStr>,
-    permission: Option<(LitStr, LitStr)>,
+}
+
+struct RouteGuards {
+    where_preds: Vec<syn::WherePredicate>,
+    before: Vec<syn::Expr>,
+    after: Vec<syn::Expr>,
+}
+
+impl Parse for RouteGuards {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut guards = Self {
+            where_preds: Vec::new(),
+            before: Vec::new(),
+            after: Vec::new(),
+        };
+        while !input.is_empty() {
+            let ident = syn::Ident::parse_any(input)?;
+            let content;
+            syn::parenthesized!(content in input);
+            match ident.to_string().as_str() {
+                "where" => {
+                    let preds = content.parse_terminated(syn::WherePredicate::parse, Token![,])?;
+                    guards.where_preds.extend(preds);
+                }
+                "before" => {
+                    let exprs = content.parse_terminated(syn::Expr::parse, Token![,])?;
+                    guards.before.extend(exprs);
+                }
+                "after" => {
+                    let exprs = content.parse_terminated(syn::Expr::parse, Token![,])?;
+                    guards.after.extend(exprs);
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        format!("unexpected `#[http_route_guard]` clause `{other}`"),
+                    ));
+                }
+            }
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(guards)
+    }
+}
+
+fn take_route_guards(func: &mut ItemFn) -> syn::Result<RouteGuards> {
+    let mut combined = RouteGuards {
+        where_preds: Vec::new(),
+        before: Vec::new(),
+        after: Vec::new(),
+    };
+    let mut kept = Vec::with_capacity(func.attrs.len());
+
+    for attr in func.attrs.drain(..) {
+        if attr.path().is_ident("http_route_guard") {
+            let parsed: RouteGuards = attr.parse_args()?;
+            combined.where_preds.extend(parsed.where_preds);
+            combined.before.extend(parsed.before);
+            combined.after.extend(parsed.after);
+        } else {
+            kept.push(attr);
+        }
+    }
+
+    func.attrs = kept;
+    Ok(combined)
 }
 
 impl Parse for RouteArgs {
@@ -38,7 +106,6 @@ impl Parse for RouteArgs {
         let mut not_batchable = false;
         let mut transactional = false;
         let mut operation_id = None;
-        let mut permission = None;
 
         while !input.is_empty() {
             if input.peek(LitStr) {
@@ -60,27 +127,6 @@ impl Parse for RouteArgs {
                     "operation_id" => {
                         input.parse::<Token![=]>()?;
                         operation_id = Some(input.parse()?);
-                    }
-                    "permission" => {
-                        input.parse::<Token![=]>()?;
-                        let lit: LitStr = input.parse()?;
-                        let value = lit.value();
-                        let Some((scope, action)) = value.split_once(':') else {
-                            return Err(syn::Error::new_spanned(
-                                lit,
-                                "permission must be formatted as `\"scope:action\"`",
-                            ));
-                        };
-                        if scope.is_empty() || action.is_empty() {
-                            return Err(syn::Error::new_spanned(
-                                lit,
-                                "permission scope and action must not be empty",
-                            ));
-                        }
-                        permission = Some((
-                            LitStr::new(scope, lit.span()),
-                            LitStr::new(action, lit.span()),
-                        ));
                     }
                     _ => {
                         return Err(syn::Error::new_spanned(
@@ -116,7 +162,6 @@ impl Parse for RouteArgs {
             not_batchable,
             transactional,
             operation_id,
-            permission,
         })
     }
 }
@@ -132,6 +177,7 @@ enum ParamKind {
 
 pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
     let args = syn::parse2::<RouteArgs>(args)?;
+    let guards = take_route_guards(&mut func)?;
     let fn_vis = &func.vis;
     let fn_ident = &func.sig.ident;
     let is_async = func.sig.asyncness.is_some();
@@ -282,18 +328,15 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
     let batchable = !args.not_batchable;
     let transactional = args.transactional;
 
-    let permission_bound = if args.permission.is_some() {
-        quote!(S: ::httpkit::HasSession,)
-    } else {
-        quote!()
-    };
-
-    let permission_wrap = match &args.permission {
-        Some((scope, action)) => {
-            quote!(.with_middleware(::httpkit::require_permission(#scope, #action)))
-        }
-        None => quote!(),
-    };
+    let guard_bounds = guards.where_preds;
+    let guard_before = guards
+        .before
+        .into_iter()
+        .map(|expr| quote!(.with_middleware(#expr)));
+    let guard_after = guards
+        .after
+        .into_iter()
+        .map(|expr| quote!(.with_after_validation(#expr)));
 
     let query_meta = match query_schema_ty {
         Some(ty) => quote! {
@@ -348,7 +391,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 -> ::httpkit::Route<S, ::httpkit::WithCtx<::httpkit::Validated<#validated_tuple_ty>, S>>
             where
                 S: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
-                #permission_bound
+                #(#guard_bounds,)*
                 #(#dep_bounds,)*
             {
                 let middleware = ::httpkit::Middleware::provide_sync(
@@ -378,7 +421,8 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                         #output_meta
                         meta
                     })
-                    #permission_wrap
+                    #(#guard_after)*
+                    #(#guard_before)*
             }
         }
     })

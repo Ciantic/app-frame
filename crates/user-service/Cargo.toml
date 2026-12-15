@@ -11,11 +11,12 @@ hex = "0.4"
 http.workspace = true
 httpkit = { path = "../httpkit" }
 serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.10"
 sqlx.workspace = true
+user-service-macros = { path = "../user-service-macros" }
 uuid.workspace = true
 
 [dev-dependencies]
 pgtest-server = { path = "../pgtest-server" }
-serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

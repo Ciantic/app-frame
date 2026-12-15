@@ -84,12 +84,12 @@ impl UserSession {
         true
     }
 
-    pub fn has_permission(&self, permission: &httpkit::Permission<TenantId>) -> bool {
+    pub fn has_permission(&self, permission: &crate::permissions::Permission<'_>) -> bool {
         match permission {
-            httpkit::Permission::Global { scope, action } => {
+            crate::permissions::Permission::Global { scope, action } => {
                 self.has_global_permissions(scope, action)
             }
-            httpkit::Permission::Tenant {
+            crate::permissions::Permission::Tenant {
                 tenant_id,
                 scope,
                 action,
@@ -98,10 +98,8 @@ impl UserSession {
     }
 }
 
-impl httpkit::Session for UserSession {
-    type TenantId = TenantId;
-
-    fn has_permission(&self, permission: &httpkit::Permission<TenantId>) -> bool {
+impl crate::permissions::TenantSession for UserSession {
+    fn has_permission(&self, permission: &crate::permissions::Permission<'_>) -> bool {
         UserSession::has_permission(self, permission)
     }
 }
