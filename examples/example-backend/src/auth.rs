@@ -78,6 +78,7 @@ pub fn dev_authenticator(tenant_id: TenantId) -> DevHeaderAuthenticator {
             all_perms.push((scope.to_owned(), action.to_owned()));
         }
     }
+    all_perms.push(("invoice".to_owned(), "send".to_owned()));
 
     let alice = DevSession {
         user: "alice".to_owned(),

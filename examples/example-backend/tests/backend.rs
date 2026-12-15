@@ -9,6 +9,8 @@ use httpkit::http::StatusCode;
 use httpkit::http::header;
 use pgtest_server::PgtestServer;
 use serde_json::Value;
+use user_service::db::models::tenant::TenantId;
+use uuid::Uuid;
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
     let db = dbkit::Db::from(PgtestServer::start().await.database().await);
@@ -245,4 +247,47 @@ async fn invoice_route_includes_customer_and_rows_from_model_relations() {
 #[test]
 fn dev_session_checks_global_and_tenant_permissions() {
     let _ = std::any::type_name::<DevSession>();
+}
+
+#[test]
+fn send_invoice_route_requires_invoice_send_tenant_permission() {
+    let router = build_router(dev_authenticator(TenantId(Uuid::nil())));
+    let route = router
+        .routes()
+        .iter()
+        .find(|route| route.path == "/api/invoices/send")
+        .expect("send_invoice route is mounted");
+    assert_eq!(route.metadata.tenant_permissions, vec!["invoice:send"]);
+}
+
+#[tokio::test]
+async fn send_invoice_route_checks_tenant_permission() {
+    let (router, state, ids) = setup().await;
+    let x_user = header::HeaderName::from_static("x-user");
+
+    let body = serde_json::json!([
+        { "id": ids.invoice1_id.0, "tenant_id": ids.tenant_id.0 }
+    ]);
+    let bob_allowed = router
+        .call(
+            &state,
+            Request::post("/api/invoices/send")
+                .with_header(x_user.clone(), "bob")
+                .with_json(&body),
+        )
+        .await;
+    assert_eq!(bob_allowed.status, StatusCode::OK);
+
+    let foreign_body = serde_json::json!([
+        { "id": ids.invoice1_id.0, "tenant_id": Uuid::nil() }
+    ]);
+    let bob_forbidden = router
+        .call(
+            &state,
+            Request::post("/api/invoices/send")
+                .with_header(x_user, "bob")
+                .with_json(&foreign_body),
+        )
+        .await;
+    assert_eq!(bob_forbidden.status, StatusCode::FORBIDDEN);
 }

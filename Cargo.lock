@@ -1027,6 +1027,7 @@ dependencies = [
  "chrono",
  "dbkit",
  "garde",
+ "httpkit",
  "pgtest-server",
  "rust_decimal",
  "serde",

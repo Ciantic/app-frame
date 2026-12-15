@@ -17,6 +17,7 @@ use invoice_service::db::models::customer_invoice_summary::CustomerInvoiceSummar
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::seller::Seller;
+use invoice_service::routes::send_invoice;
 use user_service::permissions::TenantAuth;
 
 #[derive(Clone, Stateful)]
@@ -56,6 +57,7 @@ pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
         .add_route(delete_route::<Customer>("/api/customers"))
         .add_route(delete_route::<InvoiceRow>("/api/invoice-rows"))
         .add_route(delete_route::<Seller>("/api/sellers"))
+        .add_route(send_invoice::route())
         .with_middleware(authenticate(auth))
         .add_route(health::route())
 }
