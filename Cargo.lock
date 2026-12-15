@@ -535,6 +535,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-websocket-chat"
+version = "0.1.0"
+dependencies = [
+ "appframe",
+ "chrono",
+ "futures-core",
+ "futures-util",
+ "garde",
+ "pgtest-server",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

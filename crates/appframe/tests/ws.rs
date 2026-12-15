@@ -639,3 +639,69 @@ async fn multiplexes_concurrent_stream_and_rpc_requests() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn stream_task_forwards_items_errors_and_aborts_on_drop() {
+    use appframe::api::stream_task;
+
+    let stream = stream_task(4, |tx| async move {
+        let _ = tx.send(1u32).await;
+        let _ = tx.send(2u32).await;
+        Err(ApiError::bad_request("boom"))
+    });
+    tokio::pin!(stream);
+
+    assert_eq!(stream.next().await.unwrap().unwrap(), 1);
+    assert_eq!(stream.next().await.unwrap().unwrap(), 2);
+    let err = stream.next().await.unwrap().unwrap_err();
+    assert!(matches!(err, ApiError::BadRequest { .. }));
+    assert!(stream.next().await.is_none());
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let aborted = Arc::new(AtomicBool::new(false));
+    let flag = DropFlag(aborted.clone());
+    let pending = stream_task::<u32, _, _>(1, move |_tx| async move {
+        let _flag = flag;
+        std::future::pending::<ApiResult<()>>().await
+    });
+    drop(pending);
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !aborted.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stream_context_incoming_json_parses_and_rejects_invalid() {
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let (in_tx, in_rx) = tokio::sync::mpsc::channel(4);
+    let mut ctx = StreamContext::new(cancel_rx, Some(in_rx));
+    let mut incoming = ctx.incoming_json::<EchoInput>().unwrap();
+    assert!(ctx.incoming_json::<EchoInput>().is_err());
+
+    in_tx
+        .send(bytes::Bytes::from_static(br#"{"text":"hi"}"#))
+        .await
+        .unwrap();
+    in_tx
+        .send(bytes::Bytes::from_static(b"not-json"))
+        .await
+        .unwrap();
+    drop(in_tx);
+
+    let first = incoming.recv().await.unwrap().unwrap();
+    assert_eq!(first.text, "hi");
+    let second = incoming.recv().await;
+    assert!(matches!(second, Some(Err(ApiError::BadRequest { .. }))));
+    assert!(incoming.recv().await.is_none());
+}

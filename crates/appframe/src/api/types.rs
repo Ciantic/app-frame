@@ -11,9 +11,13 @@ pub use http::Method;
 pub use http::StatusCode;
 pub use http::header;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Context;
+use std::task::Poll;
 
 /// Boxed future returned by handlers and middlewares.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -79,6 +83,96 @@ impl StreamContext {
     pub fn incoming_mut(&mut self) -> Option<&mut tokio::sync::mpsc::Receiver<Bytes>> {
         self.incoming.as_mut()
     }
+
+    /// Takes the incoming channel as a typed JSON receiver, returning an error if unavailable.
+    pub fn incoming_json<T: DeserializeOwned>(&mut self) -> ApiResult<StreamIncoming<T>> {
+        let rx = self
+            .incoming
+            .take()
+            .ok_or_else(|| ApiError::internal(std::io::Error::other("missing incoming channel")))?;
+        Ok(StreamIncoming {
+            rx,
+            _marker: PhantomData,
+        })
+    }
+}
+
+/// Typed JSON receiver for incoming messages on a bidirectional stream.
+pub struct StreamIncoming<T> {
+    rx: tokio::sync::mpsc::Receiver<Bytes>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T: DeserializeOwned> StreamIncoming<T> {
+    /// Receives and JSON-deserializes the next client message, or returns `None` when closed.
+    pub async fn recv(&mut self) -> Option<ApiResult<T>> {
+        let raw = self.rx.recv().await?;
+        Some(
+            serde_json::from_slice(&raw)
+                .map_err(|error| ApiError::bad_request(format!("invalid stream message: {error}"))),
+        )
+    }
+}
+
+/// Sender handle passed to a `stream_task` closure to emit stream items.
+pub struct StreamSender<T> {
+    tx: tokio::sync::mpsc::Sender<ApiResult<T>>,
+}
+
+impl<T> Clone for StreamSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+        }
+    }
+}
+
+impl<T> StreamSender<T> {
+    /// Sends an item to the stream, returning `Err(item)` if the receiver was dropped.
+    pub async fn send(&self, item: T) -> Result<(), T> {
+        self.tx.send(Ok(item)).await.map_err(|err| match err.0 {
+            Ok(item) => item,
+            Err(_) => unreachable!(),
+        })
+    }
+}
+
+/// `Stream` backed by a spawned task that is aborted automatically when dropped.
+pub struct TaskStream<T> {
+    rx: tokio::sync::mpsc::Receiver<ApiResult<T>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl<T> Drop for TaskStream<T> {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl<T> Stream for TaskStream<T> {
+    type Item = ApiResult<T>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// Spawns an async task that emits items into a `Stream`; returning `Err` ends it with that error.
+pub fn stream_task<T, F, Fut>(buffer: usize, f: F) -> TaskStream<T>
+where
+    T: Send + 'static,
+    F: FnOnce(StreamSender<T>) -> Fut,
+    Fut: Future<Output = ApiResult<()>> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(buffer.max(1));
+    let sender = StreamSender { tx: tx.clone() };
+    let fut = f(sender);
+    let handle = tokio::spawn(async move {
+        if let Err(err) = fut.await {
+            let _ = tx.send(Err(err)).await;
+        }
+    });
+    TaskStream { rx, handle }
 }
 
 /// Type-erased handler taking state `S`, subscribe `Request`, and `StreamContext`, returning `ApiResult<EventStream>`.

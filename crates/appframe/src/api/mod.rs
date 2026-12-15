@@ -41,4 +41,8 @@ pub use types::StatusCode;
 pub use types::StreamContext;
 pub use types::StreamEvent;
 pub use types::StreamHandler;
+pub use types::StreamIncoming;
+pub use types::StreamSender;
+pub use types::TaskStream;
 pub use types::header;
+pub use types::stream_task;
