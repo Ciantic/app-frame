@@ -4,9 +4,9 @@ How an MQTT transport (`appframe::mqtt`) plugs into `appframe::api` alongside `a
 
 ## Module Placement & DAG
 
-- Add `crates/appframe/src/mqtt/` as a leaf transport module alongside `http/`.
+- Add `crates/appframe/src/mqtt/` as an optional leaf transport module alongside `http/` and `ws/` (gated behind a non-default `mqtt` Cargo feature).
 - Dependencies follow the existing acyclic DAG: `mqtt/` → `api/`, `state/`.
-- `mqtt::CompiledRouter<S>` borrows `&api::Router<S>` (just like `http::CompiledRouter::from_router(&router)`), allowing one `api::Router<S>` to back HTTP, MQTT, and `sdk::ApiSpec`.
+- `mqtt::CompiledRouter<S>` borrows `&api::Router<S>` (just like `http::CompiledRouter::from_router(&router)` and `ws::CompiledRouter::from_router(&router, config)`), allowing one `api::Router<S>` to back HTTP, WebSocket, MQTT, and `sdk::ApiSpec`.
 
 ## Topic Binding & Dispatch
 
@@ -29,6 +29,15 @@ How an MQTT transport (`appframe::mqtt`) plugs into `appframe::api` alongside `a
   - Invoke `handler(state.clone(), req).await` and ignore `Ok(Response)` body.
   - On `Err(ApiError)`, log the error via `tracing` (or forward to an optional dead-letter topic / hook).
 
+## Streaming & Pub/Sub Routes
+
+- `appframe::api` already defines transport-agnostic stream primitives (`RouteKind::Stream`, `StreamEvent`, `EventStream`, `StreamContext`, `StreamHandler`, `StreamKind`, `StreamSpec`) and `Middleware::from_fns` (wrapping both RPC and stream handlers with `FromState`, `authenticate`, and permission guards).
+- **Server-push streams (`StreamKind::ServerPush`)**:
+  - A `StreamHandler` returning `EventStream` publishes each `StreamEvent.data` payload to the route's bound MQTT topic (with QoS and retain configured on `MqttEndpoint`).
+  - `StreamContext` cancellation stops the stream when the MQTT client disconnects or unsubscribes.
+- **Bidirectional streams (`StreamKind::Bidirectional`)**:
+  - Incoming `PUBLISH` packets on a subscribed topic are forwarded into `StreamContext::incoming` (`mpsc::Receiver<Bytes>`), while outbound `StreamEvent` items are published back to the response/outbound topic.
+
 ## Authentication
 
 - **Connection-level identity**:
@@ -39,6 +48,5 @@ How an MQTT transport (`appframe::mqtt`) plugs into `appframe::api` alongside `a
 
 ## Small `api/` / `crud/` Adjustments Needed
 
-- **`api::Route`**: add `pub mqtt: Option<MqttEndpoint>` and `.with_mqtt(...)` alongside `pub http: Option<HttpEndpoint>`.
-- **`crud::QueryRoute`**: fall back to parsing `req.body` as JSON when `req.query` is empty.
-- **Route macro**: add a transport-agnostic `#[route]` (or `#[mqtt_route]`) attribute in `appframe-macros` when MQTT-only handlers (`http: None`) become common, rather than requiring dummy HTTP paths on `#[http_route]`.
+- **`api::Route`**: add `pub mqtt: Option<MqttEndpoint>` and `.with_mqtt(...)` alongside `pub http: Option<HttpEndpoint>`. (`crud::QueryRoute` already falls back to parsing `req.body` as JSON when `req.query` is empty.)
+- **Route macro**: generalize or alias `#[ws_route]` in `appframe-macros` to `#[stream_route]` (or add `#[mqtt_route]`) when MQTT-only handlers (`http: None`) become common, rather than requiring dummy HTTP paths on `#[http_route]`.
