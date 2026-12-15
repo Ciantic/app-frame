@@ -1,14 +1,13 @@
 //! Composable middlewares and route-level metadata.
 
-use crate::http::ApiError;
-use crate::http::Handler;
-use crate::http::Request;
-use crate::http::Response;
+use crate::api::ApiResult;
+use crate::api::Handler;
+use crate::api::Request;
 use crate::state::WithCtx;
 use std::future::Future;
 use std::sync::Arc;
 
-/// One variant of a typed HTTP error payload for SDK/OpenAPI metadata.
+/// One variant of a typed error payload for SDK/OpenAPI metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorVariant {
     pub code: String,
@@ -151,7 +150,7 @@ where
     pub fn guard<F, Fut>(f: F) -> Self
     where
         F: Fn(&S, &Request) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Option<Response>> + Send + 'static,
+        Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
         let f = Arc::new(f);
         Self::from_fn(move |next| {
@@ -160,9 +159,7 @@ where
                 let f = f.clone();
                 let next = next.clone();
                 Box::pin(async move {
-                    if let Some(res) = f(&state, &req).await {
-                        return res;
-                    }
+                    f(&state, &req).await?;
                     next(state, req).await
                 })
             })
@@ -179,7 +176,7 @@ where
     pub fn provide_result<F, Fut>(f: F) -> Self
     where
         F: Fn(&S, &Request) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<E, ApiError>> + Send + 'static,
+        Fut: Future<Output = ApiResult<E>> + Send + 'static,
     {
         let f = Arc::new(f);
         Self::from_fn(move |next| {
@@ -188,10 +185,8 @@ where
                 let f = f.clone();
                 let next = next.clone();
                 Box::pin(async move {
-                    match f(&state, &req).await {
-                        Ok(ctx) => next(WithCtx::new(ctx, state), req).await,
-                        Err(error) => error.into_response(),
-                    }
+                    let ctx = f(&state, &req).await?;
+                    next(WithCtx::new(ctx, state), req).await
                 })
             })
         })
@@ -200,7 +195,7 @@ where
     /// Lifts a synchronous fallible extractor into a state-enriching `Middleware<S, WithCtx<E, S>>`.
     pub fn provide_sync<F>(f: F) -> Self
     where
-        F: Fn(&S, &Request) -> Result<E, ApiError> + Send + Sync + 'static,
+        F: Fn(&S, &Request) -> ApiResult<E> + Send + Sync + 'static,
     {
         let f = Arc::new(f);
         Self::from_fn(move |next| {
@@ -209,10 +204,8 @@ where
                 let f = f.clone();
                 let next = next.clone();
                 Box::pin(async move {
-                    match f(&state, &req) {
-                        Ok(ctx) => next(WithCtx::new(ctx, state), req).await,
-                        Err(error) => error.into_response(),
-                    }
+                    let ctx = f(&state, &req)?;
+                    next(WithCtx::new(ctx, state), req).await
                 })
             })
         })

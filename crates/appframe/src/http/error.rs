@@ -1,34 +1,13 @@
-//! The HTTP error type: one response shape and the dbkit/sqlx mappings.
+//! HTTP problem-details rendering for [`ApiError`].
 
-use crate::http::Bytes;
-use crate::http::Response;
-use crate::http::StatusCode;
+use crate::api::ApiError;
+use crate::api::Bytes;
+use crate::api::HeaderMap;
+use crate::api::HeaderValue;
+use crate::api::Response;
+use crate::api::StatusCode;
+use crate::api::header;
 use serde::Serialize;
-use sqlx::Error as SqlxError;
-use std::error::Error as StdError;
-use std::fmt;
-
-pub type ApiResult<T> = Result<T, ApiError>;
-
-/// Everything a handler can reject, rendered as `application/problem+json`.
-#[derive(Debug)]
-pub enum ApiError {
-    BadRequest {
-        detail: String,
-    },
-    Unauthorized,
-    Forbidden,
-    NotFound,
-    Conflict {
-        detail: String,
-    },
-    Unprocessable {
-        detail: String,
-    },
-    Internal {
-        source: Box<dyn StdError + Send + Sync>,
-    },
-}
 
 #[derive(Serialize)]
 struct Problem {
@@ -40,159 +19,93 @@ struct Problem {
     detail: Option<String>,
 }
 
-impl ApiError {
-    pub fn bad_request(detail: impl Into<String>) -> Self {
-        Self::BadRequest {
-            detail: detail.into(),
-        }
-    }
-
-    pub fn conflict(detail: impl Into<String>) -> Self {
-        Self::Conflict {
-            detail: detail.into(),
-        }
-    }
-
-    pub fn unprocessable(detail: impl Into<String>) -> Self {
-        Self::Unprocessable {
-            detail: detail.into(),
-        }
-    }
-
-    pub fn internal(source: impl StdError + Send + Sync + 'static) -> Self {
-        Self::Internal {
-            source: Box::new(source),
-        }
-    }
-
-    fn problem(&self) -> (StatusCode, Problem) {
-        match self {
-            Self::BadRequest { detail } => (
-                StatusCode::BAD_REQUEST,
-                Problem {
-                    kind: "about:blank",
-                    title: "Bad Request",
-                    status: 400,
-                    detail: Some(detail.clone()),
-                },
-            ),
-            Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
-                Problem {
-                    kind: "about:blank",
-                    title: "Unauthorized",
-                    status: 401,
-                    detail: None,
-                },
-            ),
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                Problem {
-                    kind: "about:blank",
-                    title: "Forbidden",
-                    status: 403,
-                    detail: None,
-                },
-            ),
-            Self::NotFound => (
-                StatusCode::NOT_FOUND,
-                Problem {
-                    kind: "about:blank",
-                    title: "Not Found",
-                    status: 404,
-                    detail: None,
-                },
-            ),
-            Self::Conflict { detail } => (
-                StatusCode::CONFLICT,
-                Problem {
-                    kind: "about:blank",
-                    title: "Conflict",
-                    status: 409,
-                    detail: Some(detail.clone()),
-                },
-            ),
-            Self::Unprocessable { detail } => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Problem {
-                    kind: "about:blank",
-                    title: "Unprocessable Entity",
-                    status: 422,
-                    detail: Some(detail.clone()),
-                },
-            ),
-            Self::Internal { .. } => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Problem {
-                    kind: "about:blank",
-                    title: "Internal Server Error",
-                    status: 500,
-                    detail: None,
-                },
-            ),
-        }
-    }
-
-    pub fn into_response(self) -> Response {
-        if let Self::Internal { source } = &self {
-            tracing::error!(error = %source, "httpkit internal error");
-        }
-
-        let (status, problem) = self.problem();
-        let body = serde_json::to_vec(&problem).unwrap_or_else(|_| {
-            br#"{"type":"about:blank","title":"Internal Server Error","status":500}"#.to_vec()
-        });
-
-        Response::problem(status, Bytes::from(body))
-    }
-}
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadRequest { detail }
-            | Self::Conflict { detail }
-            | Self::Unprocessable { detail } => formatter.write_str(detail),
-            Self::Unauthorized => formatter.write_str("unauthorized"),
-            Self::Forbidden => formatter.write_str("forbidden"),
-            Self::NotFound => formatter.write_str("not found"),
-            Self::Internal { source } => source.fmt(formatter),
-        }
-    }
-}
-
-impl StdError for ApiError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Internal { source } => Some(&**source),
-            _ => None,
-        }
-    }
-}
-
-impl From<serde_json::Error> for ApiError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::bad_request(error.to_string())
-    }
-}
-
-impl From<garde::Report> for ApiError {
-    fn from(report: garde::Report) -> Self {
-        Self::unprocessable(report.to_string())
-    }
-}
-
-impl From<SqlxError> for ApiError {
-    fn from(error: SqlxError) -> Self {
-        match &error {
-            SqlxError::Database(database) => match database.code().as_deref() {
-                Some("23505") => Self::conflict("a unique constraint rejected the write"),
-                Some("23503") => Self::conflict("a foreign key constraint rejected the write"),
-                Some("23502") => Self::unprocessable("a not-null constraint rejected the write"),
-                Some("23514") => Self::unprocessable("a check constraint rejected the write"),
-                _ => Self::internal(error),
+fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
+    match error {
+        ApiError::BadRequest { detail } => (
+            StatusCode::BAD_REQUEST,
+            Problem {
+                kind: "about:blank",
+                title: "Bad Request",
+                status: 400,
+                detail: Some(detail.clone()),
             },
-            _ => Self::internal(error),
-        }
+        ),
+        ApiError::Unauthorized => (
+            StatusCode::UNAUTHORIZED,
+            Problem {
+                kind: "about:blank",
+                title: "Unauthorized",
+                status: 401,
+                detail: None,
+            },
+        ),
+        ApiError::Forbidden => (
+            StatusCode::FORBIDDEN,
+            Problem {
+                kind: "about:blank",
+                title: "Forbidden",
+                status: 403,
+                detail: None,
+            },
+        ),
+        ApiError::NotFound => (
+            StatusCode::NOT_FOUND,
+            Problem {
+                kind: "about:blank",
+                title: "Not Found",
+                status: 404,
+                detail: None,
+            },
+        ),
+        ApiError::Conflict { detail } => (
+            StatusCode::CONFLICT,
+            Problem {
+                kind: "about:blank",
+                title: "Conflict",
+                status: 409,
+                detail: Some(detail.clone()),
+            },
+        ),
+        ApiError::Unprocessable { detail } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Problem {
+                kind: "about:blank",
+                title: "Unprocessable Entity",
+                status: 422,
+                detail: Some(detail.clone()),
+            },
+        ),
+        ApiError::Internal { .. } => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Problem {
+                kind: "about:blank",
+                title: "Internal Server Error",
+                status: 500,
+                detail: None,
+            },
+        ),
+    }
+}
+
+/// Renders an `ApiError` into an RFC 9457 `application/problem+json` HTTP `Response`.
+pub fn error_to_response(error: ApiError) -> Response {
+    if let ApiError::Internal { source } = &error {
+        tracing::error!(error = %source, "http internal error");
+    }
+
+    let (status, problem) = problem_parts(&error);
+    let body = serde_json::to_vec(&problem).unwrap_or_else(|_| {
+        br#"{"type":"about:blank","title":"Internal Server Error","status":500}"#.to_vec()
+    });
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    Response {
+        status,
+        headers,
+        body: Bytes::from(body),
     }
 }

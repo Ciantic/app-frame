@@ -1132,7 +1132,7 @@ impl ApiSpec {
 }
 
 pub fn emit_ts<S>(
-    router: &crate::http::Router<S>,
+    router: &crate::api::Router<S>,
     opts: &TsOptions,
     extensions: &[&dyn TsExtension],
 ) -> Result<TsFiles, ApiSpecError>
@@ -1143,7 +1143,7 @@ where
 }
 
 pub fn write_ts<S>(
-    router: &crate::http::Router<S>,
+    router: &crate::api::Router<S>,
     out_dir: impl AsRef<Path>,
     opts: &TsOptions,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>

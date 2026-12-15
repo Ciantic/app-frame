@@ -183,11 +183,11 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
     let is_async = func.sig.asyncness.is_some();
 
     let method_expr = match args.method.to_string().as_str() {
-        "get" => quote!(::appframe::http::Method::GET),
-        "post" => quote!(::appframe::http::Method::POST),
-        "put" => quote!(::appframe::http::Method::PUT),
-        "patch" => quote!(::appframe::http::Method::PATCH),
-        "delete" => quote!(::appframe::http::Method::DELETE),
+        "get" => quote!(::appframe::api::Method::GET),
+        "post" => quote!(::appframe::api::Method::POST),
+        "put" => quote!(::appframe::api::Method::PUT),
+        "patch" => quote!(::appframe::api::Method::PATCH),
+        "delete" => quote!(::appframe::api::Method::DELETE),
         _ => unreachable!(),
     };
 
@@ -247,7 +247,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                     query_schema_ty = Some((**ty).clone());
                 }
                 extract_stmts.push(quote! {
-                    let #var = ::appframe::http::respond::parse_query_params::<#ty>(&req.query)?;
+                    let #var = ::appframe::api::respond::parse_query_params::<#ty>(&req.query)?;
                 });
                 validated_types.push(quote!(#ty));
                 validated_vars.push(var.clone());
@@ -257,7 +257,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 let var = format_ident!("__arg_{index}");
                 let key = param_name.to_string();
                 extract_stmts.push(quote! {
-                    let #var = ::appframe::http::respond::parse_path_param::<#ty>(&req, #key)?;
+                    let #var = ::appframe::api::respond::parse_path_param::<#ty>(&req, #key)?;
                 });
                 validated_types.push(quote!(#ty));
                 validated_vars.push(var.clone());
@@ -270,10 +270,10 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 }
                 let parser = match args.codec {
                     Codec::Json => {
-                        quote!(::appframe::http::respond::parse_json_body::<#ty>(&req.body)?)
+                        quote!(::appframe::api::respond::parse_json_body::<#ty>(&req.body)?)
                     }
                     Codec::Text => {
-                        quote!(::appframe::http::respond::parse_text_body::<#ty>(&req.body)?)
+                        quote!(::appframe::api::respond::parse_text_body::<#ty>(&req.body)?)
                     }
                 };
                 extract_stmts.push(quote! {
@@ -311,15 +311,15 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
     let respond_expr = match args.codec {
         Codec::Json => quote! {
             {
-                use ::appframe::http::respond::*;
-                let __wrap = ::appframe::http::respond::Wrap::new(__result);
+                use ::appframe::api::respond::*;
+                let __wrap = ::appframe::api::respond::Wrap::new(__result);
                 (&&&&&&&__wrap).respond_json()
             }
         },
         Codec::Text => quote! {
             {
-                use ::appframe::http::respond::*;
-                let __wrap = ::appframe::http::respond::Wrap::new(__result);
+                use ::appframe::api::respond::*;
+                let __wrap = ::appframe::api::respond::Wrap::new(__result);
                 (&&&&&__wrap).respond_text()
             }
         },
@@ -392,20 +392,20 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
             use super::*;
 
             pub fn route<S, #(#dep_generics),*>()
-                -> ::appframe::http::Route<S, ::appframe::state::WithCtx<::appframe::http::Validated<#validated_tuple_ty>, S>>
+                -> ::appframe::api::Route<S, ::appframe::state::WithCtx<::appframe::api::Validated<#validated_tuple_ty>, S>>
             where
                 S: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
                 #(#guard_bounds,)*
                 #(#dep_bounds,)*
             {
-                let middleware = ::appframe::http::Middleware::provide_sync(
-                    |_state: &S, req: &::appframe::http::Request| -> ::appframe::http::ApiResult<::appframe::http::Validated<#validated_tuple_ty>> {
+                let middleware = ::appframe::api::Middleware::provide_sync(
+                    |_state: &S, req: &::appframe::api::Request| -> ::appframe::api::ApiResult<::appframe::api::Validated<#validated_tuple_ty>> {
                         #(#extract_stmts)*
-                        ::core::result::Result::Ok(::appframe::http::Validated(#validated_tuple_expr))
+                        ::core::result::Result::Ok(::appframe::api::Validated(#validated_tuple_expr))
                     },
                 );
 
-                let handle: ::appframe::http::Handler<::appframe::state::WithCtx<::appframe::http::Validated<#validated_tuple_ty>, S>> =
+                let handle: ::appframe::api::Handler<::appframe::state::WithCtx<::appframe::api::Validated<#validated_tuple_ty>, S>> =
                     ::std::sync::Arc::new(|w, req| {
                         ::std::boxed::Box::pin(async move {
                             let _ = &req;
@@ -415,7 +415,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                         })
                     });
 
-                ::appframe::http::Route::new(#method_expr, #path_lit, middleware, handle)
+                ::appframe::api::Route::http(#method_expr, #path_lit, middleware, handle)
                     .with_operation_id(#op_id)
                     .with_batchable(#batchable)
                     .with_transactional(#transactional)

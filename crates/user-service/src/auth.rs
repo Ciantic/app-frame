@@ -2,9 +2,10 @@ use crate::db::models::user_session::UserSession;
 use crate::db::primitives::session_token::SessionToken;
 use crate::permissions::TenantAuth;
 use crate::state::AppState;
-use appframe::http::Authenticator;
-use appframe::http::BoxFuture;
-use appframe::http::Request;
+use appframe::api::ApiError;
+use appframe::api::Authenticator;
+use appframe::api::BoxFuture;
+use appframe::api::Request;
 use chrono::Utc;
 use http::header;
 use sha2::Digest;
@@ -26,9 +27,9 @@ impl Authenticator<AppState> for SessionAuthenticator {
         &'a self,
         state: &'a AppState,
         req: &'a Request,
-    ) -> BoxFuture<'a, Result<Self::Session, appframe::http::ApiError>> {
+    ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
         Box::pin(async move {
-            let token = session_token(req).ok_or(appframe::http::ApiError::Unauthorized)?;
+            let token = session_token(req).ok_or(ApiError::Unauthorized)?;
             let hash = hex::encode(Sha256::digest(token.as_bytes()));
 
             let session = UserSession::query()
@@ -37,7 +38,7 @@ impl Authenticator<AppState> for SessionAuthenticator {
                 .build()?
                 .fetch_optional(&state.db)
                 .await
-                .map_err(appframe::http::ApiError::from)?;
+                .map_err(ApiError::from)?;
 
             match session {
                 Some(session)
@@ -45,7 +46,7 @@ impl Authenticator<AppState> for SessionAuthenticator {
                 {
                     Ok(TenantAuth(session))
                 }
-                _ => Err(appframe::http::ApiError::Unauthorized),
+                _ => Err(ApiError::Unauthorized),
             }
         })
     }

@@ -1,5 +1,18 @@
 //! Generic CRUD route builders for `dbkit` models.
 
+use crate::api::ApiResult;
+use crate::api::BoxFuture;
+use crate::api::Handler;
+use crate::api::IntoRoute;
+use crate::api::Method;
+use crate::api::Middleware;
+use crate::api::Request;
+use crate::api::Response;
+use crate::api::Route;
+use crate::api::RouteMeta;
+use crate::api::StatusCode;
+use crate::api::Validated;
+use crate::api::respond;
 use crate::crud::ListParams;
 use crate::crud::ops;
 use crate::db::Db;
@@ -18,18 +31,6 @@ use crate::db::Query;
 use crate::db::QueryGraph;
 use crate::db::QueryLimits;
 use crate::db::Queryable;
-use crate::http::ApiResult;
-use crate::http::BoxFuture;
-use crate::http::IntoRoute;
-use crate::http::Method;
-use crate::http::Middleware;
-use crate::http::Request;
-use crate::http::Response;
-use crate::http::Route;
-use crate::http::RouteMeta;
-use crate::http::StatusCode;
-use crate::http::Validated;
-use crate::http::respond;
 use crate::schema::QueryRouteSpec;
 use crate::schema::Schema;
 use crate::schema::SchemaExpr;
@@ -232,19 +233,16 @@ impl<M, A> QueryRoute<M, A> {
         });
 
         let exec_graph = effective_graph.clone();
-        let handle: crate::http::Handler<WithCtx<Validated<Query<M>>, S>> =
-            Arc::new(move |w, _req| {
-                let exec_graph = exec_graph.clone();
-                Box::pin(async move {
-                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
-                    match ops::query_projections::<M>(pool, w.ctx.0, &exec_graph, &limits).await {
-                        Ok(rows) => Response::json(StatusCode::OK, &rows),
-                        Err(error) => error.into_response(),
-                    }
-                })
-            });
+        let handle: Handler<WithCtx<Validated<Query<M>>, S>> = Arc::new(move |w, _req| {
+            let exec_graph = exec_graph.clone();
+            Box::pin(async move {
+                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let rows = ops::query_projections::<M>(pool, w.ctx.0, &exec_graph, &limits).await?;
+                Response::json(StatusCode::OK, &rows)
+            })
+        });
 
-        let route = Route::new(Method::GET, self.path, middleware, handle)
+        let route = Route::http(Method::GET, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
             .with_operation_id(
@@ -304,9 +302,7 @@ where
                                 graph: &auth_graph,
                                 limits: &limits,
                             };
-                            if let Err(err) = w.inner.auth().authorize(&w.inner, ctx).await {
-                                return err.into_response();
-                            }
+                            w.inner.auth().authorize(&w.inner, ctx).await?;
                             next(w, req).await
                         })
                     },
@@ -345,9 +341,7 @@ where
                     let authorize = authorize.clone();
                     let next = next.clone();
                     Box::pin(async move {
-                        if let Err(err) = authorize(&w.inner, &mut w.ctx.0).await {
-                            return err.into_response();
-                        }
+                        authorize(&w.inner, &mut w.ctx.0).await?;
                         next(w, req).await
                     })
                 },
@@ -429,18 +423,15 @@ impl<M, A> InsertRoute<M, A> {
             Ok(Validated(entries))
         });
 
-        let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Insert>>, S>> =
-            Arc::new(move |w, _req| {
-                Box::pin(async move {
-                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
-                    match ops::insert::<M::Insert>(pool, w.ctx.0).await {
-                        Ok(keys) => Response::json(StatusCode::CREATED, &keys),
-                        Err(error) => error.into_response(),
-                    }
-                })
-            });
+        let handle: Handler<WithCtx<Validated<Vec<M::Insert>>, S>> = Arc::new(move |w, _req| {
+            Box::pin(async move {
+                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let keys = ops::insert::<M::Insert>(pool, w.ctx.0).await?;
+                Response::json(StatusCode::CREATED, &keys)
+            })
+        });
 
-        Route::new(Method::POST, self.path, middleware, handle)
+        Route::http(Method::POST, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
             .with_operation_id(
@@ -492,9 +483,7 @@ where
                     move |w: WithCtx<Validated<Vec<M::Insert>>, S>, req: Request| {
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = w.inner.auth().authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            w.inner.auth().authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -534,9 +523,7 @@ where
                         let authorize = authorize.clone();
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -638,18 +625,15 @@ impl<M, A> PatchRoute<M, A> {
             Ok(Validated(entries))
         });
 
-        let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Patch>>, S>> =
-            Arc::new(move |w, _req| {
-                Box::pin(async move {
-                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
-                    match ops::patch_with_limits::<M::Patch>(pool, w.ctx.0, limits).await {
-                        Ok(results) => Response::json(StatusCode::OK, &results),
-                        Err(error) => error.into_response(),
-                    }
-                })
-            });
+        let handle: Handler<WithCtx<Validated<Vec<M::Patch>>, S>> = Arc::new(move |w, _req| {
+            Box::pin(async move {
+                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let results = ops::patch_with_limits::<M::Patch>(pool, w.ctx.0, limits).await?;
+                Response::json(StatusCode::OK, &results)
+            })
+        });
 
-        Route::new(Method::PATCH, self.path, middleware, handle)
+        Route::http(Method::PATCH, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
             .with_operation_id(
@@ -701,9 +685,7 @@ where
                     move |w: WithCtx<Validated<Vec<M::Patch>>, S>, req: Request| {
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = w.inner.auth().authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            w.inner.auth().authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -744,9 +726,7 @@ where
                         let authorize = authorize.clone();
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -848,18 +828,15 @@ impl<M, A> MergeRoute<M, A> {
             Ok(Validated(entries))
         });
 
-        let handle: crate::http::Handler<WithCtx<Validated<Vec<M::Merge>>, S>> =
-            Arc::new(move |w, _req| {
-                Box::pin(async move {
-                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
-                    match ops::merge_with_limits::<M::Merge>(pool, w.ctx.0, limits).await {
-                        Ok(outcomes) => Response::json(StatusCode::OK, &outcomes),
-                        Err(error) => error.into_response(),
-                    }
-                })
-            });
+        let handle: Handler<WithCtx<Validated<Vec<M::Merge>>, S>> = Arc::new(move |w, _req| {
+            Box::pin(async move {
+                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let outcomes = ops::merge_with_limits::<M::Merge>(pool, w.ctx.0, limits).await?;
+                Response::json(StatusCode::OK, &outcomes)
+            })
+        });
 
-        Route::new(Method::PUT, self.path, middleware, handle)
+        Route::http(Method::PUT, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
             .with_operation_id(
@@ -912,9 +889,7 @@ where
                     move |w: WithCtx<Validated<Vec<M::Merge>>, S>, req: Request| {
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = w.inner.auth().authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            w.inner.auth().authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -955,9 +930,7 @@ where
                         let authorize = authorize.clone();
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -1055,18 +1028,15 @@ impl<M, A> DeleteRoute<M, A> {
             Ok(Validated(keys))
         });
 
-        let handle: crate::http::Handler<WithCtx<Validated<Vec<M::DeleteKey>>, S>> =
-            Arc::new(move |w, _req| {
-                Box::pin(async move {
-                    let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
-                    match ops::delete_with_limits::<M::DeleteKey>(pool, w.ctx.0, limits).await {
-                        Ok(keys) => Response::json(StatusCode::OK, &keys),
-                        Err(error) => error.into_response(),
-                    }
-                })
-            });
+        let handle: Handler<WithCtx<Validated<Vec<M::DeleteKey>>, S>> = Arc::new(move |w, _req| {
+            Box::pin(async move {
+                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let keys = ops::delete_with_limits::<M::DeleteKey>(pool, w.ctx.0, limits).await?;
+                Response::json(StatusCode::OK, &keys)
+            })
+        });
 
-        Route::new(Method::DELETE, self.path, middleware, handle)
+        Route::http(Method::DELETE, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
             .with_operation_id(
@@ -1116,9 +1086,7 @@ where
                     move |w: WithCtx<Validated<Vec<M::DeleteKey>>, S>, req: Request| {
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = w.inner.auth().authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            w.inner.auth().authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },
@@ -1158,9 +1126,7 @@ where
                         let authorize = authorize.clone();
                         let next = next.clone();
                         Box::pin(async move {
-                            if let Err(err) = authorize(&w.inner, &w.ctx.0).await {
-                                return err.into_response();
-                            }
+                            authorize(&w.inner, &w.ctx.0).await?;
                             next(w, req).await
                         })
                     },

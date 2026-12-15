@@ -1,4 +1,4 @@
-//! TypeScript and Zod v4 SDK generation from `httpkit::Router` and `ApiSpec`.
+//! TypeScript and Zod v4 SDK generation from `api::Router` and `ApiSpec`.
 
 pub mod query;
 pub mod spec;

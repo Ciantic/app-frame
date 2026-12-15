@@ -1,11 +1,11 @@
-//! Conversions from database errors into HTTP [`ApiError`].
+//! Conversions from database errors into [`ApiError`].
 
+use crate::api::ApiError;
 use crate::db::DeleteError;
 use crate::db::InsertError;
 use crate::db::MergeError;
 use crate::db::PatchError;
 use crate::db::query;
-use crate::http::ApiError;
 
 impl From<query::Error> for ApiError {
     fn from(error: query::Error) -> Self {

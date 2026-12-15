@@ -1,3 +1,11 @@
+use appframe::api::ApiResult;
+use appframe::api::Authenticator;
+use appframe::api::BoxFuture;
+use appframe::api::Request;
+use appframe::api::RouteMeta;
+use appframe::api::Router;
+use appframe::api::authenticate;
+use appframe::api::http_route;
 use appframe::crud::DeleteAuthorizer;
 use appframe::crud::InsertAuthorizer;
 use appframe::crud::MergeAuthorizer;
@@ -18,14 +26,6 @@ use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::DbType;
 use appframe::db::QueryGraph;
-use appframe::http::ApiResult;
-use appframe::http::Authenticator;
-use appframe::http::BoxFuture;
-use appframe::http::Request;
-use appframe::http::RouteMeta;
-use appframe::http::Router;
-use appframe::http::authenticate;
-use appframe::http::http_route;
 use appframe::schema::Schema;
 use appframe::schema::SchemaExpr;
 use appframe::schema::SchemaField;
@@ -184,7 +184,7 @@ impl Authenticator<TestState> for DummyAuth {
         _state: &'a TestState,
         _req: &'a Request,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = appframe::http::ApiResult<Self::Session>> + Send + 'a>,
+        Box<dyn std::future::Future<Output = appframe::api::ApiResult<Self::Session>> + Send + 'a>,
     > {
         Box::pin(async { Ok(DummySession) })
     }

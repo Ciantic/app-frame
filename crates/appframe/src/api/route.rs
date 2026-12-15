@@ -1,11 +1,11 @@
 //! Composable routes with an open splice point between validation middleware and handler.
 
-use crate::http::Handler;
-use crate::http::Method;
-use crate::http::Middleware;
-use crate::http::Request;
-use crate::http::Response;
-use crate::http::RouteMeta;
+use crate::api::ApiResult;
+use crate::api::Handler;
+use crate::api::Method;
+use crate::api::Middleware;
+use crate::api::Request;
+use crate::api::RouteMeta;
 use crate::state::WithCtx;
 use std::future::Future;
 use std::sync::Arc;
@@ -22,27 +22,47 @@ impl<I, S: crate::state::HasAuth> crate::state::HasAuth for WithCtx<Validated<I>
     }
 }
 
-/// A composable HTTP route with an open splice point between `middleware` and `handle`.
-pub struct Route<SOut, SIn> {
+/// HTTP transport binding for a route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpEndpoint {
     pub method: Method,
     pub path: String,
+}
+
+/// A composable route with an open splice point between `middleware` and `handle`.
+pub struct Route<SOut, SIn> {
+    pub http: Option<HttpEndpoint>,
     pub middleware: Middleware<SOut, SIn>,
     pub handle: Handler<SIn>,
     pub metadata: RouteMeta,
+}
+
+impl<SOut, SIn> Clone for Route<SOut, SIn> {
+    fn clone(&self) -> Self {
+        Self {
+            http: self.http.clone(),
+            middleware: self.middleware.clone(),
+            handle: self.handle.clone(),
+            metadata: self.metadata.clone(),
+        }
+    }
 }
 
 impl<S> Route<S, S>
 where
     S: Send + Sync + 'static,
 {
-    pub fn of_handler(method: Method, path: impl Into<String>, handle: Handler<S>) -> Self {
+    pub fn of_handler(handle: Handler<S>) -> Self {
         Self {
-            method,
-            path: path.into(),
+            http: None,
             middleware: Middleware::identity(),
             handle,
             metadata: RouteMeta::default(),
         }
+    }
+
+    pub fn of_http_handler(method: Method, path: impl Into<String>, handle: Handler<S>) -> Self {
+        Self::of_handler(handle).with_http(method, path)
     }
 }
 
@@ -51,19 +71,30 @@ where
     SOut: Send + Sync + 'static,
     SIn: Send + Sync + 'static,
 {
-    pub fn new(
+    pub fn new(middleware: Middleware<SOut, SIn>, handle: Handler<SIn>) -> Self {
+        Self {
+            http: None,
+            middleware,
+            handle,
+            metadata: RouteMeta::default(),
+        }
+    }
+
+    pub fn http(
         method: Method,
         path: impl Into<String>,
         middleware: Middleware<SOut, SIn>,
         handle: Handler<SIn>,
     ) -> Self {
-        Self {
+        Self::new(middleware, handle).with_http(method, path)
+    }
+
+    pub fn with_http(mut self, method: Method, path: impl Into<String>) -> Self {
+        self.http = Some(HttpEndpoint {
             method,
             path: path.into(),
-            middleware,
-            handle,
-            metadata: RouteMeta::default(),
-        }
+        });
+        self
     }
 
     pub fn with_meta(mut self, f: impl FnOnce(RouteMeta) -> RouteMeta) -> Self {
@@ -93,8 +124,7 @@ where
     {
         let metadata = mw.apply_meta(self.metadata);
         Route {
-            method: self.method,
-            path: self.path,
+            http: self.http,
             middleware: mw.and_then(self.middleware),
             handle: self.handle,
             metadata,
@@ -117,8 +147,7 @@ where
     pub fn seal(self) -> Route<SOut, SOut> {
         let handle = self.middleware.apply(self.handle);
         Route {
-            method: self.method,
-            path: self.path,
+            http: self.http,
             middleware: Middleware::identity(),
             handle,
             metadata: self.metadata,
@@ -136,7 +165,7 @@ where
     pub fn with_after_validation_guard<F, Fut>(self, guard: F) -> Self
     where
         F: Fn(&S, &Request, &I) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Option<Response>> + Send + 'static,
+        Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
         let guard = Arc::new(guard);
         self.with_after_validation(Middleware::guard(

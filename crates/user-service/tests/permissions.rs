@@ -1,19 +1,20 @@
+use appframe::api::ApiError;
+use appframe::api::ApiResult;
+use appframe::api::Authenticator;
+use appframe::api::BoxFuture;
+use appframe::api::Request;
+use appframe::api::RouteMeta;
+use appframe::api::Router;
+use appframe::api::StatusCode;
+use appframe::api::authenticate;
+use appframe::api::header;
+use appframe::api::http_route;
 use appframe::crud::QueryAuthorizer;
 use appframe::db::Bind;
 use appframe::db::DbModel;
 use appframe::db::Filter;
 use appframe::db::TenantRow;
-use appframe::http::ApiError;
-use appframe::http::ApiResult;
-use appframe::http::Authenticator;
-use appframe::http::BoxFuture;
-use appframe::http::Request;
-use appframe::http::RouteMeta;
-use appframe::http::Router;
-use appframe::http::StatusCode;
-use appframe::http::authenticate;
-use appframe::http::header;
-use appframe::http::http_route;
+use appframe::http::CompiledRouter;
 use appframe::state::Auth;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
@@ -397,7 +398,7 @@ async fn permission_attributes_enforce_global_and_tenant_checks_and_emit_metadat
         vec!["widget:create"]
     );
 
-    let compiled = router.compile();
+    let compiled = CompiledRouter::from_router(&router);
     let state = AppState { _tag: () };
 
     let res = compiled

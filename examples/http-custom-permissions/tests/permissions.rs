@@ -1,8 +1,8 @@
+use appframe::api::HeaderName;
+use appframe::api::Request;
+use appframe::api::StatusCode;
 use appframe::db::Db;
 use appframe::http::CompiledRouter;
-use appframe::http::HeaderName;
-use appframe::http::Request;
-use appframe::http::StatusCode;
 use http_custom_permissions::models::BuildingId;
 use http_custom_permissions::models::EstateId;
 use http_custom_permissions::router::AppState;
@@ -87,7 +87,8 @@ async fn setup() -> (CompiledRouter<AppState>, AppState, Fixture) {
         .await
         .unwrap();
 
-    let router = build_router().compile();
+    let raw_router = build_router();
+    let router = CompiledRouter::from_router(&raw_router);
     (router, AppState { db }, fixture)
 }
 

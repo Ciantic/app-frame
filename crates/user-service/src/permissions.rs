@@ -1,6 +1,13 @@
 //! Tenant-aware `scope:action` permissions, route middlewares, and CRUD authorizers.
 
 use crate::db::models::tenant::TenantId;
+use appframe::api::ApiError;
+use appframe::api::ApiResult;
+use appframe::api::BoxFuture;
+use appframe::api::Middleware;
+use appframe::api::Request;
+use appframe::api::RouteMeta;
+use appframe::api::Validated;
 use appframe::crud::DeleteAuthorizer;
 use appframe::crud::InsertAuthorizer;
 use appframe::crud::MergeAuthorizer;
@@ -20,13 +27,6 @@ use appframe::db::Queryable;
 use appframe::db::RawFilter;
 use appframe::db::RawInclude;
 use appframe::db::TenantRow;
-use appframe::http::ApiError;
-use appframe::http::ApiResult;
-use appframe::http::BoxFuture;
-use appframe::http::Middleware;
-use appframe::http::Request;
-use appframe::http::RouteMeta;
-use appframe::http::Validated;
 use appframe::state::HasAuth;
 use appframe::state::WithCtx;
 use std::sync::Arc;
@@ -283,7 +283,7 @@ where
 {
     Middleware::guard(move |state: &S, _req: &Request| {
         let result = authorize(state.auth(), &Permission::global(scope, action));
-        async move { result.err().map(ApiError::into_response) }
+        async move { result }
     })
     .with_meta(move |mut meta| {
         meta.add_permission(format!("{scope}:{action}"));
@@ -372,7 +372,7 @@ where
                 })
             }
         };
-        async move { allowed.err().map(ApiError::into_response) }
+        async move { allowed }
     })
     .with_meta(move |mut meta| {
         meta.add_tenant_permission(format!("{scope}:{action}"));

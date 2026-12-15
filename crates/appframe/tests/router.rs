@@ -1,14 +1,18 @@
-use appframe::http::ApiError;
-use appframe::http::ApiResult;
-use appframe::http::Authenticator;
-use appframe::http::BoxFuture;
-use appframe::http::Middleware;
-use appframe::http::Request;
-use appframe::http::Router;
-use appframe::http::StatusCode;
-use appframe::http::authenticate;
-use appframe::http::header;
-use appframe::http::http_route;
+use appframe::api::ApiError;
+use appframe::api::ApiResult;
+use appframe::api::Authenticator;
+use appframe::api::BoxFuture;
+use appframe::api::Middleware;
+use appframe::api::Request;
+use appframe::api::Response;
+use appframe::api::Route;
+use appframe::api::Router;
+use appframe::api::StatusCode;
+use appframe::api::authenticate;
+use appframe::api::header;
+use appframe::api::http_route;
+use appframe::http::CompiledRouter;
+use appframe::sdk::ApiSpec;
 use appframe::state::Auth;
 use appframe::state::HasAuth;
 use appframe::state::Stateful;
@@ -37,7 +41,13 @@ where
 {
     Middleware::guard(move |state: &S, _req: &Request| {
         let allowed = state.auth().can_send;
-        async move { (!allowed).then(|| ApiError::Forbidden.into_response()) }
+        async move {
+            if allowed {
+                Ok(())
+            } else {
+                Err(ApiError::Forbidden)
+            }
+        }
     })
     .with_meta(move |mut meta| {
         meta.add_permission(format!("{scope}:{action}"));
@@ -126,14 +136,14 @@ async fn dispatches_bare_params_deps_path_query_and_permissions() {
 
     let router = Router::<AppState>::new()
         .scope(authenticate(TokenAuth), protected)
-        .add_route(health::route())
-        .compile();
+        .add_route(health::route());
+    let compiled = CompiledRouter::from_router(&router);
 
-    let health_res = router.call(&state, Request::get("/health")).await;
+    let health_res = compiled.call(&state, Request::get("/health")).await;
     assert_eq!(health_res.status, StatusCode::OK);
     assert_eq!(health_res.body.as_ref(), b"ok");
 
-    let item_res = router
+    let item_res = compiled
         .call(
             &state,
             Request::get("/items/7")
@@ -151,7 +161,7 @@ async fn dispatches_bare_params_deps_path_query_and_permissions() {
         }
     );
 
-    let forbidden = router
+    let forbidden = compiled
         .call(
             &state,
             Request::post("/invoices/send")
@@ -161,7 +171,7 @@ async fn dispatches_bare_params_deps_path_query_and_permissions() {
         .await;
     assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
 
-    let allowed = router
+    let allowed = compiled
         .call(
             &state,
             Request::post("/invoices/send")
@@ -188,7 +198,7 @@ async fn serves_real_http1_requests_over_tcp() {
     let addr = listener.local_addr().unwrap();
 
     let handle = tokio::spawn(async move {
-        let _ = router.serve(state, listener).await;
+        let _ = appframe::http::serve(&router, state, listener).await;
     });
 
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -203,4 +213,52 @@ async fn serves_real_http1_requests_over_tcp() {
     assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn non_http_routes_are_skipped_by_http_and_keep_unflattened_errors() {
+    let state = AppState {
+        prefix: "rpc".to_owned(),
+        multiplier: 5,
+    };
+
+    let rpc_route = Route::of_handler(std::sync::Arc::new(|s: AppState, req: Request| {
+        Box::pin(async move {
+            if req.body.is_empty() {
+                return Err(ApiError::Forbidden);
+            }
+            Ok(Response::text(StatusCode::OK, format!("{}:ok", s.prefix)))
+        })
+    }))
+    .with_operation_id("rpc_ping");
+
+    let router = Router::<AppState>::new()
+        .add_route(health::route())
+        .add_route(rpc_route);
+
+    let compiled = CompiledRouter::from_router(&router);
+    let spec = ApiSpec::from_router(&router).unwrap();
+
+    assert_eq!(spec.routes.len(), 1);
+    assert_eq!(
+        spec.routes[0].metadata.operation_id.as_deref(),
+        Some("health")
+    );
+
+    let http_health = compiled.call(&state, Request::get("/health")).await;
+    assert_eq!(http_health.status, StatusCode::OK);
+
+    let http_miss = compiled.call(&state, Request::get("/rpc_ping")).await;
+    assert_eq!(http_miss.status, StatusCode::NOT_FOUND);
+
+    let rpc_handler = router.routes()[1].to_handler();
+    let err = rpc_handler(state.clone(), Request::get("/"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Forbidden));
+
+    let ok = rpc_handler(state, Request::get("/").with_body("ping"))
+        .await
+        .unwrap();
+    assert_eq!(ok.body.as_ref(), b"rpc:ok");
 }

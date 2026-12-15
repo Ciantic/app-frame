@@ -1,9 +1,9 @@
-//! Authentication and global permission middlewares.
+//! Authentication middleware and authenticator trait.
 
-use crate::http::ApiError;
-use crate::http::BoxFuture;
-use crate::http::Middleware;
-use crate::http::Request;
+use crate::api::ApiError;
+use crate::api::BoxFuture;
+use crate::api::Middleware;
+use crate::api::Request;
 use crate::state::Auth;
 use crate::state::WithCtx;
 use std::sync::Arc;
@@ -32,10 +32,8 @@ where
             let authenticator = authenticator.clone();
             let next = next.clone();
             Box::pin(async move {
-                match authenticator.authenticate(&state, &req).await {
-                    Ok(session) => next(WithCtx::new(Auth(session), state), req).await,
-                    Err(error) => error.into_response(),
-                }
+                let session = authenticator.authenticate(&state, &req).await?;
+                next(WithCtx::new(Auth(session), state), req).await
             })
         })
     })

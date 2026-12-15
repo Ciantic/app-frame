@@ -1,3 +1,13 @@
+use appframe::api::ApiError;
+use appframe::api::ApiResult;
+use appframe::api::Authenticator;
+use appframe::api::BoxFuture;
+use appframe::api::Request;
+use appframe::api::RouteMeta;
+use appframe::api::Router;
+use appframe::api::StatusCode;
+use appframe::api::authenticate;
+use appframe::api::header;
 use appframe::crud::DeleteAuthorizer;
 use appframe::crud::InsertAuthorizer;
 use appframe::crud::MergeAuthorizer;
@@ -23,16 +33,7 @@ use appframe::db::Insertable;
 use appframe::db::Mergeable;
 use appframe::db::Patchable;
 use appframe::db::QueryGraph;
-use appframe::http::ApiError;
-use appframe::http::ApiResult;
-use appframe::http::Authenticator;
-use appframe::http::BoxFuture;
-use appframe::http::Request;
-use appframe::http::RouteMeta;
-use appframe::http::Router;
-use appframe::http::StatusCode;
-use appframe::http::authenticate;
-use appframe::http::header;
+use appframe::http::CompiledRouter;
 use appframe::state::Auth;
 use appframe::state::SetState;
 use appframe::state::Stateful;
@@ -286,10 +287,10 @@ fn a_query_permission_override_is_what_the_route_declares() {
 
 #[tokio::test]
 async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or_forbidden() {
-    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
         .add_route(query_route::<Widget>("/widgets-readonly"))
-        .with_middleware(authenticate(HeaderAuth))
-        .compile();
+        .with_middleware(authenticate(HeaderAuth));
+    let router = CompiledRouter::from_router(&raw_router);
 
     let unauth = router
         .call(&state(), Request::get("/widgets-readonly"))
@@ -330,14 +331,14 @@ async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
     .unwrap();
 
     let state = TestState { db };
-    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
         .add_route(query_route::<Widget>("/widgets"))
         .add_route(insert_route::<Widget>("/widgets"))
         .add_route(patch_route::<Widget>("/widgets"))
         .add_route(merge_route::<Widget>("/widgets"))
         .add_route(delete_route::<Widget>("/widgets"))
-        .with_middleware(authenticate(HeaderAuth))
-        .compile();
+        .with_middleware(authenticate(HeaderAuth));
+    let router = CompiledRouter::from_router(&raw_router);
 
     let id1 = Uuid::from_u128(1);
     let tenant = Uuid::from_u128(10);
@@ -461,11 +462,11 @@ async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
     .unwrap();
 
     let base_state = TestState { db: db.clone() };
-    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
         .add_route(query_route::<Widget>("/widgets"))
         .add_route(insert_route::<Widget>("/widgets"))
-        .with_middleware(authenticate(HeaderAuth))
-        .compile();
+        .with_middleware(authenticate(HeaderAuth));
+    let router = CompiledRouter::from_router(&raw_router);
 
     let id1 = Uuid::from_u128(100);
     let tenant = Uuid::from_u128(200);
@@ -690,8 +691,8 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
                 async { Ok(()) }
             },
         ))
-        .with_middleware(authenticate(PlainActorAuth))
-        .compile();
+        .with_middleware(authenticate(PlainActorAuth));
+    let router = CompiledRouter::from_router(&router);
 
     let insert_res = router
         .call(

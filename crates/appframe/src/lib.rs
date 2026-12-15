@@ -1,5 +1,6 @@
-//! Modular Rust backend framework: `schema`, `state`, `db`, `http`, `crud`, and `sdk`; see `docs/architecture.md`.
+//! Modular Rust backend framework: `schema`, `state`, `db`, `api`, `http`, `crud`, and `sdk`; see `docs/architecture.md`.
 
+pub mod api;
 pub mod crud;
 pub mod db;
 pub mod http;

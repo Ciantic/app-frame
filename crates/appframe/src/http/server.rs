@@ -1,10 +1,10 @@
 //! HTTP/1.1 server adapter built on `hyper` and `matchit`.
 
-use crate::http::Bytes;
+use crate::api::Bytes;
+use crate::api::Request;
+use crate::api::Response;
+use crate::api::Router;
 use crate::http::CompiledRouter;
-use crate::http::Request;
-use crate::http::Response;
-use crate::http::Router;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -15,14 +15,14 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
-impl<S> Router<S>
+/// Compiles `router` for HTTP and serves HTTP/1.1 connections on `listener`.
+pub async fn serve<S>(router: &Router<S>, state: S, listener: TcpListener) -> std::io::Result<()>
 where
     S: Clone + Send + Sync + 'static,
 {
-    /// Compiles this router and serves HTTP/1.1 connections on `listener`.
-    pub async fn serve(self, state: S, listener: TcpListener) -> std::io::Result<()> {
-        self.compile().serve(state, listener).await
-    }
+    CompiledRouter::from_router(router)
+        .serve(state, listener)
+        .await
 }
 
 impl<S> CompiledRouter<S>

@@ -1,5 +1,7 @@
-//! Core HTTP request, response, and handler types.
+//! Core request, response, and handler types.
 
+use crate::api::ApiError;
+use crate::api::ApiResult;
 pub use bytes::Bytes;
 pub use http::HeaderMap;
 pub use http::HeaderName;
@@ -15,10 +17,11 @@ use std::sync::Arc;
 /// Boxed future returned by handlers and middlewares.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Type-erased HTTP handler taking state `S` and a `Request`.
-pub type Handler<S> = Arc<dyn Fn(S, Request) -> BoxFuture<'static, Response> + Send + Sync>;
+/// Type-erased handler taking state `S` and a `Request`, returning `ApiResult<Response>`.
+pub type Handler<S> =
+    Arc<dyn Fn(S, Request) -> BoxFuture<'static, ApiResult<Response>> + Send + Sync>;
 
-/// Incoming HTTP request passed to routes and middlewares.
+/// Incoming request passed to routes and middlewares.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub method: Method,
@@ -100,7 +103,7 @@ impl Request {
     }
 }
 
-/// Outgoing HTTP response returned by routes and middlewares.
+/// Outgoing response returned by routes and middlewares.
 #[derive(Debug, Clone)]
 pub struct Response {
     pub status: StatusCode,
@@ -130,34 +133,17 @@ impl Response {
         }
     }
 
-    pub fn json<T: Serialize>(status: StatusCode, value: &T) -> Self {
-        match serde_json::to_vec(value) {
-            Ok(bytes) => {
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
-                Self {
-                    status,
-                    headers,
-                    body: Bytes::from(bytes),
-                }
-            }
-            Err(error) => crate::http::ApiError::internal(error).into_response(),
-        }
-    }
-
-    pub fn problem(status: StatusCode, body: Bytes) -> Self {
+    pub fn json<T: Serialize>(status: StatusCode, value: &T) -> ApiResult<Self> {
+        let bytes = serde_json::to_vec(value).map_err(ApiError::internal)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
+            HeaderValue::from_static("application/json"),
         );
-        Self {
+        Ok(Self {
             status,
             headers,
-            body,
-        }
+            body: Bytes::from(bytes),
+        })
     }
 }

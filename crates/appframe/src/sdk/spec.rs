@@ -1,9 +1,9 @@
 //! State-erased API specification extracted from `Router` for SDK/OpenAPI generation.
 
-use crate::http::ErrorSpec;
-use crate::http::Route;
-use crate::http::RouteMeta;
-use crate::http::Router;
+use crate::api::ErrorSpec;
+use crate::api::Route;
+use crate::api::RouteMeta;
+use crate::api::Router;
 use crate::schema::Schema;
 use crate::schema::SchemaRegistry;
 use crate::schema::SchemaRegistryError;
@@ -63,12 +63,13 @@ pub struct RouteSpec {
 }
 
 impl RouteSpec {
-    pub fn of_route<SOut, SIn>(route: &Route<SOut, SIn>) -> Self {
-        Self {
-            method: route.method.as_str().to_owned(),
-            path: route.path.clone(),
+    pub fn of_route<SOut, SIn>(route: &Route<SOut, SIn>) -> Option<Self> {
+        let http = route.http.as_ref()?;
+        Some(Self {
+            method: http.method.as_str().to_owned(),
+            path: http.path.clone(),
             metadata: route.metadata.clone(),
-        }
+        })
     }
 }
 
@@ -142,7 +143,10 @@ impl ApiSpec {
     }
 
     pub fn add_route<SOut, SIn>(&mut self, route: &Route<SOut, SIn>) -> Result<(), ApiSpecError> {
-        self.add_route_spec(RouteSpec::of_route(route))
+        if let Some(spec) = RouteSpec::of_route(route) {
+            self.add_route_spec(spec)?;
+        }
+        Ok(())
     }
 
     pub fn add_router<S>(&mut self, router: &Router<S>) -> Result<(), ApiSpecError>

@@ -1,7 +1,7 @@
+use appframe::api::Request;
+use appframe::api::StatusCode;
+use appframe::api::header;
 use appframe::http::CompiledRouter;
-use appframe::http::Request;
-use appframe::http::StatusCode;
-use appframe::http::header;
 use example_backend::auth::DevSession;
 use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
@@ -15,7 +15,8 @@ use uuid::Uuid;
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
     let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     let ids = mockdata::setup_db(&db).await.unwrap();
-    let router = build_router(dev_authenticator(ids.tenant_id)).compile();
+    let raw_router = build_router(dev_authenticator(ids.tenant_id));
+    let router = CompiledRouter::from_router(&raw_router);
     (router, AppState { db }, ids)
 }
 
@@ -255,7 +256,12 @@ fn send_invoice_route_requires_invoice_send_tenant_permission() {
     let route = router
         .routes()
         .iter()
-        .find(|route| route.path == "/api/invoices/send")
+        .find(|route| {
+            route
+                .http
+                .as_ref()
+                .is_some_and(|http| http.path == "/api/invoices/send")
+        })
         .expect("send_invoice route is mounted");
     assert_eq!(route.metadata.tenant_permissions, vec!["invoice:send"]);
 }
