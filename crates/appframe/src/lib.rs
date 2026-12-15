@@ -7,6 +7,8 @@ pub mod http;
 pub mod schema;
 pub mod sdk;
 pub mod state;
+#[cfg(feature = "ws")]
+pub mod ws;
 
 #[doc(hidden)]
 pub use serde;

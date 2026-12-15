@@ -124,6 +124,7 @@ pub struct QueryRoute<M, A = ModelAuthorizer> {
     limits: QueryLimits,
     graph: Option<QueryGraph>,
     batchable: bool,
+    ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
     _marker: PhantomData<fn() -> M>,
@@ -139,6 +140,7 @@ pub fn query_route<M: Queryable>(path: impl Into<String>) -> QueryRoute<M, Model
         },
         graph: None,
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: ModelAuthorizer,
         _marker: PhantomData,
@@ -155,6 +157,7 @@ pub fn public_query_route<M: Queryable>(path: impl Into<String>) -> QueryRoute<M
         },
         graph: None,
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: Public,
         _marker: PhantomData,
@@ -182,6 +185,11 @@ impl<M, A> QueryRoute<M, A> {
         self
     }
 
+    pub fn no_ws(mut self) -> Self {
+        self.ws_rpc = false;
+        self
+    }
+
     pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
         self.operation_id = Some(operation_id.into());
         self
@@ -199,6 +207,7 @@ impl<M, A> QueryRoute<M, A> {
             limits: self.limits,
             graph: self.graph,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: FnAuthorizer(authorize),
             _marker: PhantomData,
@@ -226,9 +235,17 @@ impl<M, A> QueryRoute<M, A> {
 
         let parse_graph = effective_graph.clone();
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
-            let params = respond::parse_query_params::<ListParams>(&req.query)?;
-            let query =
-                ops::parse_query_with_graph::<M>(params.q.as_deref(), &parse_graph, &limits)?;
+            let query = if req.query.is_empty() && !req.body.is_empty() {
+                let raw = std::str::from_utf8(&req.body).map_err(|error| {
+                    crate::api::ApiError::bad_request(format!(
+                        "query body is not valid UTF-8: {error}"
+                    ))
+                })?;
+                ops::parse_query_with_graph::<M>(Some(raw), &parse_graph, &limits)?
+            } else {
+                let params = respond::parse_query_params::<ListParams>(&req.query)?;
+                ops::parse_query_with_graph::<M>(params.q.as_deref(), &parse_graph, &limits)?
+            };
             Ok(Validated(query))
         });
 
@@ -245,6 +262,7 @@ impl<M, A> QueryRoute<M, A> {
         let route = Route::http(Method::GET, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_ws_rpc(self.ws_rpc)
             .with_operation_id(
                 self.operation_id
                     .unwrap_or_else(|| format!("query{}", M::ENTITY_NAME)),
@@ -328,6 +346,7 @@ where
             limits: self.limits,
             graph: self.graph,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: Public,
             _marker: PhantomData,
@@ -355,6 +374,7 @@ where
 pub struct InsertRoute<M, A = ModelAuthorizer> {
     path: String,
     batchable: bool,
+    ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
     _marker: PhantomData<fn() -> M>,
@@ -365,6 +385,7 @@ pub fn insert_route<M: Insertable>(path: impl Into<String>) -> InsertRoute<M, Mo
     InsertRoute {
         path: path.into(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: ModelAuthorizer,
         _marker: PhantomData,
@@ -376,6 +397,7 @@ pub fn public_insert_route<M: Insertable>(path: impl Into<String>) -> InsertRout
     InsertRoute {
         path: path.into(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: Public,
         _marker: PhantomData,
@@ -385,6 +407,11 @@ pub fn public_insert_route<M: Insertable>(path: impl Into<String>) -> InsertRout
 impl<M, A> InsertRoute<M, A> {
     pub fn not_batchable(mut self) -> Self {
         self.batchable = false;
+        self
+    }
+
+    pub fn no_ws(mut self) -> Self {
+        self.ws_rpc = false;
         self
     }
 
@@ -403,6 +430,7 @@ impl<M, A> InsertRoute<M, A> {
         InsertRoute {
             path: self.path,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: FnAuthorizer(authorize),
             _marker: PhantomData,
@@ -434,6 +462,7 @@ impl<M, A> InsertRoute<M, A> {
         Route::http(Method::POST, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_ws_rpc(self.ws_rpc)
             .with_operation_id(
                 self.operation_id
                     .unwrap_or_else(|| format!("insert{}", M::ENTITY_NAME)),
@@ -509,6 +538,7 @@ where
         let route = InsertRoute::<M, Public> {
             path: self.path,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: Public,
             _marker: PhantomData,
@@ -538,6 +568,7 @@ pub struct PatchRoute<M, A = ModelAuthorizer> {
     path: String,
     limits: PatchLimits,
     batchable: bool,
+    ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
     _marker: PhantomData<fn() -> M>,
@@ -549,6 +580,7 @@ pub fn patch_route<M: Patchable>(path: impl Into<String>) -> PatchRoute<M, Model
         path: path.into(),
         limits: PatchLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: ModelAuthorizer,
         _marker: PhantomData,
@@ -561,6 +593,7 @@ pub fn public_patch_route<M: Patchable>(path: impl Into<String>) -> PatchRoute<M
         path: path.into(),
         limits: PatchLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: Public,
         _marker: PhantomData,
@@ -583,6 +616,11 @@ impl<M, A> PatchRoute<M, A> {
         self
     }
 
+    pub fn no_ws(mut self) -> Self {
+        self.ws_rpc = false;
+        self
+    }
+
     pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
         self.operation_id = Some(operation_id.into());
         self
@@ -599,6 +637,7 @@ impl<M, A> PatchRoute<M, A> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: FnAuthorizer(authorize),
             _marker: PhantomData,
@@ -636,6 +675,7 @@ impl<M, A> PatchRoute<M, A> {
         Route::http(Method::PATCH, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_ws_rpc(self.ws_rpc)
             .with_operation_id(
                 self.operation_id
                     .unwrap_or_else(|| format!("patch{}", M::ENTITY_NAME)),
@@ -712,6 +752,7 @@ where
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: Public,
             _marker: PhantomData,
@@ -741,6 +782,7 @@ pub struct MergeRoute<M, A = ModelAuthorizer> {
     path: String,
     limits: MergeLimits,
     batchable: bool,
+    ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
     _marker: PhantomData<fn() -> M>,
@@ -752,6 +794,7 @@ pub fn merge_route<M: Mergeable>(path: impl Into<String>) -> MergeRoute<M, Model
         path: path.into(),
         limits: MergeLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: ModelAuthorizer,
         _marker: PhantomData,
@@ -764,6 +807,7 @@ pub fn public_merge_route<M: Mergeable>(path: impl Into<String>) -> MergeRoute<M
         path: path.into(),
         limits: MergeLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: Public,
         _marker: PhantomData,
@@ -786,6 +830,11 @@ impl<M, A> MergeRoute<M, A> {
         self
     }
 
+    pub fn no_ws(mut self) -> Self {
+        self.ws_rpc = false;
+        self
+    }
+
     pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
         self.operation_id = Some(operation_id.into());
         self
@@ -802,6 +851,7 @@ impl<M, A> MergeRoute<M, A> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: FnAuthorizer(authorize),
             _marker: PhantomData,
@@ -839,6 +889,7 @@ impl<M, A> MergeRoute<M, A> {
         Route::http(Method::PUT, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_ws_rpc(self.ws_rpc)
             .with_operation_id(
                 self.operation_id
                     .unwrap_or_else(|| format!("merge{}", M::ENTITY_NAME)),
@@ -916,6 +967,7 @@ where
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: Public,
             _marker: PhantomData,
@@ -945,6 +997,7 @@ pub struct DeleteRoute<M, A = ModelAuthorizer> {
     path: String,
     limits: DeleteLimits,
     batchable: bool,
+    ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
     _marker: PhantomData<fn() -> M>,
@@ -956,6 +1009,7 @@ pub fn delete_route<M: Deletable>(path: impl Into<String>) -> DeleteRoute<M, Mod
         path: path.into(),
         limits: DeleteLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: ModelAuthorizer,
         _marker: PhantomData,
@@ -968,6 +1022,7 @@ pub fn public_delete_route<M: Deletable>(path: impl Into<String>) -> DeleteRoute
         path: path.into(),
         limits: DeleteLimits::default(),
         batchable: true,
+        ws_rpc: true,
         operation_id: None,
         authorizer: Public,
         _marker: PhantomData,
@@ -990,6 +1045,11 @@ impl<M, A> DeleteRoute<M, A> {
         self
     }
 
+    pub fn no_ws(mut self) -> Self {
+        self.ws_rpc = false;
+        self
+    }
+
     pub fn operation_id(mut self, operation_id: impl Into<String>) -> Self {
         self.operation_id = Some(operation_id.into());
         self
@@ -1006,6 +1066,7 @@ impl<M, A> DeleteRoute<M, A> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: FnAuthorizer(authorize),
             _marker: PhantomData,
@@ -1039,6 +1100,7 @@ impl<M, A> DeleteRoute<M, A> {
         Route::http(Method::DELETE, self.path, middleware, handle)
             .with_batchable(self.batchable)
             .with_transactional(true)
+            .with_ws_rpc(self.ws_rpc)
             .with_operation_id(
                 self.operation_id
                     .unwrap_or_else(|| format!("delete{}", M::ENTITY_NAME)),
@@ -1112,6 +1174,7 @@ where
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
             operation_id: self.operation_id,
             authorizer: Public,
             _marker: PhantomData,

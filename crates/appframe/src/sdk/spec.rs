@@ -2,8 +2,10 @@
 
 use crate::api::ErrorSpec;
 use crate::api::Route;
+use crate::api::RouteKind;
 use crate::api::RouteMeta;
 use crate::api::Router;
+use crate::api::StreamSpec;
 use crate::schema::Schema;
 use crate::schema::SchemaRegistry;
 use crate::schema::SchemaRegistryError;
@@ -59,6 +61,7 @@ impl std::error::Error for ApiSpecError {}
 pub struct RouteSpec {
     pub method: String,
     pub path: String,
+    pub ws_rpc: bool,
     pub metadata: RouteMeta,
 }
 
@@ -68,6 +71,30 @@ impl RouteSpec {
         Some(Self {
             method: http.method.as_str().to_owned(),
             path: http.path.clone(),
+            ws_rpc: route.metadata.ws_rpc,
+            metadata: route.metadata.clone(),
+        })
+    }
+}
+
+/// State-erased snapshot of a pure WebSocket stream route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamRouteSpec {
+    pub operation_id: String,
+    pub stream: StreamSpec,
+    pub metadata: RouteMeta,
+}
+
+impl StreamRouteSpec {
+    pub fn of_route<SOut, SIn>(route: &Route<SOut, SIn>) -> Option<Self> {
+        if !matches!(route.kind, RouteKind::Stream(_)) {
+            return None;
+        }
+        let operation_id = route.metadata.operation_id.clone()?;
+        let stream = route.metadata.stream.clone()?;
+        Some(Self {
+            operation_id,
+            stream,
             metadata: route.metadata.clone(),
         })
     }
@@ -87,6 +114,12 @@ fn register_route_meta_schemas(
     if let Some(o) = &meta.output_schema {
         reg.register(o)?;
     }
+    if let Some(stream) = &meta.stream {
+        reg.register(&stream.event_schema)?;
+        if let Some(client_msg) = &stream.client_message_schema {
+            reg.register(client_msg)?;
+        }
+    }
     for err in &meta.errors {
         reg.register(&err.schema)?;
     }
@@ -98,6 +131,7 @@ fn register_route_meta_schemas(
 pub struct ApiSpec {
     pub registry: SchemaRegistry,
     pub routes: Vec<RouteSpec>,
+    pub streams: Vec<StreamRouteSpec>,
 }
 
 impl ApiSpec {
@@ -107,19 +141,29 @@ impl ApiSpec {
 
     /// Adds a single `RouteSpec`, checking for duplicate `operation_id`s, error codes, and schema conflicts.
     pub fn add_route_spec(&mut self, spec: RouteSpec) -> Result<(), ApiSpecError> {
-        if let Some(op_id) = &spec.metadata.operation_id
-            && let Some(existing) = self
+        if let Some(op_id) = &spec.metadata.operation_id {
+            if let Some(existing) = self
                 .routes
                 .iter()
                 .find(|r| r.metadata.operation_id.as_deref() == Some(op_id.as_str()))
-        {
-            return Err(ApiSpecError::DuplicateOperationId {
-                operation_id: op_id.clone(),
-                first_method: existing.method.clone(),
-                first_path: existing.path.clone(),
-                second_method: spec.method.clone(),
-                second_path: spec.path.clone(),
-            });
+            {
+                return Err(ApiSpecError::DuplicateOperationId {
+                    operation_id: op_id.clone(),
+                    first_method: existing.method.clone(),
+                    first_path: existing.path.clone(),
+                    second_method: spec.method.clone(),
+                    second_path: spec.path.clone(),
+                });
+            }
+            if self.streams.iter().any(|s| s.operation_id == *op_id) {
+                return Err(ApiSpecError::DuplicateOperationId {
+                    operation_id: op_id.clone(),
+                    first_method: "WS".to_owned(),
+                    first_path: op_id.clone(),
+                    second_method: spec.method.clone(),
+                    second_path: spec.path.clone(),
+                });
+            }
         }
 
         let mut seen_codes: Vec<&str> = Vec::new();
@@ -142,9 +186,47 @@ impl ApiSpec {
         Ok(())
     }
 
+    /// Adds a single `StreamRouteSpec`, checking for duplicate `operation_id`s and schema conflicts.
+    pub fn add_stream_spec(&mut self, spec: StreamRouteSpec) -> Result<(), ApiSpecError> {
+        if let Some(existing) = self
+            .routes
+            .iter()
+            .find(|r| r.metadata.operation_id.as_deref() == Some(spec.operation_id.as_str()))
+        {
+            return Err(ApiSpecError::DuplicateOperationId {
+                operation_id: spec.operation_id.clone(),
+                first_method: existing.method.clone(),
+                first_path: existing.path.clone(),
+                second_method: "WS".to_owned(),
+                second_path: spec.operation_id.clone(),
+            });
+        }
+        if self
+            .streams
+            .iter()
+            .any(|s| s.operation_id == spec.operation_id)
+        {
+            return Err(ApiSpecError::DuplicateOperationId {
+                operation_id: spec.operation_id.clone(),
+                first_method: "WS".to_owned(),
+                first_path: spec.operation_id.clone(),
+                second_method: "WS".to_owned(),
+                second_path: spec.operation_id.clone(),
+            });
+        }
+
+        register_route_meta_schemas(&mut self.registry, &spec.metadata)
+            .map_err(ApiSpecError::SchemaConflict)?;
+        self.streams.push(spec);
+        Ok(())
+    }
+
     pub fn add_route<SOut, SIn>(&mut self, route: &Route<SOut, SIn>) -> Result<(), ApiSpecError> {
         if let Some(spec) = RouteSpec::of_route(route) {
             self.add_route_spec(spec)?;
+        }
+        if let Some(stream_spec) = StreamRouteSpec::of_route(route) {
+            self.add_stream_spec(stream_spec)?;
         }
         Ok(())
     }
@@ -177,6 +259,9 @@ impl ApiSpec {
     pub fn merge(&mut self, other: ApiSpec) -> Result<(), ApiSpecError> {
         for route in other.routes {
             self.add_route_spec(route)?;
+        }
+        for stream in other.streams {
+            self.add_stream_spec(stream)?;
         }
         self.registry
             .merge(other.registry)

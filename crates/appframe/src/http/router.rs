@@ -30,6 +30,9 @@ where
             let Some(endpoint) = &route.http else {
                 continue;
             };
+            let Some(handler) = route.try_to_handler() else {
+                continue;
+            };
             let idx = handlers.len();
             let tree = by_method.entry(endpoint.method.clone()).or_default();
             tree.insert(endpoint.path.clone(), idx)
@@ -40,7 +43,7 @@ where
                     )
                 });
             let _ = all_paths.insert(endpoint.path.clone(), ());
-            handlers.push(route.to_handler());
+            handlers.push(handler);
         }
 
         Self {

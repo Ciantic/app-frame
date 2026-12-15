@@ -27,13 +27,14 @@ struct RouteArgs {
     path: LitStr,
     not_batchable: bool,
     transactional: bool,
+    no_ws: bool,
     operation_id: Option<LitStr>,
 }
 
-struct RouteGuards {
-    where_preds: Vec<syn::WherePredicate>,
-    before: Vec<syn::Expr>,
-    after: Vec<syn::Expr>,
+pub(crate) struct RouteGuards {
+    pub(crate) where_preds: Vec<syn::WherePredicate>,
+    pub(crate) before: Vec<syn::Expr>,
+    pub(crate) after: Vec<syn::Expr>,
 }
 
 impl Parse for RouteGuards {
@@ -75,7 +76,7 @@ impl Parse for RouteGuards {
     }
 }
 
-fn take_route_guards(func: &mut ItemFn) -> syn::Result<RouteGuards> {
+pub(crate) fn take_route_guards(func: &mut ItemFn) -> syn::Result<RouteGuards> {
     let mut combined = RouteGuards {
         where_preds: Vec::new(),
         before: Vec::new(),
@@ -105,6 +106,7 @@ impl Parse for RouteArgs {
         let mut path = None;
         let mut not_batchable = false;
         let mut transactional = false;
+        let mut no_ws = false;
         let mut operation_id = None;
 
         while !input.is_empty() {
@@ -124,6 +126,7 @@ impl Parse for RouteArgs {
                     }
                     "not_batchable" => not_batchable = true,
                     "transactional" => transactional = true,
+                    "no_ws" => no_ws = true,
                     "operation_id" => {
                         input.parse::<Token![=]>()?;
                         operation_id = Some(input.parse()?);
@@ -161,6 +164,7 @@ impl Parse for RouteArgs {
             path,
             not_batchable,
             transactional,
+            no_ws,
             operation_id,
         })
     }
@@ -331,6 +335,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         .unwrap_or_else(|| LitStr::new(&fn_ident.to_string(), fn_ident.span()));
     let batchable = !args.not_batchable;
     let transactional = args.transactional;
+    let ws_rpc = !args.no_ws;
 
     let guard_bounds = guards.where_preds;
     let guard_before = guards
@@ -419,6 +424,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                     .with_operation_id(#op_id)
                     .with_batchable(#batchable)
                     .with_transactional(#transactional)
+                    .with_ws_rpc(#ws_rpc)
                     .with_meta(|mut meta| {
                         #query_meta
                         #body_meta

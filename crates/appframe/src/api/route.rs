@@ -6,6 +6,7 @@ use crate::api::Method;
 use crate::api::Middleware;
 use crate::api::Request;
 use crate::api::RouteMeta;
+use crate::api::StreamHandler;
 use crate::state::WithCtx;
 use std::future::Future;
 use std::sync::Arc;
@@ -29,11 +30,26 @@ pub struct HttpEndpoint {
     pub path: String,
 }
 
-/// A composable route with an open splice point between `middleware` and `handle`.
+/// Handler kind for a route: either request/response RPC or a long-lived stream.
+pub enum RouteKind<S> {
+    RequestResponse(Handler<S>),
+    Stream(StreamHandler<S>),
+}
+
+impl<S> Clone for RouteKind<S> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::RequestResponse(handler) => Self::RequestResponse(handler.clone()),
+            Self::Stream(handler) => Self::Stream(handler.clone()),
+        }
+    }
+}
+
+/// A composable route with an open splice point between `middleware` and `kind`.
 pub struct Route<SOut, SIn> {
     pub http: Option<HttpEndpoint>,
     pub middleware: Middleware<SOut, SIn>,
-    pub handle: Handler<SIn>,
+    pub kind: RouteKind<SIn>,
     pub metadata: RouteMeta,
 }
 
@@ -42,7 +58,7 @@ impl<SOut, SIn> Clone for Route<SOut, SIn> {
         Self {
             http: self.http.clone(),
             middleware: self.middleware.clone(),
-            handle: self.handle.clone(),
+            kind: self.kind.clone(),
             metadata: self.metadata.clone(),
         }
     }
@@ -56,13 +72,17 @@ where
         Self {
             http: None,
             middleware: Middleware::identity(),
-            handle,
+            kind: RouteKind::RequestResponse(handle),
             metadata: RouteMeta::default(),
         }
     }
 
     pub fn of_http_handler(method: Method, path: impl Into<String>, handle: Handler<S>) -> Self {
         Self::of_handler(handle).with_http(method, path)
+    }
+
+    pub fn of_stream_handler(handle: StreamHandler<S>) -> Self {
+        Self::stream(Middleware::identity(), handle)
     }
 }
 
@@ -75,8 +95,19 @@ where
         Self {
             http: None,
             middleware,
-            handle,
+            kind: RouteKind::RequestResponse(handle),
             metadata: RouteMeta::default(),
+        }
+    }
+
+    pub fn stream(middleware: Middleware<SOut, SIn>, handle: StreamHandler<SIn>) -> Self {
+        let mut metadata = RouteMeta::default();
+        metadata.ws_rpc = false;
+        Self {
+            http: None,
+            middleware,
+            kind: RouteKind::Stream(handle),
+            metadata,
         }
     }
 
@@ -117,6 +148,11 @@ where
         self
     }
 
+    pub fn with_ws_rpc(mut self, ws_rpc: bool) -> Self {
+        self.metadata.ws_rpc = ws_rpc;
+        self
+    }
+
     /// Wraps this route with an outer `Middleware<SNew, SOut>` running before `self.middleware`.
     pub fn with_middleware<SNew>(self, mw: Middleware<SNew, SOut>) -> Route<SNew, SIn>
     where
@@ -126,30 +162,57 @@ where
         Route {
             http: self.http,
             middleware: mw.and_then(self.middleware),
-            handle: self.handle,
+            kind: self.kind,
             metadata,
         }
     }
 
-    /// Wraps `self.handle` with an inner `Middleware<SIn, SIn>` running after `self.middleware`.
+    /// Wraps the inner handler with an inner `Middleware<SIn, SIn>` running after `self.middleware`.
     pub fn with_after_validation(mut self, mw: Middleware<SIn, SIn>) -> Self {
-        self.handle = mw.apply(self.handle);
+        self.kind = match self.kind {
+            RouteKind::RequestResponse(handle) => RouteKind::RequestResponse(mw.apply(handle)),
+            RouteKind::Stream(handle) => RouteKind::Stream(mw.apply_stream(handle)),
+        };
         self.metadata = mw.apply_meta(self.metadata);
         self
     }
 
-    /// Compiles this route into a type-erased `Handler<SOut>`.
-    pub fn to_handler(&self) -> Handler<SOut> {
-        self.middleware.apply(self.handle.clone())
+    pub fn is_stream(&self) -> bool {
+        matches!(self.kind, RouteKind::Stream(_))
     }
 
-    /// Seals `middleware` into `handle` so the route has uniform state `SOut`.
+    /// Compiles a request/response route into a type-erased `Handler<SOut>`.
+    pub fn to_handler(&self) -> Handler<SOut> {
+        self.try_to_handler()
+            .expect("called to_handler on a stream route")
+    }
+
+    pub fn try_to_handler(&self) -> Option<Handler<SOut>> {
+        match &self.kind {
+            RouteKind::RequestResponse(handle) => Some(self.middleware.apply(handle.clone())),
+            RouteKind::Stream(_) => None,
+        }
+    }
+
+    pub fn to_stream_handler(&self) -> Option<StreamHandler<SOut>> {
+        match &self.kind {
+            RouteKind::Stream(handle) => Some(self.middleware.apply_stream(handle.clone())),
+            RouteKind::RequestResponse(_) => None,
+        }
+    }
+
+    /// Seals `middleware` into `kind` so the route has uniform state `SOut`.
     pub fn seal(self) -> Route<SOut, SOut> {
-        let handle = self.middleware.apply(self.handle);
+        let kind = match self.kind {
+            RouteKind::RequestResponse(handle) => {
+                RouteKind::RequestResponse(self.middleware.apply(handle))
+            }
+            RouteKind::Stream(handle) => RouteKind::Stream(self.middleware.apply_stream(handle)),
+        };
         Route {
             http: self.http,
             middleware: Middleware::identity(),
-            handle,
+            kind,
             metadata: self.metadata,
         }
     }

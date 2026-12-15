@@ -3,6 +3,7 @@
 use crate::api::ApiError;
 use crate::api::ApiResult;
 pub use bytes::Bytes;
+use futures_core::Stream;
 pub use http::HeaderMap;
 pub use http::HeaderName;
 pub use http::HeaderValue;
@@ -20,6 +21,70 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Type-erased handler taking state `S` and a `Request`, returning `ApiResult<Response>`.
 pub type Handler<S> =
     Arc<dyn Fn(S, Request) -> BoxFuture<'static, ApiResult<Response>> + Send + Sync>;
+
+/// Single serialized item emitted by a stream route.
+#[derive(Debug, Clone)]
+pub struct StreamEvent {
+    pub data: Bytes,
+}
+
+impl StreamEvent {
+    pub fn bytes(data: impl Into<Bytes>) -> Self {
+        Self { data: data.into() }
+    }
+
+    pub fn json<T: Serialize>(value: &T) -> ApiResult<Self> {
+        let bytes = serde_json::to_vec(value).map_err(ApiError::internal)?;
+        Ok(Self {
+            data: Bytes::from(bytes),
+        })
+    }
+}
+
+/// Boxed stream of `ApiResult<StreamEvent>` returned by stream routes.
+pub type EventStream = Pin<Box<dyn Stream<Item = ApiResult<StreamEvent>> + Send + 'static>>;
+
+/// Cancellation and optional bidirectional input handle passed to a `StreamHandler`.
+pub struct StreamContext {
+    cancelled: tokio::sync::watch::Receiver<bool>,
+    incoming: Option<tokio::sync::mpsc::Receiver<Bytes>>,
+}
+
+impl StreamContext {
+    pub fn new(
+        cancelled: tokio::sync::watch::Receiver<bool>,
+        incoming: Option<tokio::sync::mpsc::Receiver<Bytes>>,
+    ) -> Self {
+        Self {
+            cancelled,
+            incoming,
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+
+    pub async fn cancelled(&mut self) {
+        if *self.cancelled.borrow() {
+            return;
+        }
+        let _ = self.cancelled.changed().await;
+    }
+
+    pub fn take_incoming(&mut self) -> Option<tokio::sync::mpsc::Receiver<Bytes>> {
+        self.incoming.take()
+    }
+
+    pub fn incoming_mut(&mut self) -> Option<&mut tokio::sync::mpsc::Receiver<Bytes>> {
+        self.incoming.as_mut()
+    }
+}
+
+/// Type-erased handler taking state `S`, subscribe `Request`, and `StreamContext`, returning `ApiResult<EventStream>`.
+pub type StreamHandler<S> = Arc<
+    dyn Fn(S, Request, StreamContext) -> BoxFuture<'static, ApiResult<EventStream>> + Send + Sync,
+>;
 
 /// Incoming request passed to routes and middlewares.
 #[derive(Debug, Clone)]

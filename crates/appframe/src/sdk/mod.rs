@@ -9,6 +9,7 @@ pub use query::QueryTsExtension;
 pub use spec::ApiSpec;
 pub use spec::ApiSpecError;
 pub use spec::RouteSpec;
+pub use spec::StreamRouteSpec;
 pub use ts::TsExtension;
 pub use ts::TsFiles;
 pub use ts::TsOptions;

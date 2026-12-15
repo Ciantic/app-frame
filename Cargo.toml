@@ -14,6 +14,7 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"
+futures-util = "0.3"
 garde = { version = "0.23", features = ["derive", "email"] }
 http = "1"
 http-body-util = "0.1"
@@ -39,4 +40,5 @@ sqlx = { version = "0.9.0", default-features = false, features = [
     "rust_decimal",
 ] }
 tokio = { version = "1", features = ["time"] }
+tokio-tungstenite = "0.26"
 uuid = { version = "1", features = ["v5", "v7", "serde"] }

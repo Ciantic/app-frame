@@ -3,11 +3,16 @@ name = "appframe"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+default = []
+ws = ["dep:tokio-tungstenite", "dep:futures-util"]
+
 [dependencies]
 appframe-macros = { path = "../appframe-macros" }
 bytes.workspace = true
 chrono.workspace = true
 futures-core.workspace = true
+futures-util = { workspace = true, optional = true }
 garde.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -21,9 +26,14 @@ serde_json.workspace = true
 serde_urlencoded.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync"] }
+tokio-tungstenite = { workspace = true, optional = true }
 tracing = "0.1"
 uuid.workspace = true
 
 [dev-dependencies]
 pgtest-server = { path = "../pgtest-server" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "ws"
+required-features = ["ws"]

@@ -6,4 +6,5 @@ mod server;
 
 pub use error::error_to_response;
 pub use router::CompiledRouter;
+pub use server::UpgradeHandler;
 pub use server::serve;

@@ -2,13 +2,19 @@
 
 use crate::api::ApiError;
 use crate::api::ApiResult;
+use crate::api::EventStream;
 use crate::api::Request;
 use crate::api::Response;
 use crate::api::StatusCode;
+use crate::api::StreamEvent;
+use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::Cell;
+use std::pin::Pin;
 use std::str::FromStr;
+use std::task::Context;
+use std::task::Poll;
 
 /// Wrapper enabling autoref-specialized conversion of handler return values into `ApiResult<Response>`.
 pub struct Wrap<T>(Cell<Option<T>>);
@@ -195,4 +201,122 @@ where
         .ok_or_else(|| ApiError::bad_request(format!("missing path parameter `{name}`")))?;
     raw.parse::<T>()
         .map_err(|error| ApiError::bad_request(format!("invalid path parameter `{name}`: {error}")))
+}
+
+struct MapEventStream<St, F> {
+    inner: Pin<Box<St>>,
+    map: F,
+}
+
+impl<St, F> Stream for MapEventStream<St, F>
+where
+    St: Stream,
+    F: FnMut(St::Item) -> ApiResult<StreamEvent> + Unpin,
+{
+    type Item = ApiResult<StreamEvent>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        match this.inner.as_mut().poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(item)) => Poll::Ready(Some((this.map)(item))),
+        }
+    }
+}
+
+pub trait RespondStreamDirect {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl RespondStreamDirect for &&&&&Wrap<EventStream> {
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        Ok(self.take())
+    }
+}
+
+pub trait RespondStreamResultDirect {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl<E: Into<ApiError>> RespondStreamResultDirect for &&&&Wrap<Result<EventStream, E>> {
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        self.take().map_err(Into::into)
+    }
+}
+
+pub trait RespondStreamResultFallible {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl<St, T, E1, E2> RespondStreamResultFallible for &&&Wrap<Result<St, E1>>
+where
+    St: Stream<Item = Result<T, E2>> + Send + 'static,
+    T: Serialize,
+    E1: Into<ApiError>,
+    E2: Into<ApiError>,
+{
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        let stream = self.take().map_err(Into::into)?;
+        Ok(Box::pin(MapEventStream {
+            inner: Box::pin(stream),
+            map: |item: Result<T, E2>| item.map_err(Into::into).and_then(|v| StreamEvent::json(&v)),
+        }))
+    }
+}
+
+pub trait RespondStreamResultInfallible {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl<St, T, E> RespondStreamResultInfallible for &&Wrap<Result<St, E>>
+where
+    St: Stream<Item = T> + Send + 'static,
+    T: Serialize,
+    E: Into<ApiError>,
+{
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        let stream = self.take().map_err(Into::into)?;
+        Ok(Box::pin(MapEventStream {
+            inner: Box::pin(stream),
+            map: |item: T| StreamEvent::json(&item),
+        }))
+    }
+}
+
+pub trait RespondStreamFallible {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl<St, T, E> RespondStreamFallible for &Wrap<St>
+where
+    St: Stream<Item = Result<T, E>> + Send + 'static,
+    T: Serialize,
+    E: Into<ApiError>,
+{
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        let stream = self.take();
+        Ok(Box::pin(MapEventStream {
+            inner: Box::pin(stream),
+            map: |item: Result<T, E>| item.map_err(Into::into).and_then(|v| StreamEvent::json(&v)),
+        }))
+    }
+}
+
+pub trait RespondStreamInfallible {
+    fn respond_stream(&self) -> ApiResult<EventStream>;
+}
+
+impl<St, T> RespondStreamInfallible for Wrap<St>
+where
+    St: Stream<Item = T> + Send + 'static,
+    T: Serialize,
+{
+    fn respond_stream(&self) -> ApiResult<EventStream> {
+        let stream = self.take();
+        Ok(Box::pin(MapEventStream {
+            inner: Box::pin(stream),
+            map: |item: T| StreamEvent::json(&item),
+        }))
+    }
 }

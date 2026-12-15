@@ -25,18 +25,32 @@ where
     S: Send + Sync + 'static,
     A: Authenticator<S>,
 {
-    let authenticator = Arc::new(authenticator);
-    Middleware::from_fn(move |next| {
-        let authenticator = authenticator.clone();
-        Arc::new(move |state: S, req: Request| {
-            let authenticator = authenticator.clone();
-            let next = next.clone();
-            Box::pin(async move {
-                let session = authenticator.authenticate(&state, &req).await?;
-                next(WithCtx::new(Auth(session), state), req).await
+    let auth_rpc = Arc::new(authenticator);
+    let auth_stream = auth_rpc.clone();
+    Middleware::from_fns(
+        move |next| {
+            let authenticator = auth_rpc.clone();
+            Arc::new(move |state: S, req: Request| {
+                let authenticator = authenticator.clone();
+                let next = next.clone();
+                Box::pin(async move {
+                    let session = authenticator.authenticate(&state, &req).await?;
+                    next(WithCtx::new(Auth(session), state), req).await
+                })
             })
-        })
-    })
+        },
+        move |next| {
+            let authenticator = auth_stream.clone();
+            Arc::new(move |state: S, req: Request, stream_ctx| {
+                let authenticator = authenticator.clone();
+                let next = next.clone();
+                Box::pin(async move {
+                    let session = authenticator.authenticate(&state, &req).await?;
+                    next(WithCtx::new(Auth(session), state), req, stream_ctx).await
+                })
+            })
+        },
+    )
     .with_meta(|mut meta| {
         meta.require_auth = true;
         meta
