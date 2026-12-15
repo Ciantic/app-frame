@@ -2,6 +2,7 @@
 
 mod db;
 mod http;
+mod schema;
 mod state;
 
 use proc_macro::TokenStream;
@@ -113,6 +114,17 @@ pub fn derive_stateful(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
     match state::stateful::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Derives `appframe::schema::Schema` from struct/enum definitions and `#[serde]`/`#[garde]`/`#[schema]` attrs.
+#[proc_macro_derive(Schema, attributes(schema))]
+pub fn derive_schema(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match schema::expand(&input) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

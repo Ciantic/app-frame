@@ -10,6 +10,7 @@ use appframe::crud::merge_route;
 use appframe::crud::patch_route;
 use appframe::crud::query_route;
 use appframe::db::Db;
+use appframe::schema::Schema;
 use appframe::state::Auth;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
@@ -38,27 +39,9 @@ pub fn health() -> &'static str {
     "ok"
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Schema)]
 pub struct ClockTick {
     pub now: String,
-}
-
-// TODO: We need a way to derive the schema
-impl appframe::schema::Schema for ClockTick {
-    fn schema() -> appframe::schema::SchemaExpr {
-        appframe::schema::SchemaExpr::named(
-            "ClockTick",
-            appframe::schema::SchemaExpr::obj(
-                vec![appframe::schema::SchemaField::new(
-                    "now",
-                    appframe::schema::SchemaExpr::String,
-                    false,
-                )],
-                None,
-            ),
-            None,
-        )
-    }
 }
 
 pub struct ClockStream {

@@ -60,9 +60,15 @@ impl Schema for String {
     }
 }
 
-impl Schema for &'static str {
+impl Schema for str {
     fn schema() -> SchemaExpr {
         SchemaExpr::String
+    }
+}
+
+impl<T: Schema + ?Sized> Schema for &T {
+    fn schema() -> SchemaExpr {
+        T::schema()
     }
 }
 
@@ -203,6 +209,85 @@ impl<T: Schema> Schema for Vec<T> {
         SchemaExpr::array(T::schema())
     }
 }
+
+impl<T: Schema + ?Sized> Schema for Box<T> {
+    fn schema() -> SchemaExpr {
+        T::schema()
+    }
+}
+
+impl<T: Schema + ?Sized> Schema for std::sync::Arc<T> {
+    fn schema() -> SchemaExpr {
+        T::schema()
+    }
+}
+
+impl<T: Schema + ?Sized> Schema for std::rc::Rc<T> {
+    fn schema() -> SchemaExpr {
+        T::schema()
+    }
+}
+
+impl<T: Schema + ToOwned + ?Sized> Schema for std::borrow::Cow<'_, T> {
+    fn schema() -> SchemaExpr {
+        T::schema()
+    }
+}
+
+impl<K: Schema, V: Schema, S> Schema for std::collections::HashMap<K, V, S> {
+    fn schema() -> SchemaExpr {
+        SchemaExpr::Record {
+            key: Box::new(K::schema()),
+            value: Box::new(V::schema()),
+        }
+    }
+}
+
+impl<K: Schema, V: Schema> Schema for std::collections::BTreeMap<K, V> {
+    fn schema() -> SchemaExpr {
+        SchemaExpr::Record {
+            key: Box::new(K::schema()),
+            value: Box::new(V::schema()),
+        }
+    }
+}
+
+impl<K: Schema, V: Schema, S> Schema for indexmap::IndexMap<K, V, S> {
+    fn schema() -> SchemaExpr {
+        SchemaExpr::Record {
+            key: Box::new(K::schema()),
+            value: Box::new(V::schema()),
+        }
+    }
+}
+
+impl<T: Schema, S> Schema for std::collections::HashSet<T, S> {
+    fn schema() -> SchemaExpr {
+        SchemaExpr::array(T::schema())
+    }
+}
+
+impl<T: Schema> Schema for std::collections::BTreeSet<T> {
+    fn schema() -> SchemaExpr {
+        SchemaExpr::array(T::schema())
+    }
+}
+
+macro_rules! impl_tuple_schema {
+    ($($name:ident),+ $(,)?) => {
+        impl<$($name: Schema),+> Schema for ($($name,)+) {
+            fn schema() -> SchemaExpr {
+                SchemaExpr::Tuple(vec![$($name::schema()),+])
+            }
+        }
+    };
+}
+
+impl_tuple_schema!(T0, T1);
+impl_tuple_schema!(T0, T1, T2);
+impl_tuple_schema!(T0, T1, T2, T3);
+impl_tuple_schema!(T0, T1, T2, T3, T4);
+impl_tuple_schema!(T0, T1, T2, T3, T4, T5);
 
 #[cfg(test)]
 mod tests {

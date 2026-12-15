@@ -5,6 +5,7 @@ pub mod expr;
 pub mod query_spec;
 pub mod registry;
 
+pub use appframe_macros::Schema;
 pub use core::FallbackSchema;
 pub use core::HasSchema;
 pub use core::Schema;

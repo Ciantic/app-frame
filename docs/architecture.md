@@ -3,7 +3,7 @@
 ## Workspace Crates
 
 - `crates/appframe`: core framework library providing `schema`, `state`, `db`, `api`, `http`, `crud`, `sdk`, and optional `ws` (feature `ws`) submodules
-- `crates/appframe-macros`: proc-macro crate providing `DbModel`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `#[http_route]`, and `#[ws_route]`
+- `crates/appframe-macros`: proc-macro crate providing `DbModel`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `Schema`, `#[http_route]`, and `#[ws_route]`
 - `crates/pgtest-server`: ephemeral PostgreSQL test server harness for integration tests
 - `crates/user-service` and `crates/user-service-macros`: authentication, tenants, roles, and permission services built on `appframe`
 - `crates/email-service`: email queue/template models built on `appframe::db`
