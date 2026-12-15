@@ -1,11 +1,14 @@
 //! TypeScript types, Zod v4 schemas, and operation descriptor emitters for `ApiSpec`.
 
+use crate::api::RouteMeta;
+use crate::api::StreamKind;
 use crate::schema::NamedSchemaDef;
 use crate::schema::SchemaExpr;
 use crate::schema::SchemaRegistry;
 use crate::sdk::spec::ApiSpec;
 use crate::sdk::spec::ApiSpecError;
 use crate::sdk::spec::RouteSpec;
+use crate::sdk::spec::StreamRouteSpec;
 use crate::sdk::zod;
 use crate::sdk::zod::EmitOptions;
 use crate::sdk::zod::TimestampTarget;
@@ -495,37 +498,24 @@ pub(crate) fn root_named(expr: &SchemaExpr) -> Option<&str> {
     }
 }
 
-fn collect_default_route_schema_imports(r: &RouteSpec) -> Vec<String> {
+fn collect_meta_schema_imports(meta: &RouteMeta) -> Vec<String> {
     let mut imports = Vec::new();
-    if let Some(q) = &r.metadata.query_schema {
+    for expr in meta
+        .query_schema
+        .iter()
+        .chain(meta.body_schema.iter())
+        .chain(meta.output_schema.iter())
+        .chain(meta.stream.iter().map(|s| &s.event_schema))
+        .chain(
+            meta.stream
+                .iter()
+                .filter_map(|s| s.client_message_schema.as_ref()),
+        )
+        .chain(meta.errors.iter().map(|e| &e.schema))
+    {
         append_unique(
             &mut imports,
-            q.collect_direct_refs()
-                .into_iter()
-                .map(|n| format!("{n}Schema")),
-        );
-    }
-    if let Some(b) = &r.metadata.body_schema {
-        append_unique(
-            &mut imports,
-            b.collect_direct_refs()
-                .into_iter()
-                .map(|n| format!("{n}Schema")),
-        );
-    }
-    if let Some(o) = &r.metadata.output_schema {
-        append_unique(
-            &mut imports,
-            o.collect_direct_refs()
-                .into_iter()
-                .map(|n| format!("{n}Schema")),
-        );
-    }
-    for err in &r.metadata.errors {
-        append_unique(
-            &mut imports,
-            err.schema
-                .collect_direct_refs()
+            expr.collect_direct_refs()
                 .into_iter()
                 .map(|n| format!("{n}Schema")),
         );
@@ -533,45 +523,42 @@ fn collect_default_route_schema_imports(r: &RouteSpec) -> Vec<String> {
     imports
 }
 
-fn collect_default_route_type_imports(r: &RouteSpec) -> Vec<String> {
+fn collect_meta_type_imports(meta: &RouteMeta) -> Vec<String> {
     let mut refs = Vec::new();
-    if let Some(q) = &r.metadata.query_schema {
-        append_unique(&mut refs, q.collect_direct_refs());
-    }
-    if let Some(b) = &r.metadata.body_schema {
-        append_unique(&mut refs, b.collect_direct_refs());
-    }
-    if let Some(o) = &r.metadata.output_schema {
-        append_unique(&mut refs, o.collect_direct_refs());
-    }
-    for err in &r.metadata.errors {
-        append_unique(&mut refs, err.schema.collect_direct_refs());
+    for expr in meta
+        .query_schema
+        .iter()
+        .chain(meta.body_schema.iter())
+        .chain(meta.output_schema.iter())
+        .chain(meta.stream.iter().map(|s| &s.event_schema))
+        .chain(
+            meta.stream
+                .iter()
+                .filter_map(|s| s.client_message_schema.as_ref()),
+        )
+        .chain(meta.errors.iter().map(|e| &e.schema))
+    {
+        append_unique(&mut refs, expr.collect_direct_refs());
     }
     refs
 }
 
-fn default_route_uses_zod(r: &RouteSpec) -> bool {
-    let query_uses = r
-        .metadata
-        .query_schema
-        .as_ref()
-        .is_some_and(zod::ref_uses_zod);
-    let body_uses = r
-        .metadata
-        .body_schema
-        .as_ref()
-        .is_some_and(zod::ref_uses_zod);
-    let out_uses = r
-        .metadata
-        .output_schema
-        .as_ref()
-        .map_or(true, zod::ref_uses_zod);
-    let err_uses = r
-        .metadata
-        .errors
-        .iter()
-        .any(|e| zod::ref_uses_zod(&e.schema));
-    query_uses || body_uses || out_uses || err_uses
+fn meta_uses_zod(meta: &RouteMeta, has_output: bool) -> bool {
+    let query_uses = meta.query_schema.as_ref().is_some_and(zod::ref_uses_zod);
+    let body_uses = meta.body_schema.as_ref().is_some_and(zod::ref_uses_zod);
+    let out_uses = if has_output {
+        meta.output_schema.as_ref().map_or(true, zod::ref_uses_zod)
+    } else {
+        false
+    };
+    let stream_uses = meta.stream.as_ref().is_some_and(|s| {
+        zod::ref_uses_zod(&s.event_schema)
+            || s.client_message_schema
+                .as_ref()
+                .is_some_and(zod::ref_uses_zod)
+    });
+    let err_uses = meta.errors.iter().any(|e| zod::ref_uses_zod(&e.schema));
+    query_uses || body_uses || out_uses || stream_uses || err_uses
 }
 
 fn jsdoc_escape(s: &str) -> String {
@@ -586,24 +573,23 @@ fn jsdoc_list(items: &[String]) -> String {
         .join(", ")
 }
 
-fn operation_jsdoc(r: &RouteSpec) -> String {
-    let route = format!("{} {}", r.method.to_uppercase(), r.path);
-    let heading = format!("`{}`", jsdoc_escape(&route));
+fn meta_jsdoc(heading_text: &str, meta: &RouteMeta) -> String {
+    let heading = format!("`{}`", jsdoc_escape(heading_text));
     let mut sections = vec![vec![heading]];
     let mut access = Vec::new();
-    if r.metadata.require_auth {
+    if meta.require_auth {
         access.push("Requires authentication (`401` when unauthenticated).".to_owned());
     }
-    if !r.metadata.permissions.is_empty() {
+    if !meta.permissions.is_empty() {
         access.push(format!(
             "Global permissions: {}.",
-            jsdoc_list(&r.metadata.permissions)
+            jsdoc_list(&meta.permissions)
         ));
     }
-    if !r.metadata.tenant_permissions.is_empty() {
+    if !meta.tenant_permissions.is_empty() {
         access.push(format!(
             "Tenant permissions: {} (held globally or in every owner tenant).",
-            jsdoc_list(&r.metadata.tenant_permissions)
+            jsdoc_list(&meta.tenant_permissions)
         ));
     }
     if !access.is_empty() {
@@ -627,19 +613,22 @@ fn operation_jsdoc(r: &RouteSpec) -> String {
     format!("/**\n{}\n */", lines.join("\n"))
 }
 
-/// TypeScript descriptor fields mirroring `RouteMeta.require_auth` and permission metadata.
-pub fn permission_descriptor_fields(r: &RouteSpec) -> Vec<String> {
+fn operation_jsdoc(r: &RouteSpec) -> String {
+    let route = format!("{} {}", r.method.to_uppercase(), r.path);
+    meta_jsdoc(&route, &r.metadata)
+}
+
+fn permission_descriptor_fields_for_meta(meta: &RouteMeta) -> Vec<String> {
     let mut fields = Vec::new();
-    if r.metadata.require_auth {
+    if meta.require_auth {
         fields.push("requireAuth: true,".to_owned());
     }
-    if !r.metadata.permissions.is_empty() {
-        let items: Vec<String> = r.metadata.permissions.iter().map(|p| json_str(p)).collect();
+    if !meta.permissions.is_empty() {
+        let items: Vec<String> = meta.permissions.iter().map(|p| json_str(p)).collect();
         fields.push(format!("permissions: [{}],", items.join(", ")));
     }
-    if !r.metadata.tenant_permissions.is_empty() {
-        let items: Vec<String> = r
-            .metadata
+    if !meta.tenant_permissions.is_empty() {
+        let items: Vec<String> = meta
             .tenant_permissions
             .iter()
             .map(|p| json_str(p))
@@ -647,6 +636,11 @@ pub fn permission_descriptor_fields(r: &RouteSpec) -> Vec<String> {
         fields.push(format!("tenantPermissions: [{}],", items.join(", ")));
     }
     fields
+}
+
+/// TypeScript descriptor fields mirroring `RouteMeta.require_auth` and permission metadata.
+pub fn permission_descriptor_fields(r: &RouteSpec) -> Vec<String> {
+    permission_descriptor_fields_for_meta(&r.metadata)
 }
 
 fn insert_operation_doc(doc: &str, op_id: &str, code: &str) -> String {
@@ -765,6 +759,7 @@ fn emit_default_operation_fn(
     } else {
         "false"
     };
+    let ws_rpc_str = if r.ws_rpc { "true" } else { "false" };
 
     let (params, extra_fields) = match (&r.metadata.query_schema, &query_ref, &body_ref) {
         (None, _, None) => ("options?: OperationOptions".to_owned(), Vec::new()),
@@ -818,6 +813,7 @@ fn emit_default_operation_fn(
         format!("    path: {},", json_str(&r.path)),
         format!("    batchable: {batchable_str},"),
         format!("    transactional: {transactional_str},"),
+        format!("    wsRpc: {ws_rpc_str},"),
     ];
     for line in permission_descriptor_fields(r) {
         body_lines.push(format!("    {line}"));
@@ -847,14 +843,186 @@ fn emit_default_operation_fn(
     };
 
     TsRouteEmit {
-        uses_zod: default_route_uses_zod(r),
+        uses_zod: meta_uses_zod(&r.metadata, true),
         sdk_imports: if r.metadata.query_schema.is_some() {
             vec!["encodeQueryParams".to_owned()]
         } else {
             Vec::new()
         },
-        schema_imports: collect_default_route_schema_imports(r),
-        type_imports: collect_default_route_type_imports(r),
+        schema_imports: collect_meta_schema_imports(&r.metadata),
+        type_imports: collect_meta_type_imports(&r.metadata),
+        code,
+    }
+}
+
+fn emit_stream_operation_fn(timestamp_target: TimestampTarget, s: &StreamRouteSpec) -> TsRouteEmit {
+    let op_id = &s.operation_id;
+    let mut local_decls = Vec::new();
+
+    let query_ref = s
+        .metadata
+        .query_schema
+        .as_ref()
+        .map(|q| resolve_schema_ref(timestamp_target, format!("{op_id}QuerySchema"), q));
+    if let Some(q) = &query_ref
+        && let Some(d) = &q.local_decl
+    {
+        local_decls.push(d.clone());
+    }
+
+    let body_ref = s
+        .metadata
+        .body_schema
+        .as_ref()
+        .map(|b| resolve_schema_ref(timestamp_target, format!("{op_id}BodySchema"), b));
+    if let Some(b) = &body_ref
+        && let Some(d) = &b.local_decl
+    {
+        local_decls.push(d.clone());
+    }
+
+    let event_ref = resolve_schema_ref(
+        timestamp_target,
+        format!("{op_id}EventSchema"),
+        &s.stream.event_schema,
+    );
+    if let Some(d) = &event_ref.local_decl {
+        local_decls.push(d.clone());
+    }
+
+    let client_msg_ref =
+        s.stream.client_message_schema.as_ref().map(|c| {
+            resolve_schema_ref(timestamp_target, format!("{op_id}ClientMessageSchema"), c)
+        });
+    if let Some(c) = &client_msg_ref
+        && let Some(d) = &c.local_decl
+    {
+        local_decls.push(d.clone());
+    }
+    let (client_msg_type, client_msg_schema) = match &client_msg_ref {
+        Some(c) => (c.ts_type.clone(), Some(c.schema_ref.clone())),
+        None => ("never".to_owned(), None),
+    };
+
+    let mut err_schema_refs = Vec::new();
+    let mut err_types = Vec::new();
+    for (i, err) in s.metadata.errors.iter().enumerate() {
+        let res = resolve_schema_ref(
+            timestamp_target,
+            format!("{op_id}Error{i}Schema"),
+            &err.schema,
+        );
+        if let Some(d) = res.local_decl {
+            local_decls.push(d);
+        }
+        err_schema_refs.push(res.schema_ref);
+        err_types.push(res.ts_type);
+    }
+
+    let err_type = if err_types.is_empty() {
+        "never".to_owned()
+    } else {
+        err_types.join(" | ")
+    };
+    let err_schemas = err_schema_refs.join(", ");
+
+    let stream_kind_str = match s.stream.kind {
+        StreamKind::ServerPush => "server_push",
+        StreamKind::Bidirectional => "bidirectional",
+    };
+
+    let (params, extra_fields) = match (&s.metadata.query_schema, &query_ref, &body_ref) {
+        (None, _, None) => ("options?: OperationOptions".to_owned(), Vec::new()),
+        (None, _, Some(b)) => (
+            format!("body: {},\n  options?: OperationOptions", b.ts_type),
+            vec!["body,".to_owned(), format!("bodySchema: {},", b.schema_ref)],
+        ),
+        (Some(q_expr), Some(q), None) => {
+            let opt_mark = if q_expr.is_all_optional_object() {
+                "?"
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "query{opt_mark}: {},\n  options?: OperationOptions",
+                    q.ts_type
+                ),
+                vec![format!(
+                    "query: encodeQueryParams(query, {}),",
+                    q.schema_ref
+                )],
+            )
+        }
+        (Some(q_expr), Some(q), Some(b)) => {
+            let q_opt_mark = if q_expr.is_all_optional_object() {
+                "?"
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "input: {{ readonly query{q_opt_mark}: {}; readonly body: {} }},\n  options?: \
+                     OperationOptions",
+                    q.ts_type, b.ts_type
+                ),
+                vec![
+                    format!("query: encodeQueryParams(input.query, {}),", q.schema_ref),
+                    "body: input.body,".to_owned(),
+                    format!("bodySchema: {},", b.schema_ref),
+                ],
+            )
+        }
+        _ => ("options?: OperationOptions".to_owned(), Vec::new()),
+    };
+
+    let mut body_lines = vec![
+        "    kind: \"stream\",".to_owned(),
+        format!("    streamKind: {},", json_str(stream_kind_str)),
+        format!("    operationId: {},", json_str(op_id)),
+    ];
+    for line in permission_descriptor_fields_for_meta(&s.metadata) {
+        body_lines.push(format!("    {line}"));
+    }
+    for line in extra_fields {
+        body_lines.push(format!("    {line}"));
+    }
+    body_lines.push(format!("    eventSchema: {},", event_ref.schema_ref));
+    if let Some(schema_ref) = client_msg_schema {
+        body_lines.push(format!("    clientMessageSchema: {schema_ref},"));
+    }
+    body_lines.push(format!("    errors: [{err_schemas}],"));
+    body_lines.push("    ...(options?.id !== undefined ? { id: options.id } : {}),".to_owned());
+
+    let return_type = format!(
+        "StreamOperation<{}, {client_msg_type}, {err_type}, {}>",
+        event_ref.ts_type,
+        json_str(stream_kind_str)
+    );
+    let header_sig = if params.contains('\n') {
+        format!("export function {op_id}(\n  {params},\n): {return_type} {{")
+    } else {
+        format!("export function {op_id}({params}): {return_type} {{")
+    };
+    let fn_str = format!(
+        "{header_sig}\n  return {{\n{}\n  }};\n}}",
+        body_lines.join("\n")
+    );
+    let code = if local_decls.is_empty() {
+        fn_str
+    } else {
+        format!("{}\n{fn_str}", local_decls.join("\n"))
+    };
+
+    TsRouteEmit {
+        uses_zod: meta_uses_zod(&s.metadata, false),
+        sdk_imports: if s.metadata.query_schema.is_some() {
+            vec!["encodeQueryParams".to_owned()]
+        } else {
+            Vec::new()
+        },
+        schema_imports: collect_meta_schema_imports(&s.metadata),
+        type_imports: collect_meta_type_imports(&s.metadata),
         code,
     }
 }
@@ -876,17 +1044,30 @@ fn emit_operations_module(
             }
         })
         .collect();
+    let streams: Vec<&StreamRouteSpec> = spec
+        .streams
+        .iter()
+        .filter(|s| {
+            !opts
+                .exclude_operation_ids
+                .iter()
+                .any(|ex| ex == &s.operation_id)
+        })
+        .collect();
 
     let mut preamble = Vec::new();
     if let Some(h) = &opts.zod.header {
         preamble.push(h.clone());
     }
-    if routes.is_empty() {
+    if routes.is_empty() && streams.is_empty() {
         preamble.push("export {};".to_owned());
         return format!("{}\n", preamble.join("\n"));
     }
 
-    let emitted: Vec<TsRouteEmit> = routes
+    let has_routes = !routes.is_empty();
+    let has_streams = !streams.is_empty();
+
+    let mut emitted: Vec<TsRouteEmit> = routes
         .into_iter()
         .map(|(op_id, r)| {
             let mut emit = extensions
@@ -897,6 +1078,16 @@ fn emit_operations_module(
             emit
         })
         .collect();
+    for s in streams {
+        let mut emit = emit_stream_operation_fn(opts.zod.timestamp_target, s);
+        let heading = format!("WS {}", s.operation_id);
+        emit.code = insert_operation_doc(
+            &meta_jsdoc(&heading, &s.metadata),
+            &s.operation_id,
+            &emit.code,
+        );
+        emitted.push(emit);
+    }
 
     if emitted.iter().any(|e| e.uses_zod) {
         preamble.push(format!(
@@ -906,10 +1097,13 @@ fn emit_operations_module(
     }
 
     let mut sdk_value_specifiers = Vec::new();
-    let mut sdk_type_specifiers = vec![
-        "type HttpOperation".to_owned(),
-        "type OperationOptions".to_owned(),
-    ];
+    let mut sdk_type_specifiers = vec!["type OperationOptions".to_owned()];
+    if has_routes {
+        sdk_type_specifiers.push("type HttpOperation".to_owned());
+    }
+    if has_streams {
+        sdk_type_specifiers.push("type StreamOperation".to_owned());
+    }
     for e in &emitted {
         for imp in &e.sdk_imports {
             if imp.starts_with("type ") {

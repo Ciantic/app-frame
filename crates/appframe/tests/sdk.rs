@@ -284,3 +284,39 @@ fn non_nullable_patch_fields_reject_null_in_schema() {
     assert!(rendered.contains("name: z.exactOptional(z.string()),"));
     assert!(rendered.contains("notes: z.exactOptional(z.string().nullable()),"));
 }
+
+#[appframe::api::http_route(text, get, "/ping-http-only", no_ws)]
+fn ping_http_only() -> &'static str {
+    "pong"
+}
+
+#[appframe::api::ws_route("tickEvents", event = String)]
+async fn tick_events() -> impl futures_core::Stream<Item = String> + Send + 'static {
+    struct Empty;
+    impl futures_core::Stream for Empty {
+        type Item = String;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(None)
+        }
+    }
+    Empty
+}
+
+#[test]
+fn emit_ts_includes_ws_rpc_and_stream_operations() {
+    let router = Router::<()>::new()
+        .add_route(ping_http_only::route())
+        .add_route(tick_events::route());
+    let files = appframe::sdk::emit_ts(&router, &appframe::sdk::TsOptions::default(), &[]).unwrap();
+
+    assert!(files.operations_ts.contains("type HttpOperation"));
+    assert!(files.operations_ts.contains("type StreamOperation"));
+    assert!(files.operations_ts.contains("wsRpc: false,"));
+    assert!(files.operations_ts.contains("export function tickEvents("));
+    assert!(files.operations_ts.contains("kind: \"stream\","));
+    assert!(files.operations_ts.contains("streamKind: \"server_push\","));
+}

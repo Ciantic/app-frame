@@ -22,6 +22,7 @@ export type HttpOperation<
   readonly path: string;
   readonly batchable: TBatchable;
   readonly transactional: TTransactional;
+  readonly wsRpc?: boolean;
   readonly requireAuth?: boolean;
   readonly permissions?: readonly string[];
   readonly tenantPermissions?: readonly string[];
@@ -30,6 +31,32 @@ export type HttpOperation<
   readonly body?: unknown;
   readonly bodySchema?: z.core.$ZodType<any, unknown>;
   readonly responseSchema: z.core.$ZodType<TRes, unknown>;
+  readonly errors: readonly z.core.$ZodType<TErr, unknown>[];
+};
+
+export type StreamKind = "server_push" | "bidirectional";
+
+/**
+ * Pure descriptor of a WebSocket stream route subscription.
+ */
+export type StreamOperation<
+  TEvent,
+  TClientMsg = never,
+  TErr extends ErrorPayload = never,
+  TKind extends StreamKind = StreamKind,
+> = {
+  readonly kind: "stream";
+  readonly streamKind: TKind;
+  readonly operationId: string;
+  readonly requireAuth?: boolean;
+  readonly permissions?: readonly string[];
+  readonly tenantPermissions?: readonly string[];
+  readonly id?: string;
+  readonly query?: string;
+  readonly body?: unknown;
+  readonly bodySchema?: z.core.$ZodType<any, unknown>;
+  readonly eventSchema: z.core.$ZodType<TEvent, unknown>;
+  readonly clientMessageSchema?: z.core.$ZodType<TClientMsg, unknown>;
   readonly errors: readonly z.core.$ZodType<TErr, unknown>[];
 };
 

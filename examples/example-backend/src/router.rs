@@ -43,6 +43,24 @@ pub struct ClockTick {
     pub now: String,
 }
 
+// TODO: We need a way to derive the schema
+impl appframe::schema::Schema for ClockTick {
+    fn schema() -> appframe::schema::SchemaExpr {
+        appframe::schema::SchemaExpr::named(
+            "ClockTick",
+            appframe::schema::SchemaExpr::obj(
+                vec![appframe::schema::SchemaField::new(
+                    "now",
+                    appframe::schema::SchemaExpr::String,
+                    false,
+                )],
+                None,
+            ),
+            None,
+        )
+    }
+}
+
 pub struct ClockStream {
     interval: tokio::time::Interval,
 }

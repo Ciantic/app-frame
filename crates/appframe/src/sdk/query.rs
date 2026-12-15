@@ -281,6 +281,7 @@ impl TsExtension for QueryTsExtension {
         } else {
             "false"
         };
+        let ws_rpc_str = if r.ws_rpc { "true" } else { "false" };
 
         let (type_params, query_param, selected_type, proj_schema_call) = if has_relations {
             (
@@ -316,6 +317,7 @@ impl TsExtension for QueryTsExtension {
             format!("    path: {},", json_str(&r.path)),
             format!("    batchable: {batchable_str},"),
             format!("    transactional: {transactional_str},"),
+            format!("    wsRpc: {ws_rpc_str},"),
         ];
         for l in permission_descriptor_fields(r) {
             body_lines.push(format!("    {l}"));
