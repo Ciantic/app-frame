@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
-dbkit = { path = "../dbkit" }
+appframe = { path = "../appframe" }
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

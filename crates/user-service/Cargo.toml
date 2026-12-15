@@ -5,11 +5,10 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
-dbkit = { path = "../dbkit" }
+appframe = { path = "../appframe" }
 garde.workspace = true
 hex = "0.4"
 http.workspace = true
-httpkit = { path = "../httpkit" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

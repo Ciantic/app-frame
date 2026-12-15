@@ -1,5 +1,5 @@
-use dbkit::Db;
-use dbkit::InsertError;
+use appframe::db::Db;
+use appframe::db::InsertError;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::customer::CustomerInsert;

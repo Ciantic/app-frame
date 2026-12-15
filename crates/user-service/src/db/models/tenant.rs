@@ -1,5 +1,5 @@
-use dbkit::DbModel;
-use dbkit::DbType;
+use appframe::db::DbModel;
+use appframe::db::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;

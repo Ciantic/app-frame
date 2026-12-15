@@ -1,0 +1,43 @@
+//! Generic CRUD endpoints and operations bridging `db` models to `http` routes.
+
+mod errors;
+pub mod ops;
+mod routes;
+
+pub use ops::DEFAULT_LIMIT;
+pub use ops::ListParams;
+pub use ops::delete;
+pub use ops::delete_with_limits;
+pub use ops::filter_values;
+pub use ops::insert;
+pub use ops::merge;
+pub use ops::merge_with_limits;
+pub use ops::parse_query;
+pub use ops::parse_query_with_limit;
+pub use ops::patch;
+pub use ops::patch_with_limits;
+pub use ops::query;
+pub use routes::DeleteAuthorizer;
+pub use routes::DeleteRoute;
+pub use routes::FnAuthorizer;
+pub use routes::InsertAuthorizer;
+pub use routes::InsertRoute;
+pub use routes::MergeAuthorizer;
+pub use routes::MergeRoute;
+pub use routes::ModelAuthorizer;
+pub use routes::PatchAuthorizer;
+pub use routes::PatchRoute;
+pub use routes::Public;
+pub use routes::QueryAuthContext;
+pub use routes::QueryAuthorizer;
+pub use routes::QueryRoute;
+pub use routes::delete_route;
+pub use routes::insert_route;
+pub use routes::merge_route;
+pub use routes::patch_route;
+pub use routes::public_delete_route;
+pub use routes::public_insert_route;
+pub use routes::public_merge_route;
+pub use routes::public_patch_route;
+pub use routes::public_query_route;
+pub use routes::query_route;

@@ -1,5 +1,5 @@
-use dbkit::Db;
-use httpkit::Stateful;
+use appframe::db::Db;
+use appframe::state::Stateful;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {

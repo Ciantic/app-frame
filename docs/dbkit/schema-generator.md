@@ -59,7 +59,7 @@ reference `tenant` without emitting `create table "tenant"`.
 
 ## API
 
-In `dbkit::schema`:
+In `appframe::db::schema`:
 
 ```rust
 impl Schema {

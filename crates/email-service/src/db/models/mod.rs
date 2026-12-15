@@ -1,7 +1,7 @@
 pub mod email;
 
-use dbkit::Model;
-use dbkit::TableMeta;
+use appframe::db::Model;
+use appframe::db::TableMeta;
 use std::sync::LazyLock;
 
 pub static MODELS: LazyLock<Vec<TableMeta>> =

@@ -4,9 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-dbkit = { path = "../../crates/dbkit" }
+appframe = { path = "../../crates/appframe" }
 garde.workspace = true
-httpkit = { path = "../../crates/httpkit" }
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

@@ -1,8 +1,8 @@
+use appframe::http::Authenticator;
+use appframe::http::Request;
 use chrono::Duration;
 use chrono::Utc;
 use http::header;
-use httpkit::Authenticator;
-use httpkit::http::Request;
 use pgtest_server::PgtestServer;
 use sha2::Digest;
 use sha2::Sha256;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 const TOKEN: &str = "secret-session-token";
 
 async fn state() -> (AppState, Uuid) {
-    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     let user_id = Uuid::from_u128(1);

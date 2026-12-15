@@ -1,7 +1,7 @@
+use appframe::db::DbModel;
+use appframe::db::DbType;
 use chrono::DateTime;
 use chrono::Utc;
-use dbkit::DbModel;
-use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;

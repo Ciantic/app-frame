@@ -1,0 +1,129 @@
+//! Proc macros for `appframe`: DB models/queries/mutations, `Stateful`, and `#[http_route(...)]`.
+
+mod db;
+mod http;
+mod state;
+
+use proc_macro::TokenStream;
+use syn::DeriveInput;
+use syn::ItemFn;
+use syn::parse_macro_input;
+
+/// Reads a model's `#[db(...)]` annotations and generates `impl appframe::db::Model`.
+#[proc_macro_derive(DbModel, attributes(db))]
+pub fn derive_db_model(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::model::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Records a value type's `pgtype` and optional `pgdefault` in `impl appframe::db::DbType`.
+#[proc_macro_derive(DbType, attributes(db))]
+pub fn derive_db_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::db_type::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `<Model>Patch` and `Model::patch`.
+#[proc_macro_derive(DbPatch, attributes(db))]
+pub fn derive_db_patch(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::patch::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `<Model>Merge` and `Model::merge` for PostgreSQL `MERGE` upserts.
+#[proc_macro_derive(DbMerge, attributes(db))]
+pub fn derive_db_merge(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::merge::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `<Model>Insert` and `Model::insert`.
+#[proc_macro_derive(DbInsert, attributes(db))]
+pub fn derive_db_insert(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::insert::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Adds `Model::delete(entries)`.
+#[proc_macro_derive(DbDelete, attributes(db))]
+pub fn derive_db_delete(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::delete::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `impl From<&T> for T` for a one-field tuple struct, so a column handle takes `&value`.
+#[proc_macro_derive(DbValue)]
+pub fn derive_db_value(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::value::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `<Model>Column`, `<Model>Columns`, `<Model>Select`, `Model::query()`, and `impl appframe::db::Queryable`.
+#[proc_macro_derive(DbQuery, attributes(db))]
+pub fn derive_db_query(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::query::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Generates `appframe::db::QueryProjection<Model>` for a static DTO projection struct.
+#[proc_macro_derive(DbProjection, attributes(db))]
+pub fn derive_db_projection(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::projection::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+#[proc_macro_derive(Stateful, attributes(state))]
+pub fn derive_stateful(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match state::stateful::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+#[proc_macro_attribute]
+pub fn http_route(args: TokenStream, item: TokenStream) -> TokenStream {
+    let func = parse_macro_input!(item as ItemFn);
+
+    match http::route::expand(args.into(), func) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}

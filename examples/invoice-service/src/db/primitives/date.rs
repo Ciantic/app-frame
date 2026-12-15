@@ -1,5 +1,5 @@
+use appframe::db::DbType;
 use chrono::NaiveDate;
-use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 

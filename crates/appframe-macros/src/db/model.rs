@@ -1,0 +1,457 @@
+use super::annotations;
+use super::keys;
+use super::optional;
+use proc_macro2::TokenStream as TokenStream2;
+use quote::format_ident;
+use quote::quote;
+use syn::DeriveInput;
+
+pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let annotations = annotations::parse(input)?;
+    let name = &input.ident;
+    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+
+    // `Vec` because a `const` cannot splice another model's columns; built once and leaked for `'static`.
+    let push_columns: Vec<TokenStream2> = annotations
+        .columns
+        .iter()
+        .map(|column| match column {
+            annotations::Column::Scalar {
+                name,
+                ty,
+                nullable,
+                pg_type,
+                pg_default,
+                query_ops,
+                orderable,
+                generated,
+                triggers,
+            } => {
+                let literal = name.to_string();
+                let literal = literal.trim_start_matches("r#");
+                let ty = annotations::underlying(ty);
+                let pg_type = match pg_type {
+                    annotations::PgType::Declared(pg_type) => quote!(#pg_type),
+                    annotations::PgType::Inherited => {
+                        quote!(<#ty as ::appframe::db::DbType>::PG_TYPE)
+                    }
+                };
+                let pg_default = match pg_default {
+                    annotations::PgDefault::Declared(default) => {
+                        quote!(::core::option::Option::Some(#default))
+                    }
+                    annotations::PgDefault::None => quote!(::core::option::Option::None),
+                    annotations::PgDefault::Inherited => {
+                        quote!(<#ty as ::appframe::db::DbType>::PG_DEFAULT)
+                    }
+                };
+                let generated = match generated {
+                    Some(expression) => quote!(::core::option::Option::Some(#expression)),
+                    None => quote!(::core::option::Option::None),
+                };
+                let query_ops: Vec<TokenStream2> = query_ops
+                    .iter()
+                    .map(|operator| {
+                        let operator =
+                            syn::Ident::new(operator.variant(), proc_macro2::Span::call_site());
+                        quote!(::appframe::schema::FilterOperator::#operator)
+                    })
+                    .collect();
+                let triggers: Vec<TokenStream2> = triggers
+                    .iter()
+                    .map(|trigger| {
+                        let name = &trigger.name;
+                        let table = &trigger.table;
+                        quote! {
+                            ::appframe::db::TriggerRef {
+                                name: #name,
+                                table: #table,
+                            }
+                        }
+                    })
+                    .collect();
+                syn::parse_quote! {
+                    columns.push(::appframe::db::ColumnMeta {
+                        name: #literal,
+                        pg_type: #pg_type,
+                        pg_default: #pg_default,
+                        nullable: #nullable,
+                        generated: #generated,
+                        orderable: #orderable,
+                        query_ops: &[#(#query_ops),*],
+                        triggers: &[#(#triggers),*],
+                    });
+                }
+            }
+            annotations::Column::Flattened { name, ty } => syn::parse_quote! {
+                match <#ty as ::appframe::db::Model>::meta() {
+                    ::appframe::db::Meta::Fragment(fragment) => {
+                        columns.extend_from_slice(fragment.columns);
+                    }
+                    ::appframe::db::Meta::Table(meta) => panic!(
+                        "`#[db(flatten)]` field `{}` has type `{}`, which is a table; \
+                         flattened fields must be `#[db(fragment)]` structs",
+                        ::core::stringify!(#name),
+                        meta.table,
+                    ),
+                    ::appframe::db::Meta::SubQuery(_) => panic!(
+                        "`#[db(flatten)]` field `{}` has type `{}`, which is a subquery; \
+                         flattened fields must be `#[db(fragment)]` structs",
+                        ::core::stringify!(#name),
+                        ::core::stringify!(#ty),
+                    ),
+                }
+            },
+        })
+        .collect();
+
+    let metadata = match &annotations.shape {
+        annotations::Shape::Fragment => quote! {
+            static META: ::std::sync::OnceLock<::appframe::db::TableFragment> =
+                ::std::sync::OnceLock::new();
+
+            ::appframe::db::Meta::Fragment(META.get_or_init(|| {
+                let mut columns: ::std::vec::Vec<::appframe::db::ColumnMeta> =
+                    ::std::vec::Vec::new();
+                #(#push_columns)*
+
+                ::appframe::db::TableFragment {
+                    columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
+                }
+            }))
+        },
+        annotations::Shape::SubQuery(sql) => {
+            let tiebreaker: Vec<&str> = annotations
+                .tiebreaker
+                .as_deref()
+                .map(|tb| tb.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let query_permissions: Vec<&str> = annotations
+                .query_permissions
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let tenant = match &annotations.tenant {
+                Some(tenant) => {
+                    let column = syn::LitStr::new(
+                        tenant.to_string().trim_start_matches("r#"),
+                        tenant.span(),
+                    );
+                    quote!(::core::option::Option::Some(#column))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+
+            quote! {
+                static META: ::std::sync::OnceLock<::appframe::db::SubQuery> =
+                    ::std::sync::OnceLock::new();
+
+                ::appframe::db::Meta::SubQuery(META.get_or_init(|| {
+                    let mut columns: ::std::vec::Vec<::appframe::db::ColumnMeta> =
+                        ::std::vec::Vec::new();
+                    #(#push_columns)*
+
+                    ::appframe::db::SubQuery {
+                        sql: #sql,
+                        columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
+                        tiebreaker: &[#(#tiebreaker),*],
+                        query_permissions: &[#(#query_permissions),*],
+                        tenant: #tenant,
+                    }
+                }))
+            }
+        }
+        annotations::Shape::Table(table) => {
+            let primary_key: Vec<String> = annotations
+                .primary_key
+                .iter()
+                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .collect();
+            let version = optional(annotations.version.as_ref());
+            let created_at = optional(annotations.created_at.as_ref());
+            let updated_at = optional(annotations.updated_at.as_ref());
+            let tenant = optional(annotations.tenant.as_ref());
+
+            let foreign_keys: Vec<TokenStream2> = annotations
+                .foreign_keys
+                .iter()
+                .map(|foreign_key| {
+                    let table = &foreign_key.table;
+                    let columns: Vec<&str> =
+                        foreign_key.columns.iter().map(String::as_str).collect();
+                    let referenced_columns: Vec<&str> = foreign_key
+                        .referenced_columns
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    let on_delete = foreign_key_action(foreign_key.on_delete);
+                    let on_update = foreign_key_action(foreign_key.on_update);
+
+                    quote! {
+                        ::appframe::db::ForeignKey {
+                            columns: &[#(#columns),*],
+                            table: #table,
+                            referenced_columns: &[#(#referenced_columns),*],
+                            on_delete: #on_delete,
+                            on_update: #on_update,
+                        }
+                    }
+                })
+                .collect();
+
+            let unique_keys: Vec<TokenStream2> = annotations
+                .unique_keys
+                .iter()
+                .map(|columns| {
+                    let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+                    quote! {
+                        ::appframe::db::UniqueKey {
+                            columns: &[#(#columns),*],
+                        }
+                    }
+                })
+                .collect();
+
+            let indexes: Vec<TokenStream2> = annotations
+                .indexes
+                .iter()
+                .map(|index| {
+                    let name = &index.name;
+                    let columns: Vec<&str> = index.columns.iter().map(String::as_str).collect();
+                    quote! {
+                        ::appframe::db::Index {
+                            name: #name,
+                            columns: &[#(#columns),*],
+                        }
+                    }
+                })
+                .collect();
+
+            let triggers: Vec<TokenStream2> = annotations
+                .triggers
+                .iter()
+                .map(|trigger| {
+                    let name = &trigger.name;
+                    let table = &trigger.table;
+                    quote! {
+                        ::appframe::db::TriggerRef {
+                            name: #name,
+                            table: #table,
+                        }
+                    }
+                })
+                .collect();
+
+            let trigger_definitions: Vec<TokenStream2> = annotations
+                .trigger_definitions
+                .iter()
+                .map(|trigger| {
+                    let name = &trigger.name;
+                    let table = &trigger.table;
+                    let timing = match trigger.timing {
+                        annotations::TriggerTiming::Before => {
+                            quote!(::appframe::db::TriggerTiming::Before)
+                        }
+                        annotations::TriggerTiming::After => {
+                            quote!(::appframe::db::TriggerTiming::After)
+                        }
+                    };
+                    let events: Vec<TokenStream2> = trigger
+                        .events
+                        .iter()
+                        .map(|event| match event {
+                            annotations::TriggerEvent::Insert => {
+                                quote!(::appframe::db::TriggerEvent::Insert)
+                            }
+                            annotations::TriggerEvent::Update => {
+                                quote!(::appframe::db::TriggerEvent::Update)
+                            }
+                            annotations::TriggerEvent::Delete => {
+                                quote!(::appframe::db::TriggerEvent::Delete)
+                            }
+                            annotations::TriggerEvent::Truncate => {
+                                quote!(::appframe::db::TriggerEvent::Truncate)
+                            }
+                        })
+                        .collect();
+                    let level = match trigger.level {
+                        annotations::TriggerLevel::Row => {
+                            quote!(::appframe::db::TriggerLevel::Row)
+                        }
+                        annotations::TriggerLevel::Statement => {
+                            quote!(::appframe::db::TriggerLevel::Statement)
+                        }
+                    };
+                    let condition = optional(trigger.condition.as_deref());
+                    let function = &trigger.function;
+                    let language = &trigger.language;
+                    let body = &trigger.body;
+
+                    quote! {
+                        ::appframe::db::Trigger {
+                            name: #name,
+                            table: #table,
+                            timing: #timing,
+                            events: &[#(#events),*],
+                            level: #level,
+                            condition: #condition,
+                            function: #function,
+                            language: #language,
+                            body: #body,
+                        }
+                    }
+                })
+                .collect();
+
+            let tiebreaker = match &annotations.tiebreaker {
+                Some(tb) => {
+                    let cols: Vec<&str> = tb.iter().map(String::as_str).collect();
+                    quote!(::core::option::Option::Some(&[#(#cols),*]))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+            let query_permissions: Vec<&str> = annotations
+                .query_permissions
+                .iter()
+                .map(String::as_str)
+                .collect();
+
+            quote! {
+                static META: ::std::sync::OnceLock<::appframe::db::TableMeta> =
+                    ::std::sync::OnceLock::new();
+
+                ::appframe::db::Meta::Table(META.get_or_init(|| {
+                    let mut columns: ::std::vec::Vec<::appframe::db::ColumnMeta> =
+                        ::std::vec::Vec::new();
+                    #(#push_columns)*
+
+                    let foreign_keys: ::std::vec::Vec<::appframe::db::ForeignKey> =
+                        vec![#(#foreign_keys),*];
+                    let unique_keys: ::std::vec::Vec<::appframe::db::UniqueKey> =
+                        vec![#(#unique_keys),*];
+                    let indexes: ::std::vec::Vec<::appframe::db::Index> = vec![#(#indexes),*];
+                    let triggers: ::std::vec::Vec<::appframe::db::TriggerRef> =
+                        vec![#(#triggers),*];
+                    let trigger_definitions: ::std::vec::Vec<::appframe::db::Trigger> =
+                        vec![#(#trigger_definitions),*];
+
+                    ::appframe::db::TableMeta {
+                        table: #table,
+                        primary_key: &[#(#primary_key),*],
+                        version: #version,
+                        created_at: #created_at,
+                        updated_at: #updated_at,
+                        tenant: #tenant,
+                        columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
+                        foreign_keys: ::std::boxed::Box::leak(foreign_keys.into_boxed_slice()),
+                        unique_keys: ::std::boxed::Box::leak(unique_keys.into_boxed_slice()),
+                        indexes: ::std::boxed::Box::leak(indexes.into_boxed_slice()),
+                        triggers: ::std::boxed::Box::leak(triggers.into_boxed_slice()),
+                        trigger_definitions:
+                            ::std::boxed::Box::leak(trigger_definitions.into_boxed_slice()),
+                        tiebreaker: #tiebreaker,
+                        query_permissions: &[#(#query_permissions),*],
+                    }
+                }))
+            }
+        }
+    };
+
+    let keys = keys::expand(input, &annotations)?;
+    let tenant_owned = match (&annotations.shape, &annotations.tenant) {
+        (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
+            let column =
+                syn::LitStr::new(tenant.to_string().trim_start_matches("r#"), tenant.span());
+
+            quote! {
+                #[automatically_derived]
+                impl #impl_generics ::appframe::db::TenantOwned for #name #type_generics
+                    #where_clause
+                {
+                    const TENANT_COLUMN: &'static str = #column;
+                }
+            }
+        }
+        _ => quote!(),
+    };
+
+    let relations = if annotations.relations.is_empty() {
+        quote!()
+    } else {
+        let items: Vec<TokenStream2> = annotations
+            .relations
+            .iter()
+            .map(|rel| {
+                let const_name = format_ident!("{}", rel.name.to_ascii_uppercase());
+                let rel_name = &rel.name;
+                let target = &rel.target;
+                let card = match rel.cardinality {
+                    annotations::RelationCardinality::One => quote!(One),
+                    annotations::RelationCardinality::OptionalOne => quote!(OptionalOne),
+                    annotations::RelationCardinality::Many => quote!(Many),
+                };
+                let mut expr = match &rel.keys {
+                    annotations::RelationKeys::Explicit {
+                        local_key,
+                        target_key,
+                    } => quote! {
+                        ::appframe::db::Relation::new(
+                            #rel_name,
+                            ::appframe::db::Cardinality::#card,
+                            &[#(#local_key),*],
+                            &[#(#target_key),*],
+                        )
+                    },
+                    annotations::RelationKeys::Inverse(path) => quote! {
+                        #path.inverse(#rel_name, ::appframe::db::Cardinality::#card)
+                    },
+                };
+                if !rel.includable {
+                    expr = quote!(#expr.with_includable(false));
+                }
+                quote! {
+                    pub const #const_name: ::appframe::db::Relation<#name, #target> = #expr;
+                }
+            })
+            .collect();
+
+        quote! {
+            impl #name {
+                #(#items)*
+            }
+        }
+    };
+
+    Ok(quote! {
+        #[automatically_derived]
+        impl #impl_generics ::appframe::db::Model for #name #type_generics #where_clause {
+            const ENTITY_NAME: &'static str = ::core::stringify!(#name);
+
+            fn meta() -> ::appframe::db::Meta {
+                #metadata
+            }
+        }
+
+        #keys
+
+        #tenant_owned
+
+        #relations
+    })
+}
+
+fn foreign_key_action(action: annotations::ForeignKeyAction) -> TokenStream2 {
+    match action {
+        annotations::ForeignKeyAction::NoAction => {
+            quote!(::appframe::db::ForeignKeyAction::NoAction)
+        }
+        annotations::ForeignKeyAction::Restrict => {
+            quote!(::appframe::db::ForeignKeyAction::Restrict)
+        }
+        annotations::ForeignKeyAction::Cascade => quote!(::appframe::db::ForeignKeyAction::Cascade),
+        annotations::ForeignKeyAction::SetNull => quote!(::appframe::db::ForeignKeyAction::SetNull),
+        annotations::ForeignKeyAction::SetDefault => {
+            quote!(::appframe::db::ForeignKeyAction::SetDefault)
+        }
+    }
+}

@@ -104,8 +104,8 @@ fn expand_global_permission(args: PermLit, mut func: ItemFn) -> syn::Result<Toke
     func.attrs.push(parse_quote! {
         #[http_route_guard(
             where(
-                S: ::httpkit::HasAuth,
-                <S as ::httpkit::HasAuth>::Auth: ::user_service::permissions::TenantSession
+                S: ::appframe::state::HasAuth,
+                <S as ::appframe::state::HasAuth>::Auth: ::user_service::permissions::TenantSession
             ),
             before(::user_service::permissions::require_permission(#scope, #action))
         )]
@@ -175,8 +175,8 @@ fn expand_tenant_permission(args: TenantPermArgs, mut func: ItemFn) -> syn::Resu
     func.attrs.push(parse_quote! {
         #[http_route_guard(
             where(
-                S: ::httpkit::HasAuth,
-                <S as ::httpkit::HasAuth>::Auth: ::user_service::permissions::TenantSession
+                S: ::appframe::state::HasAuth,
+                <S as ::appframe::state::HasAuth>::Auth: ::user_service::permissions::TenantSession
             ),
             after(::user_service::permissions::after_tenant_permission(
                 #scope,

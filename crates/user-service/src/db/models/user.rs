@@ -1,9 +1,9 @@
 use crate::db::primitives::email::Email;
+use appframe::db::DbModel;
+use appframe::db::DbPatch;
+use appframe::db::DbType;
 use chrono::DateTime;
 use chrono::Utc;
-use dbkit::DbModel;
-use dbkit::DbPatch;
-use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;

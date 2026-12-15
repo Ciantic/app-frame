@@ -5,9 +5,8 @@ edition.workspace = true
 
 [dependencies]
 chrono.workspace = true
-dbkit = { path = "../../crates/dbkit" }
+appframe = { path = "../../crates/appframe" }
 garde.workspace = true
-httpkit = { path = "../../crates/httpkit" }
 rust_decimal.workspace = true
 serde.workspace = true
 sqlx.workspace = true

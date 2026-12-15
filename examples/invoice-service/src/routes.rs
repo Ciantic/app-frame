@@ -1,7 +1,7 @@
 use crate::db::models::invoice::InvoiceId;
-use httpkit::ApiResult;
-use httpkit::http::StatusCode;
-use httpkit::http_route;
+use appframe::http::ApiResult;
+use appframe::http::StatusCode;
+use appframe::http::http_route;
 use serde::Deserialize;
 use serde::Serialize;
 use user_service::OwnerTenantIds;
@@ -15,12 +15,20 @@ pub struct SendInvoice {
 }
 
 // TODO: We need a way to derive the schema
-impl dbkit::Schema for SendInvoice {
-    fn schema() -> dbkit::SchemaExpr {
-        dbkit::SchemaExpr::obj(
+impl appframe::schema::Schema for SendInvoice {
+    fn schema() -> appframe::schema::SchemaExpr {
+        appframe::schema::SchemaExpr::obj(
             vec![
-                dbkit::SchemaField::new("id", <InvoiceId as dbkit::Schema>::schema(), false),
-                dbkit::SchemaField::new("tenant_id", <TenantId as dbkit::Schema>::schema(), false),
+                appframe::schema::SchemaField::new(
+                    "id",
+                    <InvoiceId as appframe::schema::Schema>::schema(),
+                    false,
+                ),
+                appframe::schema::SchemaField::new(
+                    "tenant_id",
+                    <TenantId as appframe::schema::Schema>::schema(),
+                    false,
+                ),
             ],
             None,
         )

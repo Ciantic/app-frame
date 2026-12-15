@@ -10,8 +10,7 @@ path = "example-queries.rs"
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
-dbkit = { path = "../../crates/dbkit" }
-httpkit = { path = "../../crates/httpkit" }
+appframe = { path = "../../crates/appframe" }
 invoice-service = { path = "../invoice-service" }
 pgtest-server = { path = "../../crates/pgtest-server" }
 rust_decimal.workspace = true

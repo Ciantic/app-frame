@@ -209,7 +209,7 @@ restores its savepoint and leaves the outer transaction usable.
 
 ## Generated insert surface
 
-`#[derive(DbInsert)]` implements `dbkit::InsertRow` for `<Model>Insert`:
+`#[derive(DbInsert)]` implements `appframe::db::InsertRow` for `<Model>Insert`:
 
 ```rust
 impl InsertRow for UserInsert {
@@ -262,8 +262,8 @@ impl User {
 
     pub fn insert(
         entries: impl IntoIterator<Item = impl Into<UserInsert>>,
-    ) -> dbkit::InsertQuery<UserInsert> {
-        dbkit::InsertQuery::new(entries.into_iter().map(Into::into))
+    ) -> appframe::db::InsertQuery<UserInsert> {
+        appframe::db::InsertQuery::new(entries.into_iter().map(Into::into))
     }
 }
 ```

@@ -9,7 +9,7 @@ routes.
 
 ## Scope
 
-- One read endpoint per entity: a query endpoint that uses `dbkit::Query`.
+- One read endpoint per entity: a query endpoint that uses `appframe::db::Query`.
 - One insert, one patch and one delete endpoint per entity.
 - No separate list/get endpoints: a client filters by primary key with `eq` for
   one row and `any` for a batch.
@@ -37,7 +37,7 @@ the dbkit builders and avoids a second path shape.
   `GET /widgets?q={"filters":{"tenant_id":"...","id":"..."},"limit":20}`.
 - `httpkit` parses it with `Query::<ModelColumn>::parse`.
 - A missing `q` means no filters, ordering or paging.
-- Apply `httpkit::DEFAULT_LIMIT` (1000) when `limit` is absent; `MAX_LIMIT`
+- Apply `appframe::http::DEFAULT_LIMIT` (1000) when `limit` is absent; `MAX_LIMIT`
   already rejects a larger explicit limit.
 - Reject `select` in the first version and return full rows. Projections need
   `DbSelect` and a response type decision, so they are separate work.
@@ -73,7 +73,7 @@ The tenant rule:
 - A model without a tenant column cannot produce a tenant scope, so its query
   is global.
 
-`httpkit::filter_values` walks the public filter tree generically, and `user-service`
+`appframe::http::filter_values` walks the public filter tree generically, and `user-service`
 builds `tenant_scope` on top of it:
 
 ```rust
@@ -110,7 +110,7 @@ then already in the key and is not rendered a second time.
 fits the existing role annotations.
 
 `#[derive(DbModel)]` records the column as `TableMeta.tenant:
-Option<&'static str>` and generates `impl dbkit::TenantOwned for Widget` with
+Option<&'static str>` and generates `impl appframe::db::TenantOwned for Widget` with
 the tenant column. The input derives use it:
 
 - `<Model>Insert` keeps the tenant column as a required plain field and exposes
@@ -289,7 +289,7 @@ key and column types are found by suffixing its last segment in the same
 module, so pass a qualified path when the model is imported from elsewhere.
 
 ```rust
-httpkit::crud! {
+appframe::http::crud! {
     model = Widget,
     path = "/widgets",
     state = AppState,
@@ -312,7 +312,7 @@ Operations are opt-in. A block that is absent generates no route, no handler
 and no trait impl, so a model can expose a subset:
 
 ```rust
-httpkit::crud! {
+appframe::http::crud! {
     model = Widget,
     path = "/widgets",
     state = AppState,
@@ -385,7 +385,7 @@ Every error is `application/problem+json`.
 
 ## Decisions
 
-- Default query limit is `httpkit::DEFAULT_LIMIT` = 1000.
+- Default query limit is `appframe::http::DEFAULT_LIMIT` = 1000.
 - Errors use `application/problem+json`.
 - `CurrentSession` reads `Cookie: session=...`, then falls back to
   `Authorization: Bearer ...`, and compares a SHA-256 hex hash.

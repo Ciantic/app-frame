@@ -41,7 +41,7 @@ pub struct UserPKV {
 - When the model has no version, `PKV` is an alias of `PK`, so deletion is by
   primary key alone.
 - A composite key contributes one field per key column, in declaration order.
-- Key fields are exposed as `&dyn dbkit::Bind`, so a field type must be a
+- Key fields are exposed as `&dyn appframe::db::Bind`, so a field type must be a
   database value: `Type + Encode + Serialize + PartialEq + Debug`, which a
   transparent `#[derive(sqlx::Type)]` newtype already is.
 
@@ -160,7 +160,7 @@ the conflict appears only when the statement runs.
 
 ## Generated delete surface
 
-`#[derive(DbDelete)]` implements `dbkit::DeleteKey` for `{Model}PKV`:
+`#[derive(DbDelete)]` implements `appframe::db::DeleteKey` for `{Model}PKV`:
 
 ```rust
 impl DeleteKey for UserPKV {
@@ -183,8 +183,8 @@ The derive also adds:
 impl User {
     pub fn delete(
         entries: impl IntoIterator<Item = UserPKV>,
-    ) -> dbkit::DeleteQuery<UserPKV> {
-        dbkit::DeleteQuery::new(entries)
+    ) -> appframe::db::DeleteQuery<UserPKV> {
+        appframe::db::DeleteQuery::new(entries)
     }
 }
 ```

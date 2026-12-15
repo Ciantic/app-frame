@@ -1,8 +1,8 @@
 use super::customer::Customer;
 use super::customer::CustomerId;
 use crate::db::primitives::money::Money;
-use dbkit::DbModel;
-use dbkit::DbQuery;
+use appframe::db::DbModel;
+use appframe::db::DbQuery;
 use serde::Deserialize;
 use serde::Serialize;
 use user_service::db::models::tenant::TenantId;

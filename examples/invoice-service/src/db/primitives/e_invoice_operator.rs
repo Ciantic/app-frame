@@ -1,4 +1,4 @@
-use dbkit::DbType;
+use appframe::db::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 

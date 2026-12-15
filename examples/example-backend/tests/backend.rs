@@ -1,19 +1,19 @@
+use appframe::http::CompiledRouter;
+use appframe::http::Request;
+use appframe::http::StatusCode;
+use appframe::http::header;
 use example_backend::auth::DevSession;
 use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
-use httpkit::CompiledRouter;
-use httpkit::http::Request;
-use httpkit::http::StatusCode;
-use httpkit::http::header;
 use pgtest_server::PgtestServer;
 use serde_json::Value;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
-    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     let ids = mockdata::setup_db(&db).await.unwrap();
     let router = build_router(dev_authenticator(ids.tenant_id)).compile();
     (router, AppState { db }, ids)

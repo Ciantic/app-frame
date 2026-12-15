@@ -1,11 +1,11 @@
+use appframe::db::Db;
+use appframe::sdk::TsOptions;
 use clap::Parser;
-use dbkit::Db;
 use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
 use example_backend::schema::SCHEMA;
-use httpkit::sdk::TsOptions;
 use pgtest_server::PgtestServer;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let router = build_router(dev_authenticator(TenantId(Uuid::nil())));
         let mut opts = TsOptions::default();
         opts.zod.emit_wire_types = cli.wire_types;
-        httpkit::sdk::write_ts(&router, &cli.sdk_out, &opts)?;
+        appframe::sdk::write_ts(&router, &cli.sdk_out, &opts)?;
         println!("Wrote TypeScript SDK files to {}", cli.sdk_out.display());
         return Ok(());
     }

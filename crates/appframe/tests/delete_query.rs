@@ -1,0 +1,143 @@
+use appframe::db::DbDelete;
+use appframe::db::DbModel;
+use serde_json::json;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[db(table = "widget")]
+struct Widget {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: Uuid,
+
+    #[db(pgtype = "text")]
+    name: String,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    version: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[db(table = "translation")]
+struct Translation {
+    #[db(primary_key)]
+    #[db(pgtype = "text")]
+    lang: String,
+
+    #[db(primary_key)]
+    #[db(pgtype = "text")]
+    key: String,
+
+    #[db(pgtype = "text")]
+    value: String,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    version: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[db(table = "append_only")]
+struct AppendOnly {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    id: Uuid,
+
+    #[db(pgtype = "text")]
+    note: String,
+}
+
+fn id(number: u128) -> Uuid {
+    Uuid::from_u128(number)
+}
+
+#[test]
+fn a_versioned_key_renders_key_and_version_predicates() {
+    let rendered = Widget::delete([WidgetDelete {
+        id: id(1),
+        version: 3,
+    }])
+    .render()
+    .unwrap();
+
+    assert_eq!(
+        rendered.sql,
+        "DELETE FROM \"widget\" WHERE \"id\" = $1 AND \"version\" = $2 RETURNING \"id\""
+    );
+    assert_eq!(rendered.values, vec![json!(id(1)), json!(3)]);
+}
+
+#[test]
+fn a_composite_key_keeps_declaration_order() {
+    let key = TranslationDelete {
+        lang: "en".to_owned(),
+        key: "greeting".to_owned(),
+        version: 2,
+    };
+
+    let rendered = Translation::delete([key]).render().unwrap();
+
+    assert_eq!(
+        rendered.sql,
+        "DELETE FROM \"translation\" WHERE \"lang\" = $1 AND \"key\" = $2 AND \"version\" = $3 \
+         RETURNING \"lang\", \"key\""
+    );
+    assert_eq!(
+        rendered.values,
+        vec![json!("en"), json!("greeting"), json!(2)]
+    );
+}
+
+#[test]
+fn a_model_without_version_deletes_by_key_only() {
+    let rendered = AppendOnly::delete([AppendOnlyDelete { id: id(1) }])
+        .render()
+        .unwrap();
+
+    assert_eq!(
+        rendered.sql,
+        "DELETE FROM \"append_only\" WHERE \"id\" = $1 RETURNING \"id\""
+    );
+    assert_eq!(rendered.values, vec![json!(id(1))]);
+
+    let key: AppendOnlyPK = AppendOnlyDelete { id: id(1) };
+    let rendered = AppendOnly::delete([key]).render().unwrap();
+
+    assert_eq!(
+        rendered.sql,
+        "DELETE FROM \"append_only\" WHERE \"id\" = $1 RETURNING \"id\""
+    );
+}
+
+#[test]
+fn multi_row_batch_renders_unnest_statement() {
+    let rendered = Widget::delete([
+        WidgetDelete {
+            id: id(1),
+            version: 0,
+        },
+        WidgetDelete {
+            id: id(2),
+            version: 4,
+        },
+    ])
+    .render()
+    .unwrap();
+
+    assert_eq!(
+        rendered.sql,
+        "DELETE FROM \"widget\" AS _t USING unnest($1::uuid[], $2::int8[]) AS _v(\"k_0\", \
+         \"ver\") WHERE _t.\"id\" = _v.\"k_0\" AND _t.\"version\" = _v.\"ver\" RETURNING _t.\"id\""
+    );
+}
+
+#[test]
+fn an_empty_batch_is_rejected() {
+    let error = Widget::delete([]).render().unwrap_err();
+
+    assert!(
+        matches!(error, appframe::db::DeleteError::EmptyBatch),
+        "{error}"
+    );
+}

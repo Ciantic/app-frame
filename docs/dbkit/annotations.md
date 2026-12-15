@@ -13,13 +13,13 @@ are opt-in.
 
 A struct is one of three shapes:
 
-- A table row, `#[db(table = "...")]`, which generates `impl dbkit::Model`
+- A table row, `#[db(table = "...")]`, which generates `impl appframe::db::Model`
   with `Model::meta()`.
 - A subquery row, `#[db(subquery = "...")]`, whose row source is a query
-  rather than a table. It generates `impl dbkit::Model` returning
+  rather than a table. It generates `impl appframe::db::Model` returning
   `Meta::SubQuery(&SubQuery { sql, columns })` and is read-only.
 - A fragment, `#[db(fragment)]`, which is a group of columns with no table of
-  its own. It generates `impl dbkit::Model` returning
+  its own. It generates `impl appframe::db::Model` returning
   `Meta::Fragment(&TableFragment { columns })`, and another model embeds it
   with `#[db(flatten)]`.
 
@@ -92,7 +92,7 @@ role-annotated fields never are.
 - `#[db(relation(...))]` on a table row or subquery, repeatable; generates
   `Model::{NAME}` and registers includable edges in `QueryGraph::add_model`.
 - `#[db(pgtype = "...")]` on every field that is not `#[db(flatten)]`,
-  unless the field type implements `dbkit::DbType`, exactly once.
+  unless the field type implements `appframe::db::DbType`, exactly once.
 - `#[db(pgdefault = "...")]` on a field, at most once.
 - `#[db(pgtype = "...")]` and `#[db(pgdefault = "...")]` on the struct of a
   value type that derives `DbType`, instead of on a field.
@@ -202,7 +202,7 @@ Makes the struct a group of columns instead of a table row.
 - A fragment has no table name, no primary key and no roles. `pgtype` is
   required on every field, and `pgdefault`, `query_ops` and `orderable` work
   as usual.
-- The derive generates `impl dbkit::Model`, whose `meta()` is
+- The derive generates `impl appframe::db::Model`, whose `meta()` is
   `Meta::Fragment(&TableFragment { columns })`: no table name, no key, no
   roles to fake. A model embeds it with [`flatten`](#flatten).
 - `Meta::Fragment` is what `flatten` matches on: splicing a fragment is fine,
@@ -233,7 +233,7 @@ Splices the columns of a fragment into the enclosing table or subquery.
 - Legal on: a field of a table row or a subquery row, at most once.
 - Value: none; it is a bare annotation.
 - The field type must derive `DbModel` with `#[db(fragment)]`. The derive
-  cannot inspect the type, so it matches on `<Type as dbkit::Model>::meta()`
+  cannot inspect the type, so it matches on `<Type as appframe::db::Model>::meta()`
   and, on `Meta::Fragment`, extends the column list with its `columns`. A type
   that does not derive `DbModel` fails to compile; a table or a subquery panics
   on the first `meta()` call, naming the field and what it found.
@@ -298,7 +298,7 @@ pub struct UserSession {
 
 - `#[db(pgtype = "...")]` on the struct is required and takes the same values
   as a field's `pgtype`; `#[db(pgdefault = "...")]` is optional.
-- Generates `impl dbkit::DbType`, whose `PG_TYPE` and `PG_DEFAULT` constants the
+- Generates `impl appframe::db::DbType`, whose `PG_TYPE` and `PG_DEFAULT` constants the
   model derive reads. A field that omits `pgtype` takes its type from the type;
   `Option<T>` inherits from `T` and stays nullable.
 - A field inherits the type's default only with `#[db(pgdefault = inherit)]`.
@@ -318,7 +318,7 @@ pub struct UserSession {
 Names the column type, written the way it is written in `schema.sql`.
 
 - Legal on: a field that is not `#[db(flatten)]`, or the struct of a `DbType`
-  type. Required on a field unless the field type implements `dbkit::DbType`.
+  type. Required on a field unless the field type implements `appframe::db::DbType`.
 - Value: a non-empty string literal holding a SQL type: `uuid`, `text`,
   `bigint`, `boolean`, `timestamptz`, `jsonb`, `varchar(255)`,
   `numeric(10,2)`, `text[]`, `text[][]`.
@@ -381,7 +381,7 @@ Declares which comparisons a column may be queried with.
 - Operators: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `ilike`, `not_like`,
   `not_ilike`, `any`, `not_any`, `contains`, `not_contains`, `overlaps`,
   `not_overlaps`, `contains_all`, `not_contains_all`, `is_null`, `is_not_null`,
-  `between`, `not_between`. They map one-to-one onto `dbkit::FilterOperator`,
+  `between`, `not_between`. They map one-to-one onto `appframe::db::FilterOperator`,
   and each name is also the JSON key suffix and the method on the column
   handle.
 - Order is preserved and duplicates are an error.
@@ -404,7 +404,7 @@ Declares which comparisons a column may be queried with.
 Allows the column in `ORDER BY`.
 
 - Legal on: a field, optional and at most once; a bare annotation.
-- The derive implements the `dbkit::HasOrder` capability for the column's tag
+- The derive implements the `appframe::db::HasOrder` capability for the column's tag
   type, so `c.column.asc()` and `c.column.desc()` exist only on a declared
   column; an undeclared one is a compile error. The flag is also recorded in
   `Column::orderable`, which the JSON deserializer and `render()` check, so a
@@ -506,14 +506,14 @@ Marks the tenant ownership column.
   predicate already constrains the tenant and the patch and delete renderers
   do not add it again.
 - `TableMeta::tenant` and `SubQuery::tenant` record the column name, and
-  `#[derive(DbModel)]` implements `dbkit::TenantOwned` with `TENANT_COLUMN`.
+  `#[derive(DbModel)]` implements `appframe::db::TenantOwned` with `TENANT_COLUMN`.
 - The insert input keeps the tenant column as a required plain field.
 - The patch input makes it a required plain field, like the primary key and
   version; it is not `Patch<T>` and cannot be changed. The renderer adds
   `AND "tenant_id" = $n` to `WHERE`.
 - `<Model>PKV` includes the tenant column, and the delete renderer adds the
   same predicate.
-- Generated insert, patch and key types implement `dbkit::TenantRow`, which the
+- Generated insert, patch and key types implement `appframe::db::TenantRow`, which the
   HTTP layer uses to choose tenant or global permission per entry.
 - The tenant table is owned by another service. A single backend schema can
   still declare `#[db(foreign_key(table = "tenant", column = "id"))]` on the
@@ -629,7 +629,7 @@ pub customer_id: Option<CustomerId>,
 
 ## `relation`
 
-Declares a `dbkit::Relation` constant on the model (`Model::{NAME}`) and
+Declares a `appframe::db::Relation` constant on the model (`Model::{NAME}`) and
 registers includable edges automatically when `DbQuery` and
 `QueryGraph::add_model::<Model>()` are used.
 
@@ -748,7 +748,7 @@ Every rule below produces a compile error.
   fragment accepts no role.
 - `DbPatch` and `DbInsert` cannot be derived for a subquery row.
 - Every field that is not `#[db(flatten)]` must carry
-  `#[db(pgtype = "...")]` or have a type that implements `dbkit::DbType`.
+  `#[db(pgtype = "...")]` or have a type that implements `appframe::db::DbType`.
 - `#[db(flatten)]` cannot be combined with `pgtype`, `pgdefault`, `query_ops`,
   `orderable`, `pg_trigger`, `pg_virtual`, `unique`, `foreign_key`
   or a role, and its field must not be `Option`.
@@ -911,10 +911,10 @@ fixes the whole annotation block.
 
 A field with neither `pgtype` nor a type that implements `DbType`
 is not caught by the derive, because it cannot resolve types; rustc reports the
-unsatisfied `dbkit::DbType` bound on the field type instead.
+unsatisfied `appframe::db::DbType` bound on the field type instead.
 
 One check is not a compile error. `#[db(flatten)]` on a table or a subquery
-type compiles, because all shapes are `dbkit::Model`; the generated `meta()`
+type compiles, because all shapes are `appframe::db::Model`; the generated `meta()`
 matches `Meta` and panics on the other variants:
 
 - `` `#[db(flatten)]` field `size` has type `<table>`, which is a table; flattened fields must be `#[db(fragment)]` structs ``
@@ -922,16 +922,16 @@ matches `Meta` and panics on the other variants:
 
 ## Generated metadata
 
-`#[derive(DbModel)]` emits `impl dbkit::Model for Email` with
-`fn meta() -> dbkit::Meta`, whose `Meta::Table` variant carries a
-`dbkit::TableMeta`:
+`#[derive(DbModel)]` emits `impl appframe::db::Model for Email` with
+`fn meta() -> appframe::db::Meta`, whose `Meta::Table` variant carries a
+`appframe::db::TableMeta`:
 
 - `table` — the value of `#[db(table = "...")]`.
 - `primary_key` — the annotated key field names in declaration order.
 - `version`, `created_at`, `updated_at`, `tenant` — the annotated field names,
   or `None` for absent optional roles. A table with `tenant` also implements
-  `dbkit::TenantOwned` with `TENANT_COLUMN`.
-- `columns` — every column in declaration order as `dbkit::ColumnMeta`, whose
+  `appframe::db::TenantOwned` with `TENANT_COLUMN`.
+- `columns` — every column in declaration order as `appframe::db::ColumnMeta`, whose
   `name`, `nullable`, `pg_type`, `pg_default`, `generated`, `query_ops`,
   `orderable` and `triggers` fields record the model's declared metadata.
   `nullable` is true exactly when the field type is `Option<_>`, `pg_type` is
@@ -949,10 +949,10 @@ matches `Meta` and panics on the other variants:
   `#[db(unique(columns = [...]))]`, with its column list.
 - `indexes` — every `#[db(index)]` with its resolved name and column list.
 - `triggers` — every `#[db(pg_trigger)]` declaration in declaration order as a
-  `dbkit::TriggerRef { name, table }`. `table` is `on = "..."` or the model's
+  `appframe::db::TriggerRef { name, table }`. `table` is `on = "..."` or the model's
   table, so an entry may name another model's table.
 - `trigger_definitions` — every declaration that carries a `body`, in
-  declaration order, as a `dbkit::Trigger` with `name`, `table`, `timing`,
+  declaration order, as a `appframe::db::Trigger` with `name`, `table`, `timing`,
   `events`, `level`, `condition`, `function`, `language` and `body`. A name-only
   reference has no entry here.
 
@@ -982,7 +982,7 @@ system cannot tell them apart at the trait level; `flatten` matches the `Meta`
 variant at runtime, and `Meta::into_table()` panics if a subquery or a fragment
 is listed in `MODELS`.
 
-The emitted code names `::dbkit::...`, so the deriving crate depends on
+The emitted code names `::appframe::db::...`, so the deriving crate depends on
 `dbkit` (which re-exports the derive).
 
 ## Generated keys
@@ -1074,7 +1074,7 @@ pub struct UserPatch {
 - When the model has a `#[db(tenant)]` column, the patch also carries it as a
   required plain field and adds it to `WHERE`. It is not `Patch<T>`, so a patch
   cannot move a row to another tenant.
-- Every other column becomes a `dbkit::Patch<T>` field: a missing key is
+- Every other column becomes a `appframe::db::Patch<T>` field: a missing key is
   `Patch::Absent` (leave the column alone), an explicit `null` is `Patch::Null`
   (clear a nullable column) and any other value is `Patch::Set`.
 - A nullable column's field is `Patch<T>`, not `Patch<Option<T>>`, so `null`
@@ -1107,8 +1107,8 @@ pub struct UserPatch {
 
 ## Generated update
 
-The same derive implements `dbkit::PatchRow` and, for a table, adds
-`Model::patch(entries)`, which returns a `dbkit::PatchQuery`:
+The same derive implements `appframe::db::PatchRow` and, for a table, adds
+`Model::patch(entries)`, which returns a `appframe::db::PatchQuery`:
 
 ```rust
 let patch = UserPatch::new(id, 3)
@@ -1118,7 +1118,7 @@ let patch = UserPatch::new(id, 3)
 User::patch([patch]).execute(&pool).await?;
 ```
 
-- `PatchQuery::render()` returns one `dbkit::RenderedPatch` per entry; each is
+- `PatchQuery::render()` returns one `appframe::db::RenderedPatch` per entry; each is
   an `UPDATE` whose identifiers come from `TableMeta`.
 - `Patch::Absent` columns are omitted, `Patch::Set` binds a value and
   `Patch::Null` writes SQL `NULL`.
@@ -1132,7 +1132,7 @@ User::patch([patch]).execute(&pool).await?;
   `PatchError::NotUpdated`, and the whole batch rolls back.
 - An entry with no changed business column is `PatchError::Empty`; it would
   otherwise bump the version without changing anything.
-- Patch payload types are exposed as `&dyn dbkit::Bind`, so a field type must
+- Patch payload types are exposed as `&dyn appframe::db::Bind`, so a field type must
   implement `Bind` (`Type + Encode + Serialize + PartialEq`), like every query
   value.
 
@@ -1141,7 +1141,7 @@ and error cases.
 
 ## Generated delete
 
-`#[derive(DbDelete)]` on a table implements `dbkit::DeleteKey` for the
+`#[derive(DbDelete)]` on a table implements `appframe::db::DeleteKey` for the
 `{Model}PKV` that `DbModel` generates, and adds `Model::delete(entries)`:
 
 ```rust
@@ -1161,7 +1161,7 @@ User::delete([
 - A versioned model renders `"version" = $n` in `WHERE`, so a stale version
   deletes nothing. A model without a version or tenant has
   `type {Model}PKV = {Model}PK` and deletes by key alone.
-- `DeleteQuery::render()` returns one `dbkit::RenderedDelete` per entry, each a
+- `DeleteQuery::render()` returns one `appframe::db::RenderedDelete` per entry, each a
   `DELETE` whose identifiers come from `TableMeta`.
 - `DeleteQuery::execute` renders every entry before opening a transaction. A
   pool or plain connection starts one; a `&mut Transaction` creates a savepoint.
@@ -1254,8 +1254,8 @@ cases.
 ## Generated columns
 
 `#[derive(DbModel)]` on a model emits a `<Model>Column` enum naming every
-column, in declaration order, plus the `dbkit::Column` implementation that
-`dbkit::Columns` selects from:
+column, in declaration order, plus the `appframe::db::Column` implementation that
+`appframe::db::Columns` selects from:
 
 ```rust
 #[derive(DbModel)]
@@ -1311,18 +1311,18 @@ impl<'de> Deserialize<'de> for WidgetColumn { /* from_name() */ }
 // one empty tag per column, one capability per query_ops entry and for
 // `orderable`, and the typed handles the query builder takes
 pub struct WidgetIdTag;
-impl<C: Column> dbkit::HasEq<C> for WidgetIdTag {}
-impl<C: Column> dbkit::HasOrder<C> for WidgetIdTag {}
+impl<C: Column> appframe::db::HasEq<C> for WidgetIdTag {}
+impl<C: Column> appframe::db::HasOrder<C> for WidgetIdTag {}
 
 pub struct WidgetColumns<C: Column = WidgetColumn> {
-    pub id: dbkit::ColumnRef<WidgetIdTag, C, WidgetId>,
-    pub name: dbkit::ColumnRef<WidgetNameTag, C, String>,
+    pub id: appframe::db::ColumnRef<WidgetIdTag, C, WidgetId>,
+    pub name: appframe::db::ColumnRef<WidgetNameTag, C, String>,
     // ...
 }
 
 impl Widget {
     pub fn columns() -> WidgetColumns { /* ... */ }
-    pub const fn query() -> dbkit::Query<WidgetColumn> { /* ... */ }
+    pub const fn query() -> appframe::db::Query<WidgetColumn> { /* ... */ }
 }
 ```
 
@@ -1340,7 +1340,7 @@ the API asks a caller to name them.
   is `["id", "email_verified_at"]` rather than the Rust name.
 - Role columns are selectable: a patch exposes business columns only, but a read
   needs the key, the version and the audit columns.
-- `dbkit::Columns<C>` is the selection set. It deserializes from an array of
+- `appframe::db::Columns<C>` is the selection set. It deserializes from an array of
   column names, iterates in the order the columns were added, and offers
   `all()`, `insert`, `remove`, `contains`, `names()`, `pg_types()` and `len()`.
   `all()` adds them in declaration order; a request keeps its own.
@@ -1391,7 +1391,7 @@ WidgetColumn::Total.generated();           // Some("net_amount + tax_amount"), f
 WidgetColumn::Name.query_ops();            // [Eq, Neq, Like], from #[db(query_ops(...))]
 ```
 
-`#[derive(DbQuery)]` emits `impl dbkit::Queryable` with `query_columns()` returning
+`#[derive(DbQuery)]` emits `impl appframe::db::Queryable` with `query_columns()` returning
 `&'static [&'static dyn ErasedColumn]`; `dbkit` implements `ErasedColumn` for
 every `Column`, so the erased view is a forward, not a second description. That
 is what the JSON face of [`Query`](query-builder.md) reads to pick the concrete
@@ -1401,7 +1401,7 @@ column does not declare.
 A request type holds `Option<Columns<C>>`: absent means every column, and an
 explicitly empty list is an error rather than a second spelling of "all".
 
-`dbkit::Query` is what turns a [`Columns`](query-builder.md) selection and a
+`appframe::db::Query` is what turns a [`Columns`](query-builder.md) selection and a
 tree of filters into SQL, so a handler does not build the statement. With
 `#[derive(DbQuery)]` on the model it also decodes projections into `<Model>Select`:
 
@@ -1445,8 +1445,8 @@ A derive sees one struct at a time and cannot discover its siblings, so the
 crate lists its models explicitly once:
 
 ```rust
-use dbkit::Model;
-use dbkit::TableMeta;
+use appframe::db::Model;
+use appframe::db::TableMeta;
 use std::sync::LazyLock;
 
 pub static MODELS: LazyLock<Vec<TableMeta>> =
@@ -1467,11 +1467,11 @@ one panics instead of silently checking a table named `""`. A schema test that c
 ## Relation to the schema test
 
 The per-service `tests/schema.rs` applies `schema.sql` and asks
-`dbkit::schema::check_live_schema_against_models` whether `MODELS` agrees with
+`appframe::db::ddl::check_live_schema_against_models` whether `MODELS` agrees with
 the database:
 
 ```rust
-let problems = dbkit::schema::check_live_schema_against_models(&mut connection, MODELS)
+let problems = appframe::db::ddl::check_live_schema_against_models(&mut connection, MODELS)
     .await
     .unwrap();
 

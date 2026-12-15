@@ -1,9 +1,9 @@
-use dbkit::DbDelete;
-use dbkit::DbInsert;
-use dbkit::DbModel;
-use dbkit::DbPatch;
-use dbkit::DbQuery;
-use dbkit::DbType;
+use appframe::db::DbDelete;
+use appframe::db::DbInsert;
+use appframe::db::DbModel;
+use appframe::db::DbPatch;
+use appframe::db::DbQuery;
+use appframe::db::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;

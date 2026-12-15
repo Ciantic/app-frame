@@ -1,4 +1,4 @@
-use dbkit::Db;
+use appframe::db::Db;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceDelete;
 use invoice_service::db::models::invoice::InvoiceId;

@@ -1,4 +1,4 @@
-use dbkit::Model;
+use appframe::db::Model;
 use email_service::db::models::MODELS;
 use email_service::db::models::email::Email;
 use email_service::db::models::email::EmailId;
@@ -15,7 +15,7 @@ type Decode = fn(&PgRow) -> Result<(), String>;
 type Insert = fn() -> Query<'static, Postgres, PgArguments>;
 
 struct Fixture {
-    meta: fn() -> dbkit::Meta,
+    meta: fn() -> appframe::db::Meta,
     insert: Insert,
     decode: Decode,
 }
@@ -72,7 +72,7 @@ fn every_model_has_an_insert_fixture() {
 
 #[tokio::test]
 async fn models_and_schema_share_columns() {
-    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
     let mut connection = db.pool().unwrap().acquire().await.unwrap();
 
@@ -87,7 +87,7 @@ async fn models_and_schema_share_columns() {
 
 #[tokio::test]
 async fn models_insert() {
-    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     for fixture in FIXTURES {
@@ -105,7 +105,7 @@ async fn models_insert() {
 
 #[tokio::test]
 async fn models_select() {
-    let db = dbkit::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
 
     for fixture in FIXTURES {

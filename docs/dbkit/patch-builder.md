@@ -224,7 +224,7 @@ the conflict appears only when the statement runs.
 
 ## Generated update surface
 
-`#[derive(DbPatch)]` implements `dbkit::PatchRow` for `<Model>Patch`:
+`#[derive(DbPatch)]` implements `appframe::db::PatchRow` for `<Model>Patch`:
 
 ```rust
 impl PatchRow for UserPatch {
@@ -261,8 +261,8 @@ For a table, the derive also adds:
 impl User {
     pub fn patch(
         entries: impl IntoIterator<Item = UserPatch>,
-    ) -> dbkit::PatchQuery<UserPatch> {
-        dbkit::PatchQuery::new(entries)
+    ) -> appframe::db::PatchQuery<UserPatch> {
+        appframe::db::PatchQuery::new(entries)
     }
 }
 ```

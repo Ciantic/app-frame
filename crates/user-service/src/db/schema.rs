@@ -1,8 +1,8 @@
 use crate::db::models::MODELS;
-use dbkit::schema::Schema;
-use dbkit::schema::SchemaSource;
+use appframe::db::ddl::DdlSchema;
+use appframe::db::ddl::SchemaSource;
 
-pub static SCHEMA: Schema = Schema {
+pub static SCHEMA: DdlSchema = DdlSchema {
     name: "user",
     models: &MODELS,
     dependencies: &[],

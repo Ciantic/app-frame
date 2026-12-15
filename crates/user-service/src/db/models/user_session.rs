@@ -1,12 +1,12 @@
 use super::tenant::TenantId;
 use super::user::UserId;
 use crate::db::primitives::session_token::SessionToken;
+use appframe::db::DbModel;
+use appframe::db::DbPatch;
+use appframe::db::DbQuery;
+use appframe::db::DbType;
 use chrono::DateTime;
 use chrono::Utc;
-use dbkit::DbModel;
-use dbkit::DbPatch;
-use dbkit::DbQuery;
-use dbkit::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;

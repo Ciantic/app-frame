@@ -2,17 +2,17 @@ use crate::auth::HeaderAuthenticator;
 use crate::auth::UserSession;
 use crate::models::Building;
 use crate::models::Estate;
-use dbkit::Db;
-use httpkit::Auth;
-use httpkit::Router;
-use httpkit::Stateful;
-use httpkit::WithCtx;
-use httpkit::authenticate;
-use httpkit::delete_route;
-use httpkit::insert_route;
-use httpkit::patch_route;
-use httpkit::public_insert_route;
-use httpkit::query_route;
+use appframe::crud::delete_route;
+use appframe::crud::insert_route;
+use appframe::crud::patch_route;
+use appframe::crud::public_insert_route;
+use appframe::crud::query_route;
+use appframe::db::Db;
+use appframe::http::Router;
+use appframe::http::authenticate;
+use appframe::state::Auth;
+use appframe::state::Stateful;
+use appframe::state::WithCtx;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {

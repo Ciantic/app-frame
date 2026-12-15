@@ -1,7 +1,7 @@
 use crate::schema::SCHEMA;
+use appframe::db::Db;
 use chrono::DateTime;
 use chrono::Utc;
-use dbkit::Db;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::invoice::Invoice;

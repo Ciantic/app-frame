@@ -4,8 +4,8 @@ pub mod invoice;
 pub mod invoice_row;
 pub mod seller;
 
-use dbkit::Model;
-use dbkit::TableMeta;
+use appframe::db::Model;
+use appframe::db::TableMeta;
 use std::sync::LazyLock;
 
 pub static MODELS: LazyLock<Vec<TableMeta>> = LazyLock::new(|| {

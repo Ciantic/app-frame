@@ -1,7 +1,7 @@
+use appframe::db::Db;
+use appframe::db::DbProjection;
+use appframe::db::QueryLimits;
 use clap::Parser;
-use dbkit::Db;
-use dbkit::DbProjection;
-use dbkit::QueryLimits;
 use example_backend::mockdata;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         None => Db::from(PgtestServer::start().await.database().await),
     };
     let ids = mockdata::setup_db(&pool).await?;
-    let graph = dbkit::QueryGraph::new().add_model::<Invoice>();
+    let graph = appframe::db::QueryGraph::new().add_model::<Invoice>();
     let limits = QueryLimits::default();
 
     let ic = Invoice::columns();
@@ -116,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // Tenant filters are added by the HTTP middleware; a direct query states them explicitly.
-    let query = dbkit::Query::<Invoice>::parse_with(&json, &graph, &limits)?;
+    let query = appframe::db::Query::<Invoice>::parse_with(&json, &graph, &limits)?;
     let plan = query.plan_projections(&graph, &limits)?;
     println!("== JSON ==");
     println!("{plan}");

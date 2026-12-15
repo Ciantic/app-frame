@@ -1,34 +1,34 @@
 //! Tenant-aware `scope:action` permissions, route middlewares, and CRUD authorizers.
 
 use crate::db::models::tenant::TenantId;
-use dbkit::Deletable;
-use dbkit::Insertable;
-use dbkit::Mergeable;
-use dbkit::Meta;
-use dbkit::Model;
-use dbkit::Patchable;
-use dbkit::Query;
-use dbkit::QueryGraph;
-use dbkit::Queryable;
-use dbkit::RawFilter;
-use dbkit::RawInclude;
-use dbkit::TenantRow;
-use httpkit::ApiError;
-use httpkit::ApiResult;
-use httpkit::DeleteAuthorizer;
-use httpkit::HasAuth;
-use httpkit::InsertAuthorizer;
-use httpkit::MergeAuthorizer;
-use httpkit::Middleware;
-use httpkit::PatchAuthorizer;
-use httpkit::QueryAuthContext;
-use httpkit::QueryAuthorizer;
-use httpkit::RouteMeta;
-use httpkit::Validated;
-use httpkit::WithCtx;
-use httpkit::filter_values;
-use httpkit::http::BoxFuture;
-use httpkit::http::Request;
+use appframe::crud::DeleteAuthorizer;
+use appframe::crud::InsertAuthorizer;
+use appframe::crud::MergeAuthorizer;
+use appframe::crud::PatchAuthorizer;
+use appframe::crud::QueryAuthContext;
+use appframe::crud::QueryAuthorizer;
+use appframe::crud::filter_values;
+use appframe::db::Deletable;
+use appframe::db::Insertable;
+use appframe::db::Mergeable;
+use appframe::db::Meta;
+use appframe::db::Model;
+use appframe::db::Patchable;
+use appframe::db::Query;
+use appframe::db::QueryGraph;
+use appframe::db::Queryable;
+use appframe::db::RawFilter;
+use appframe::db::RawInclude;
+use appframe::db::TenantRow;
+use appframe::http::ApiError;
+use appframe::http::ApiResult;
+use appframe::http::BoxFuture;
+use appframe::http::Middleware;
+use appframe::http::Request;
+use appframe::http::RouteMeta;
+use appframe::http::Validated;
+use appframe::state::HasAuth;
+use appframe::state::WithCtx;
 use std::sync::Arc;
 
 /// A session that can answer whether one `scope:action` permission is granted.
@@ -96,7 +96,7 @@ fn push_unique_perm(perms: &mut Vec<(String, String)>, scope: &str, action: &str
 fn collect_include_perms(
     graph: &QueryGraph,
     source_name: &str,
-    includes: &dbkit::indexmap::IndexMap<String, RawInclude>,
+    includes: &appframe::db::indexmap::IndexMap<String, RawInclude>,
     default_action: &str,
     perms: &mut Vec<(String, String)>,
 ) {

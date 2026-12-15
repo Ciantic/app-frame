@@ -1,6 +1,6 @@
-use dbkit::Db;
-use dbkit::Model;
-use dbkit::QueryLimits;
+use appframe::db::Db;
+use appframe::db::Model;
+use appframe::db::QueryLimits;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::customer::CustomerInsert;
@@ -204,7 +204,7 @@ async fn summary_orders_by_aggregates_with_the_declared_tiebreaker() {
 #[tokio::test]
 async fn summary_relates_to_its_customer_both_ways() {
     let (db, tenant, _, _) = seeded().await;
-    let graph = dbkit::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
+    let graph = appframe::db::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
     let limits = QueryLimits::default();
 
     let summary_columns = CustomerInvoiceSummary::columns();

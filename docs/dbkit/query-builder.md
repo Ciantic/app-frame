@@ -5,7 +5,7 @@ built from typed Rust values or parsed from succinct JSON, that renders to the
 `(sql, params)` pair `sqlx` executes. `ORDER BY` is the same data: a list of
 terms, each a column and a direction.
 
-The code lives in `crates/dbkit/src/query/`, and `#[derive(DbModel)]` generates
+The code lives in `crates/appframe/src/db/src/query/`, and `#[derive(DbModel)]` generates
 the per-model parts: `<Model>Column`, the column tags, the capability impls,
 `<Model>Columns` and `<Model>::columns()`/`query()`. See
 [Where the code lives](#where-the-code-lives).
@@ -1240,9 +1240,9 @@ operator:
 ```rust
 pub struct OrderStatusTag;
 
-impl<C: dbkit::Column> dbkit::HasEq<C> for OrderStatusTag {}
-impl<C: dbkit::Column> dbkit::HasAny<C> for OrderStatusTag {}
-impl<C: dbkit::Column> dbkit::HasILike<C> for OrderStatusTag {}
+impl<C: appframe::db::Column> appframe::db::HasEq<C> for OrderStatusTag {}
+impl<C: appframe::db::Column> appframe::db::HasAny<C> for OrderStatusTag {}
+impl<C: appframe::db::Column> appframe::db::HasILike<C> for OrderStatusTag {}
 // status declares #[db(query_ops(eq, any, ilike))], so no HasBetween, no others
 ```
 
@@ -1674,7 +1674,7 @@ Checks, in the order a request hits them:
   column of the same name needs no precedence rule.
 - Limits, below.
 
-Errors are one enum, `dbkit::query::Error`, with `Display` naming the column and
+Errors are one enum, `appframe::db::query::Error`, with `Display` naming the column and
 the problem. HTTP mapping is the handler's job; the intended split is 400 for
 syntax and limits, 422 for operator, arity and type problems.
 `serde_json::Error` keeps its position information for the syntax layer.
@@ -1811,39 +1811,39 @@ projection decodes into the select type instead.
 
 ## Where the code lives
 
-- `crates/dbkit/src/query/mod.rs` — `Query<C>`, `filters`, `normalize`,
+- `crates/appframe/src/db/src/query/mod.rs` — `Query<C>`, `filters`, `normalize`,
   `render`, `build`, `build_selected`, the `SelectedQuery` alias, the caps, and
   the `Error` enum.
-- `crates/dbkit/src/select.rs` — `Selected<T>`, `SelectRow` and the
-  `selected(row, column)` decoder; `crates/dbkit/src/model.rs` has the
+- `crates/appframe/src/db/src/select.rs` — `Selected<T>`, `SelectRow` and the
+  `selected(row, column)` decoder; `crates/appframe/src/db/src/model.rs` has the
   `Queryable` trait, and `crates/dbkit-macros/src/derive_query.rs` generates
   the column handles, `Queryable` impl, and `<Model>Select` struct.
-- `crates/dbkit/src/query/filter.rs` — `Filter`, `Leaf`, `Group`, `Operand`,
+- `crates/appframe/src/db/src/query/filter.rs` — `Filter`, `Leaf`, `Group`, `Operand`,
   `Combinator`, `ColumnRef` and its per-operator impl blocks.
-- `crates/dbkit/src/query/order.rs` — `OrderTerm`, `OrderDirection`, the
+- `crates/appframe/src/db/src/query/order.rs` — `OrderTerm`, `OrderDirection`, the
   `asc`/`desc` handles and the check both faces share.
-- `crates/dbkit/src/query/capability.rs` — one `Has<Operator><C>` trait per
+- `crates/appframe/src/db/src/query/capability.rs` — one `Has<Operator><C>` trait per
   `FilterOperator` variant that takes a value, declared by one `macro_rules!`
   so the list stays in step with the enum.
-- `crates/dbkit/src/query/value.rs` — the `Bind` trait and its blanket impl, and
+- `crates/appframe/src/db/src/query/value.rs` — the `Bind` trait and its blanket impl, and
   the single list that turns a JSON value into a boxed concrete type.
-- `crates/dbkit/src/query/render.rs` — the operator-to-SQL table, quoting,
+- `crates/appframe/src/db/src/query/render.rs` — the operator-to-SQL table, quoting,
   parenthesization, `Rendered`'s placeholders over `&dyn Bind`.
-- `crates/dbkit/src/query/serde.rs` — the flat serializer and the flat
+- `crates/appframe/src/db/src/query/serde.rs` — the flat serializer and the flat
   deserializer, and `Query::parse`.
-- `crates/dbkit/src/model.rs` — `FilterOperator` with its names and hand-written
+- `crates/appframe/src/db/src/model.rs` — `FilterOperator` with its names and hand-written
   serde, so the annotation name, the JSON suffix and the method name agree.
 - `crates/dbkit-macros/src/derive_columns.rs` — the tag types, one capability
   impl per `query_ops` entry, the handle struct, `columns()` and `query()`.
 - `crates/dbkit-macros/src/derive_value.rs` — `#[derive(DbValue)]`.
 - `crates/dbkit-macros/src/annotations.rs` — the operator-name table the
   annotation is parsed with.
-- `crates/dbkit/tests/query.rs`, `compile.rs` with `ui/`, and `query_live.rs` —
+- `crates/appframe/src/db/tests/query.rs`, `compile.rs` with `ui/`, and `query_live.rs` —
   as below.
 
 ## Tests
 
-`crates/dbkit/tests/query.rs`, no database:
+`crates/appframe/src/db/tests/query.rs`, no database:
 
 - Every worked example in this document: the Rust call, the SQL, and — where
   the example has one — the JSON, both as the payload that parses into the same
@@ -1870,7 +1870,7 @@ projection decodes into the select type instead.
   reports the column list, and a repeated name is one column.
 - `A AND B AND (C OR (D AND E AND F))` from both faces, and each face's output
   parses into the other.
-- `crates/dbkit/tests/select.rs` pins the select struct: every column is a
+- `crates/appframe/src/db/tests/select.rs` pins the select struct: every column is a
   `Selected`, `Absent` is omitted from the JSON, a selected `NULL` writes `null`
   and is distinct from an unselected column, a row round-trips, and a flattened
   field nests and skips itself when empty.
@@ -1895,12 +1895,12 @@ projection decodes into the select type instead.
 - A fragment model is rejected by `render()`, and a flattened handle builds a
   filter whose column is the parent's.
 
-`crates/dbkit/tests/compile.rs` with `tests/ui/`, five cases asserting `E0599`:
+`crates/appframe/src/db/tests/compile.rs` with `tests/ui/`, five cases asserting `E0599`:
 `like` on an integer column, `between` on a column that does not declare it,
 `eq` on an array column, a `&str` argument to an integer column, and `desc` on a
 column without `#[db(orderable)]`.
 
-Against `pgtest-server`, in `crates/dbkit/tests/query_live.rs`:
+Against `pgtest-server`, in `crates/appframe/src/db/tests/query_live.rs`:
 
 - A filter returns the expected rows, which proves parameter order rather than
   SQL text.
@@ -1928,7 +1928,7 @@ Against `pgtest-server`, in `crates/dbkit/tests/query_live.rs`:
 - Ordering sorts the matched rows, applies before `limit`, breaks ties with the
   next term, and works on a subquery's output columns.
 
-In `crates/dbkit/src/query/value.rs`, unit tests pin the JSON table: every alias
+In `crates/appframe/src/db/src/query/value.rs`, unit tests pin the JSON table: every alias
 sqlx accepts for `String` parses as one, each type name maps to its own type,
 `text[]` parses as one value, `numeric(10,2)` reports `UnsupportedType`, and a
 wrong JSON kind is reported as the column type.

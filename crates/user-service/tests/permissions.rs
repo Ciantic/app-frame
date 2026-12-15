@@ -1,22 +1,22 @@
-use dbkit::Bind;
-use dbkit::DbModel;
-use dbkit::Filter;
-use dbkit::TenantRow;
-use httpkit::ApiError;
-use httpkit::ApiResult;
-use httpkit::Auth;
-use httpkit::Authenticator;
-use httpkit::QueryAuthorizer;
-use httpkit::RouteMeta;
-use httpkit::Router;
-use httpkit::Stateful;
-use httpkit::WithCtx;
-use httpkit::authenticate;
-use httpkit::http::BoxFuture;
-use httpkit::http::Request;
-use httpkit::http::StatusCode;
-use httpkit::http::header;
-use httpkit::http_route;
+use appframe::crud::QueryAuthorizer;
+use appframe::db::Bind;
+use appframe::db::DbModel;
+use appframe::db::Filter;
+use appframe::db::TenantRow;
+use appframe::http::ApiError;
+use appframe::http::ApiResult;
+use appframe::http::Authenticator;
+use appframe::http::BoxFuture;
+use appframe::http::Request;
+use appframe::http::RouteMeta;
+use appframe::http::Router;
+use appframe::http::StatusCode;
+use appframe::http::authenticate;
+use appframe::http::header;
+use appframe::http::http_route;
+use appframe::state::Auth;
+use appframe::state::Stateful;
+use appframe::state::WithCtx;
 use serde::Deserialize;
 use serde::Serialize;
 use user_service::OwnerTenantIds;
@@ -36,7 +36,7 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, dbkit::DbQuery)]
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -139,7 +139,7 @@ fn every_tenant_must_be_allowed() {
     let error = authorize_query(
         &session,
         &query,
-        &dbkit::QueryGraph::new(),
+        &appframe::db::QueryGraph::new(),
         Some("tenant_id"),
         "widget",
         "read",
@@ -158,7 +158,7 @@ fn a_query_without_a_tenant_filter_uses_global_permission() {
         authorize_query(
             &session,
             &query,
-            &dbkit::QueryGraph::new(),
+            &appframe::db::QueryGraph::new(),
             Some("tenant_id"),
             "widget",
             "read",
@@ -221,8 +221,8 @@ fn rows_inside_the_session_tenant_are_allowed() {
     serde::Serialize,
     serde::Deserialize,
     sqlx::FromRow,
-    dbkit::DbModel,
-    dbkit::DbQuery,
+    appframe::db::DbModel,
+    appframe::db::DbQuery,
 )]
 #[db(table = "gadget")]
 #[db(query_permission("gadget:custom_read"))]
@@ -262,13 +262,17 @@ impl TenantSession for ScopedSession {
 
 #[test]
 fn include_aware_permissions_enforce_target_model_permissions() {
-    const GADGET_REL: dbkit::Relation<Widget, Gadget> =
-        dbkit::Relation::new("gadgets", dbkit::Cardinality::Many, &["id"], &["widget_id"]);
-    let graph = dbkit::QueryGraph::new().with_relation(GADGET_REL);
-    let query = dbkit::Query::<Widget>::parse_with(
+    const GADGET_REL: appframe::db::Relation<Widget, Gadget> = appframe::db::Relation::new(
+        "gadgets",
+        appframe::db::Cardinality::Many,
+        &["id"],
+        &["widget_id"],
+    );
+    let graph = appframe::db::QueryGraph::new().with_relation(GADGET_REL);
+    let query = appframe::db::Query::<Widget>::parse_with(
         r#"{"filters":{"tenant_id":"00000000-0000-0000-0000-000000000001"},"include":{"gadgets":{}}}"#,
         &graph,
-        &dbkit::QueryLimits::default(),
+        &appframe::db::QueryLimits::default(),
     )
     .unwrap();
 
@@ -478,7 +482,7 @@ fn tenant_auth_updates_query_route_metadata() {
     let mut meta = RouteMeta::default();
     <TenantAuth<ScopedSession> as QueryAuthorizer<AppState, Widget>>::update_meta(
         &mut meta,
-        &dbkit::QueryGraph::new(),
+        &appframe::db::QueryGraph::new(),
     );
     assert_eq!(meta.tenant_permissions, vec!["widget:read"]);
 }
