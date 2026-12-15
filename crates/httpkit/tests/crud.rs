@@ -4,19 +4,26 @@ use dbkit::DbMerge;
 use dbkit::DbModel;
 use dbkit::DbPatch;
 use dbkit::DbQuery;
-use httpkit::AllowAll;
+use dbkit::Deletable;
+use dbkit::Insertable;
+use dbkit::Mergeable;
+use dbkit::Patchable;
+use dbkit::QueryGraph;
 use httpkit::ApiError;
 use httpkit::ApiResult;
 use httpkit::Auth;
 use httpkit::Authenticator;
-use httpkit::Crud;
+use httpkit::DeleteAuthorizer;
+use httpkit::InsertAuthorizer;
+use httpkit::MergeAuthorizer;
+use httpkit::PatchAuthorizer;
 use httpkit::Permission;
 use httpkit::QueryAuthContext;
 use httpkit::QueryAuthorizer;
 use httpkit::RouteMeta;
 use httpkit::Router;
-use httpkit::RowAuthorizer;
 use httpkit::Session;
+use httpkit::SessionAuth;
 use httpkit::SetState;
 use httpkit::Stateful;
 use httpkit::WithCtx;
@@ -29,14 +36,14 @@ use httpkit::http::header;
 use httpkit::insert_route;
 use httpkit::merge_route;
 use httpkit::patch_route;
+use httpkit::public_insert_route;
+use httpkit::public_merge_route;
+use httpkit::public_query_route;
 use httpkit::query_route;
 use pgtest_server::PgtestServer;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::AssertSqlSafe;
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 #[derive(
@@ -90,7 +97,7 @@ struct TestState {
     db: dbkit::Db,
 }
 
-#[derive(Clone)]
+#[derive(Clone, SessionAuth)]
 struct TestSession {
     allow: bool,
 }
@@ -134,14 +141,16 @@ fn state() -> TestState {
     }
 }
 
+type SessionState = WithCtx<Auth<TestSession>, TestState>;
+
 #[tokio::test]
 async fn the_full_router_builds_with_metadata() {
-    let router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
-        .add_route(query_route::<Widget>("/widgets").permission("widget", "read"))
-        .add_route(insert_route::<Widget>("/widgets").permission("widget", "create"))
-        .add_route(patch_route::<Widget>("/widgets").permission("widget", "patch"))
-        .add_route(merge_route::<Widget>("/widgets").permission("widget", "merge"))
-        .add_route(delete_route::<Widget>("/widgets").permission("widget", "delete"))
+    let router = Router::<SessionState>::new()
+        .add_route(query_route::<Widget>("/widgets"))
+        .add_route(insert_route::<Widget>("/widgets"))
+        .add_route(patch_route::<Widget>("/widgets"))
+        .add_route(merge_route::<Widget>("/widgets"))
+        .add_route(delete_route::<Widget>("/widgets"))
         .with_middleware(authenticate(HeaderAuth));
 
     assert_eq!(router.routes().len(), 5);
@@ -449,78 +458,92 @@ impl Authenticator<TestState> for PlainActorAuth {
     }
 }
 
-#[derive(Clone)]
-struct CountingPolicy {
-    calls: Arc<AtomicUsize>,
-}
+type PlainActorState = WithCtx<Auth<PlainActor>, TestState>;
 
-impl<S, M> QueryAuthorizer<S, M> for CountingPolicy
-where
-    M: dbkit::Queryable,
-    S: Sync,
-{
+impl QueryAuthorizer<PlainActorState, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a S,
-        _ctx: QueryAuthContext<'a, M>,
+        _state: &'a PlainActorState,
+        _ctx: QueryAuthContext<'a, Widget>,
     ) -> BoxFuture<'a, ApiResult<()>> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Err(ApiError::Forbidden) })
     }
 
-    fn update_meta(
-        &self,
-        meta: &mut RouteMeta,
-        _tenant_column: Option<&'static str>,
-        scope: &'static str,
-        action: &'static str,
-    ) {
-        meta.add_permission(format!("custom:{scope}:{action}"));
+    fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
+        meta.add_permission("custom:widget:read".to_owned());
     }
 }
 
-impl<S: Sync, R: Sync> RowAuthorizer<S, R> for CountingPolicy {
+impl InsertAuthorizer<PlainActorState, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a S,
-        _entries: &'a [R],
-        _scope: &'static str,
-        _action: &'static str,
+        _state: &'a PlainActorState,
+        _entries: &'a [<Widget as Insertable>::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Err(ApiError::Forbidden) })
     }
 
-    fn update_meta(
-        &self,
-        meta: &mut RouteMeta,
-        _has_tenant: bool,
-        scope: &'static str,
-        action: &'static str,
-    ) {
-        meta.add_permission(format!("custom:{scope}:{action}"));
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("custom:widget:create".to_owned());
+    }
+}
+
+impl PatchAuthorizer<PlainActorState, Widget> for PlainActor {
+    fn authorize<'a>(
+        &'a self,
+        _state: &'a PlainActorState,
+        _entries: &'a [<Widget as Patchable>::Patch],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Err(ApiError::Forbidden) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("custom:widget:patch".to_owned());
+    }
+}
+
+impl MergeAuthorizer<PlainActorState, Widget> for PlainActor {
+    fn authorize<'a>(
+        &'a self,
+        _state: &'a PlainActorState,
+        _entries: &'a [<Widget as Mergeable>::Merge],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Err(ApiError::Forbidden) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("custom:widget:merge".to_owned());
+    }
+}
+
+impl DeleteAuthorizer<PlainActorState, Widget> for PlainActor {
+    fn authorize<'a>(
+        &'a self,
+        _state: &'a PlainActorState,
+        _entries: &'a [<Widget as Deletable>::DeleteKey],
+    ) -> BoxFuture<'a, ApiResult<()>> {
+        Box::pin(async { Err(ApiError::Forbidden) })
+    }
+
+    fn update_meta(meta: &mut RouteMeta) {
+        meta.add_permission("custom:widget:delete".to_owned());
     }
 }
 
 #[test]
 fn custom_authorizers_work_without_has_session_and_control_route_meta() {
-    let policy = CountingPolicy {
-        calls: Arc::new(AtomicUsize::new(0)),
-    };
-    let crud = Crud::new(policy);
-
-    let router =
-        Router::<WithCtx<Auth<PlainActor>, TestState>>::new()
-            .add_route(crud.query::<Widget>("/widgets"))
-            .add_route(crud.insert::<Widget>("/widgets"))
-            .add_route(crud.patch::<Widget>("/widgets"))
-            .add_route(crud.merge::<Widget>("/widgets"))
-            .add_route(crud.delete::<Widget>("/widgets"))
-            .add_route(query_route::<Widget>("/open").authorizer(AllowAll))
-            .add_route(merge_route::<Widget>("/fn-merge").authorize(
-                |_state: &WithCtx<Auth<PlainActor>, TestState>, _entries| async { Ok(()) },
-            ))
-            .with_middleware(authenticate(PlainActorAuth));
+    let router = Router::<PlainActorState>::new()
+        .add_route(query_route::<Widget>("/widgets"))
+        .add_route(insert_route::<Widget>("/widgets"))
+        .add_route(patch_route::<Widget>("/widgets"))
+        .add_route(merge_route::<Widget>("/widgets"))
+        .add_route(delete_route::<Widget>("/widgets"))
+        .add_route(public_query_route::<Widget>("/open"))
+        .add_route(
+            public_merge_route::<Widget>("/fn-merge")
+                .authorize(|_state: &PlainActorState, _entries| async { Ok(()) }),
+        )
+        .with_middleware(authenticate(PlainActorAuth));
 
     assert_eq!(
         router.routes()[0].metadata.permissions,
@@ -556,15 +579,11 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
     let state = TestState { db };
     let tenant_a = Uuid::from_u128(10);
     let tenant_b = Uuid::from_u128(20);
-    let policy = CountingPolicy {
-        calls: Arc::new(AtomicUsize::new(0)),
-    };
-    let crud = Crud::new(policy.clone());
 
-    let router = Router::<WithCtx<Auth<PlainActor>, TestState>>::new()
-        .add_route(crud.insert::<Widget>("/widgets").authorizer(AllowAll))
-        .add_route(crud.merge::<Widget>("/widgets").authorize(
-            |_state: &WithCtx<Auth<PlainActor>, TestState>, entries| {
+    let router = Router::<PlainActorState>::new()
+        .add_route(public_insert_route::<Widget>("/widgets"))
+        .add_route(public_merge_route::<Widget>("/widgets").authorize(
+            |_state: &PlainActorState, entries| {
                 let deny = entries.iter().any(|e| e.name == "blocked");
                 async move {
                     if deny {
@@ -575,8 +594,8 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
                 }
             },
         ))
-        .add_route(query_route::<Widget>("/widgets").authorize(
-            |state: &WithCtx<Auth<PlainActor>, TestState>, query| {
+        .add_route(public_query_route::<Widget>("/widgets").authorize(
+            |state: &PlainActorState, query| {
                 query.push_filter(Widget::columns().tenant_id.eq(state.ctx.0.tenant));
                 async { Ok(()) }
             },
@@ -627,5 +646,4 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&scoped_query.body).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "A");
-    assert_eq!(policy.calls.load(Ordering::Relaxed), 0);
 }

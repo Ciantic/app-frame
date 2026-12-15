@@ -1,28 +1,25 @@
 use crate::auth::UserSession;
 use crate::models::Building;
-use crate::models::BuildingDelete;
 use crate::models::BuildingId;
-use crate::models::BuildingInsert;
-use crate::models::BuildingPatch;
 use crate::models::Estate;
-use crate::models::EstateDelete;
 use crate::models::EstateId;
-use crate::models::EstatePatch;
 use crate::router::RequestState;
 use dbkit::Db;
+use dbkit::Deletable;
+use dbkit::Insertable;
+use dbkit::Patchable;
 use httpkit::ApiError;
 use httpkit::ApiResult;
+use httpkit::DeleteAuthorizer;
 use httpkit::FromState;
+use httpkit::InsertAuthorizer;
+use httpkit::PatchAuthorizer;
 use httpkit::QueryAuthContext;
 use httpkit::QueryAuthorizer;
-use httpkit::RowAuthorizer;
 use httpkit::filter_values;
 use httpkit::http::BoxFuture;
 use std::collections::HashSet;
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MembershipPolicy;
 
 async fn require_estate_members(
     db: &Db,
@@ -128,7 +125,7 @@ async fn accessible_building_ids(db: &Db, user_id: Uuid) -> ApiResult<Vec<Buildi
     Ok(ids.into_iter().map(BuildingId).collect())
 }
 
-impl QueryAuthorizer<RequestState, Estate> for MembershipPolicy {
+impl QueryAuthorizer<RequestState, Estate> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
@@ -136,13 +133,12 @@ impl QueryAuthorizer<RequestState, Estate> for MembershipPolicy {
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
 
             if let Some(ids) = filter_values::<Uuid>(ctx.query.filter_nodes(), "id")? {
-                return require_estate_members(db, session.user_id, ids).await;
+                return require_estate_members(db, self.user_id, ids).await;
             }
 
-            let allowed = member_estate_ids(db, session.user_id).await?;
+            let allowed = member_estate_ids(db, self.user_id).await?;
             let filter = if allowed.is_empty() {
                 Estate::columns().id.eq(EstateId(Uuid::nil()))
             } else {
@@ -154,41 +150,33 @@ impl QueryAuthorizer<RequestState, Estate> for MembershipPolicy {
     }
 }
 
-impl RowAuthorizer<RequestState, EstatePatch> for MembershipPolicy {
+impl PatchAuthorizer<RequestState, Estate> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
-        entries: &'a [EstatePatch],
-        _scope: &'static str,
-        _action: &'static str,
+        entries: &'a [<Estate as Patchable>::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
-            require_estate_members(db, session.user_id, entries.iter().map(|entry| entry.id.0))
-                .await
+            require_estate_members(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }
 }
 
-impl RowAuthorizer<RequestState, EstateDelete> for MembershipPolicy {
+impl DeleteAuthorizer<RequestState, Estate> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
-        entries: &'a [EstateDelete],
-        _scope: &'static str,
-        _action: &'static str,
+        entries: &'a [<Estate as Deletable>::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
-            require_estate_members(db, session.user_id, entries.iter().map(|entry| entry.id.0))
-                .await
+            require_estate_members(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }
 }
 
-impl QueryAuthorizer<RequestState, Building> for MembershipPolicy {
+impl QueryAuthorizer<RequestState, Building> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
@@ -196,14 +184,13 @@ impl QueryAuthorizer<RequestState, Building> for MembershipPolicy {
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
 
             if let Some(estate_ids) = filter_values::<Uuid>(ctx.query.filter_nodes(), "estate_id")?
             {
-                return require_estate_members(db, session.user_id, estate_ids).await;
+                return require_estate_members(db, self.user_id, estate_ids).await;
             }
 
-            let allowed = accessible_building_ids(db, session.user_id).await?;
+            let allowed = accessible_building_ids(db, self.user_id).await?;
             let filter = if allowed.is_empty() {
                 Building::columns().id.eq(BuildingId(Uuid::nil()))
             } else {
@@ -215,20 +202,17 @@ impl QueryAuthorizer<RequestState, Building> for MembershipPolicy {
     }
 }
 
-impl RowAuthorizer<RequestState, BuildingInsert> for MembershipPolicy {
+impl InsertAuthorizer<RequestState, Building> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
-        entries: &'a [BuildingInsert],
-        _scope: &'static str,
-        _action: &'static str,
+        entries: &'a [<Building as Insertable>::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
             require_estate_members(
                 db,
-                session.user_id,
+                self.user_id,
                 entries.iter().map(|entry| entry.estate_id.0),
             )
             .await
@@ -236,22 +220,19 @@ impl RowAuthorizer<RequestState, BuildingInsert> for MembershipPolicy {
     }
 }
 
-impl RowAuthorizer<RequestState, BuildingPatch> for MembershipPolicy {
+impl PatchAuthorizer<RequestState, Building> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
-        entries: &'a [BuildingPatch],
-        _scope: &'static str,
-        _action: &'static str,
+        entries: &'a [<Building as Patchable>::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
-            require_building_access(db, session.user_id, entries.iter().map(|entry| entry.id.0))
+            require_building_access(db, self.user_id, entries.iter().map(|entry| entry.id.0))
                 .await?;
             require_estate_members(
                 db,
-                session.user_id,
+                self.user_id,
                 entries
                     .iter()
                     .filter_map(|entry| entry.estate_id.as_set().map(|id| id.0)),
@@ -261,19 +242,15 @@ impl RowAuthorizer<RequestState, BuildingPatch> for MembershipPolicy {
     }
 }
 
-impl RowAuthorizer<RequestState, BuildingDelete> for MembershipPolicy {
+impl DeleteAuthorizer<RequestState, Building> for UserSession {
     fn authorize<'a>(
         &'a self,
         state: &'a RequestState,
-        entries: &'a [BuildingDelete],
-        _scope: &'static str,
-        _action: &'static str,
+        entries: &'a [<Building as Deletable>::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
             let db: &Db = FromState::from_state(state);
-            let session: &UserSession = FromState::from_state(state);
-            require_building_access(db, session.user_id, entries.iter().map(|entry| entry.id.0))
-                .await
+            require_building_access(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }
 }

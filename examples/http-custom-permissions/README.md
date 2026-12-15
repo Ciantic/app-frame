@@ -1,13 +1,14 @@
 # HTTP custom permissions
 
 Demonstrates plugging a custom, asynchronous permission system into `httpkit`
-CRUD routes via `Crud<A>`, `QueryAuthorizer`, `RowAuthorizer`, and `AllowAll`.
+CRUD routes via `QueryAuthorizer`, `InsertAuthorizer`, `PatchAuthorizer`,
+`DeleteAuthorizer`, and `public_insert_route`.
 
-`MembershipPolicy` implements `QueryAuthorizer` and `RowAuthorizer` for `Estate`
-and `Building` using `FromState` to extract `Db` and `UserSession` without
-implementing `httpkit::Session` or declaring fake `#[db(tenant)]` columns:
+`UserSession` implements those authorizer traits for `Estate` and `Building`
+using `FromState` to extract `Db` without implementing
+`httpkit::Session` or declaring fake `#[db(tenant)]` columns:
 
-- `estate` insert uses `.authorizer(AllowAll)` so any authenticated user can create an estate.
+- `estate` insert uses `public_insert_route::<Estate>` so any authenticated user can create an estate.
 - Unfiltered `GET /api/estates` and `GET /api/buildings` scope the `Query` to
   estates or buildings the user can access (`estate_member` or `building_member`).
 - Explicit `id` filters on `/api/estates` and `estate_id` filters on

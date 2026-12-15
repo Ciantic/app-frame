@@ -15,6 +15,7 @@ use httpkit::Auth;
 use httpkit::Authenticator;
 use httpkit::Router;
 use httpkit::Session;
+use httpkit::SessionAuth;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 use httpkit::authenticate;
@@ -92,7 +93,7 @@ struct TestState {
     db: Db,
 }
 
-#[derive(Clone)]
+#[derive(Clone, SessionAuth)]
 struct DummySession;
 
 impl Session for DummySession {

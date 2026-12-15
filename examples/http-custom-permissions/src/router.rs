@@ -2,15 +2,17 @@ use crate::auth::HeaderAuthenticator;
 use crate::auth::UserSession;
 use crate::models::Building;
 use crate::models::Estate;
-use crate::permissions::MembershipPolicy;
 use dbkit::Db;
-use httpkit::AllowAll;
 use httpkit::Auth;
-use httpkit::Crud;
 use httpkit::Router;
 use httpkit::Stateful;
 use httpkit::WithCtx;
 use httpkit::authenticate;
+use httpkit::delete_route;
+use httpkit::insert_route;
+use httpkit::patch_route;
+use httpkit::public_insert_route;
+use httpkit::query_route;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
@@ -20,16 +22,14 @@ pub struct AppState {
 pub type RequestState = WithCtx<Auth<UserSession>, AppState>;
 
 pub fn build_router() -> Router<AppState> {
-    let crud = Crud::new(MembershipPolicy);
-
     Router::<RequestState>::new()
-        .add_route(crud.query::<Estate>("/api/estates"))
-        .add_route(crud.insert::<Estate>("/api/estates").authorizer(AllowAll))
-        .add_route(crud.patch::<Estate>("/api/estates"))
-        .add_route(crud.delete::<Estate>("/api/estates"))
-        .add_route(crud.query::<Building>("/api/buildings"))
-        .add_route(crud.insert::<Building>("/api/buildings"))
-        .add_route(crud.patch::<Building>("/api/buildings"))
-        .add_route(crud.delete::<Building>("/api/buildings"))
+        .add_route(query_route::<Estate>("/api/estates"))
+        .add_route(public_insert_route::<Estate>("/api/estates"))
+        .add_route(patch_route::<Estate>("/api/estates"))
+        .add_route(delete_route::<Estate>("/api/estates"))
+        .add_route(query_route::<Building>("/api/buildings"))
+        .add_route(insert_route::<Building>("/api/buildings"))
+        .add_route(patch_route::<Building>("/api/buildings"))
+        .add_route(delete_route::<Building>("/api/buildings"))
         .with_middleware(authenticate(HeaderAuthenticator))
 }

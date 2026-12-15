@@ -103,3 +103,26 @@ impl<I, S: HasSession> HasSession for WithCtx<crate::Validated<I>, S> {
         self.inner.session()
     }
 }
+
+/// Proof that state `S` carries an authenticated value `Auth<Self::Auth>`.
+pub trait HasAuth {
+    type Auth;
+
+    fn auth(&self) -> &Self::Auth;
+}
+
+impl<Sess, S> HasAuth for WithCtx<Auth<Sess>, S> {
+    type Auth = Sess;
+
+    fn auth(&self) -> &Self::Auth {
+        &self.ctx.0
+    }
+}
+
+impl<I, S: HasAuth> HasAuth for WithCtx<crate::Validated<I>, S> {
+    type Auth = S::Auth;
+
+    fn auth(&self) -> &Self::Auth {
+        self.inner.auth()
+    }
+}

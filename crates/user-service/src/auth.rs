@@ -13,7 +13,7 @@ use sha2::Sha256;
 /// The cookie that carries the raw session token; a bearer token is the fallback.
 pub const SESSION_COOKIE: &str = "session";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, httpkit::SessionAuth)]
 pub struct CurrentSession(pub UserSession);
 
 impl httpkit::Session for CurrentSession {

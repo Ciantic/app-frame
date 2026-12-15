@@ -2,9 +2,11 @@
 
 use crate::ApiError;
 use crate::ApiResult;
+use crate::RouteMeta;
 use dbkit::Combinator;
 use dbkit::FilterOperator;
 use dbkit::Meta;
+use dbkit::Model;
 use dbkit::Operand;
 use dbkit::Query;
 use dbkit::QueryGraph;
@@ -308,4 +310,52 @@ where
     }
 
     Ok(())
+}
+
+/// Returns the default permission scope for model `M` from its table name or `"resource"`.
+pub fn default_scope<M: Model>() -> &'static str {
+    M::meta()
+        .table()
+        .map(|table| table.table)
+        .unwrap_or("resource")
+}
+
+/// Declares `QueryAuthorizer` permission metadata on `meta` for `Session`-backed models.
+pub fn add_query_permission_meta<M: Queryable>(
+    meta: &mut RouteMeta,
+    tenant_column: Option<&'static str>,
+    scope: &'static str,
+    action: &'static str,
+) {
+    if M::meta().query_permissions().is_empty() {
+        let perm = format!("{scope}:{action}");
+        if tenant_column.is_some() {
+            meta.add_tenant_permission(perm);
+        } else {
+            meta.add_permission(perm);
+        }
+    } else {
+        for perm in M::meta().query_permissions() {
+            if tenant_column.is_some() {
+                meta.add_tenant_permission((*perm).to_owned());
+            } else {
+                meta.add_permission((*perm).to_owned());
+            }
+        }
+    }
+}
+
+/// Declares row mutation permission metadata on `meta` for `Session`-backed models.
+pub fn add_row_permission_meta(
+    meta: &mut RouteMeta,
+    has_tenant: bool,
+    scope: &'static str,
+    action: &'static str,
+) {
+    let perm = format!("{scope}:{action}");
+    if has_tenant {
+        meta.add_tenant_permission(perm);
+    } else {
+        meta.add_permission(perm);
+    }
 }

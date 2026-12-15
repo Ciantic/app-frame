@@ -1,5 +1,6 @@
-//! Proc macros for `httpkit`: `#[derive(Stateful)]` and `#[http_route(...)]`.
+//! Proc macros for `httpkit`: `#[derive(Stateful)]`, `#[derive(SessionAuth)]`, and `#[http_route(...)]`.
 
+mod derive_session_auth;
 mod derive_stateful;
 mod http_route;
 
@@ -13,6 +14,16 @@ pub fn derive_stateful(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
     match derive_stateful::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+#[proc_macro_derive(SessionAuth)]
+pub fn derive_session_auth(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match derive_session_auth::expand(&input) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

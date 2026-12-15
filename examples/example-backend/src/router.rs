@@ -23,13 +23,15 @@ pub struct AppState {
     pub db: Db,
 }
 
+type RequestState = WithCtx<Auth<DevSession>, AppState>;
+
 #[http_route(text, get, "/health", not_batchable)]
 pub fn health() -> &'static str {
     "ok"
 }
 
 pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
-    Router::<WithCtx<Auth<DevSession>, AppState>>::new()
+    Router::<RequestState>::new()
         .add_route(query_route::<Invoice>("/api/invoices"))
         .add_route(query_route::<Customer>("/api/customers"))
         .add_route(query_route::<InvoiceRow>("/api/invoice-rows"))

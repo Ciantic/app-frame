@@ -3,6 +3,7 @@ use httpkit::ApiError;
 use httpkit::Authenticator;
 use httpkit::Permission;
 use httpkit::Session;
+use httpkit::SessionAuth;
 use httpkit::http::BoxFuture;
 use httpkit::http::HeaderName;
 use httpkit::http::Request;
@@ -12,7 +13,7 @@ use user_service::db::models::tenant::TenantId;
 
 static X_USER: HeaderName = HeaderName::from_static("x-user");
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, SessionAuth)]
 pub struct DevSession {
     pub user: String,
     pub global_permissions: Vec<(String, String)>,
