@@ -123,6 +123,22 @@ fn route_functions_remain_directly_callable() {
     assert_eq!(health(), "ok");
 }
 
+#[test]
+fn default_operation_ids_are_camel_case() {
+    let router = Router::<WithCtx<Auth<UserSession>, AppState>>::new()
+        .add_route(get_item::route())
+        .add_route(send_invoices::route());
+
+    let spec = ApiSpec::from_router(&router).unwrap();
+    assert_eq!(
+        spec.routes
+            .iter()
+            .map(|route| route.metadata.operation_id.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("getItem"), Some("sendInvoices")]
+    );
+}
+
 #[tokio::test]
 async fn dispatches_bare_params_deps_path_query_and_permissions() {
     let state = AppState {

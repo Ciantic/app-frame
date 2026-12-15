@@ -186,7 +186,7 @@ async fn admin_only() -> &'static str {
     "secret"
 }
 
-#[ws_route("adminStream")]
+#[ws_route]
 async fn admin_stream() -> impl Stream<Item = serde_json::Value> + Send + 'static {
     futures_util::stream::iter(vec![json!({ "ok": true })])
 }
@@ -366,7 +366,7 @@ async fn auth_and_guards_apply_to_both_rpc_and_stream_routes() {
     let (mut ws_unauth, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
     ws_unauth
         .send(Message::Text(
-            json!({ "kind": "request", "id": "r1", "operationId": "admin_only" })
+            json!({ "kind": "request", "id": "r1", "operationId": "adminOnly" })
                 .to_string()
                 .into(),
         ))
@@ -410,7 +410,7 @@ async fn auth_and_guards_apply_to_both_rpc_and_stream_routes() {
     let (mut ws_admin, _) = connect_async(req).await.unwrap();
     ws_admin
         .send(Message::Text(
-            json!({ "kind": "request", "id": "r1", "operationId": "admin_only" })
+            json!({ "kind": "request", "id": "r1", "operationId": "adminOnly" })
                 .to_string()
                 .into(),
         ))

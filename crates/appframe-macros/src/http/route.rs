@@ -179,6 +179,22 @@ enum ParamKind {
     Body,
 }
 
+pub(crate) fn default_operation_id(fn_ident: &syn::Ident) -> LitStr {
+    let mut id = String::new();
+    let mut capitalize_next = false;
+    for ch in fn_ident.to_string().chars() {
+        if ch == '_' {
+            capitalize_next = !id.is_empty();
+        } else if capitalize_next {
+            id.extend(ch.to_uppercase());
+            capitalize_next = false;
+        } else {
+            id.push(ch);
+        }
+    }
+    LitStr::new(&id, fn_ident.span())
+}
+
 pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
     let args = syn::parse2::<RouteArgs>(args)?;
     let guards = take_route_guards(&mut func)?;
@@ -332,7 +348,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
     let path_lit = &args.path;
     let op_id = args
         .operation_id
-        .unwrap_or_else(|| LitStr::new(&fn_ident.to_string(), fn_ident.span()));
+        .unwrap_or_else(|| default_operation_id(fn_ident));
     let batchable = !args.not_batchable;
     let transactional = args.transactional;
     let ws_rpc = !args.no_ws;

@@ -1,5 +1,6 @@
 //! `#[ws_route(...)]` attribute macro: preserves the function and emits `<fn_name>::route()`.
 
+use crate::http::route::default_operation_id;
 use crate::http::route::take_route_guards;
 use proc_macro2::TokenStream;
 use quote::format_ident;
@@ -205,7 +206,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
 
     let op_id = args
         .operation_id
-        .unwrap_or_else(|| LitStr::new(&fn_ident.to_string(), fn_ident.span()));
+        .unwrap_or_else(|| default_operation_id(fn_ident));
     let stream_kind = if args.bidirectional {
         quote!(::appframe::api::StreamKind::Bidirectional)
     } else {
