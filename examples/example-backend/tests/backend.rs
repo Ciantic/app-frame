@@ -297,3 +297,122 @@ async fn send_invoice_route_checks_tenant_permission() {
         .await;
     assert_eq!(bob_forbidden.status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn ws_clock_and_crud_query() {
+    use futures_util::SinkExt;
+    use futures_util::StreamExt;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+    let ids = mockdata::setup_db(&db).await.unwrap();
+    let router = build_router(dev_authenticator(ids.tenant_id));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = appframe::ws::serve(
+            &router,
+            AppState { db },
+            listener,
+            "/ws",
+            appframe::ws::WsConfig::default(),
+        )
+        .await;
+    });
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("x-user", HeaderValue::from_static("alice"));
+    let (mut ws, _) = connect_async(req).await.unwrap();
+
+    // 1. Call CRUD queryInvoice over WebSocket using JSON body fallback.
+    ws.send(Message::Text(
+        serde_json::json!({
+            "kind": "request",
+            "id": "q1",
+            "operationId": "queryInvoice",
+            "body": { "limit": 5 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let rpc_res: Value = loop {
+        if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+            break serde_json::from_str(&text).unwrap();
+        }
+    };
+    assert_eq!(rpc_res["kind"], "response");
+    assert_eq!(rpc_res["id"], "q1");
+    assert_eq!(rpc_res["status"], 200);
+    assert_eq!(rpc_res["body"].as_array().unwrap().len(), 3);
+
+    // 2. Verify `no_ws` route returns 404 over WebSocket.
+    ws.send(Message::Text(
+        serde_json::json!({
+            "kind": "request",
+            "id": "h1",
+            "operationId": "health"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let health_res: Value = loop {
+        if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+            break serde_json::from_str(&text).unwrap();
+        }
+    };
+    assert_eq!(health_res["status"], 404);
+
+    // 3. Subscribe to pure `clock` stream, receive one tick, then unsubscribe.
+    ws.send(Message::Text(
+        serde_json::json!({
+            "kind": "subscribe",
+            "id": "s1",
+            "operationId": "clock"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let subscribed: Value = loop {
+        if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+            break serde_json::from_str(&text).unwrap();
+        }
+    };
+    assert_eq!(
+        subscribed,
+        serde_json::json!({ "kind": "subscribed", "id": "s1" })
+    );
+
+    let tick: Value = loop {
+        if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+            break serde_json::from_str(&text).unwrap();
+        }
+    };
+    assert_eq!(tick["kind"], "event");
+    assert_eq!(tick["id"], "s1");
+    assert!(tick["data"]["now"].as_str().is_some());
+
+    ws.send(Message::Text(
+        serde_json::json!({ "kind": "unsubscribe", "id": "s1" })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    server.abort();
+}

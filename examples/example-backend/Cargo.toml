@@ -10,7 +10,8 @@ path = "example-queries.rs"
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
-appframe = { path = "../../crates/appframe" }
+futures-core.workspace = true
+appframe = { path = "../../crates/appframe", features = ["ws"] }
 invoice-service = { path = "../invoice-service" }
 pgtest-server = { path = "../../crates/pgtest-server" }
 rust_decimal.workspace = true
@@ -22,5 +23,7 @@ user-service = { path = "../../crates/user-service" }
 uuid.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
+tokio-tungstenite.workspace = true

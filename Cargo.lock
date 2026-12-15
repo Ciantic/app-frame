@@ -519,6 +519,8 @@ dependencies = [
  "appframe",
  "chrono",
  "clap",
+ "futures-core",
+ "futures-util",
  "invoice-service",
  "pgtest-server",
  "rust_decimal",
@@ -527,6 +529,7 @@ dependencies = [
  "serde_urlencoded",
  "sqlx",
  "tokio",
+ "tokio-tungstenite",
  "user-service",
  "uuid",
 ]

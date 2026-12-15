@@ -3,6 +3,7 @@ use crate::auth::DevSession;
 use appframe::api::Router;
 use appframe::api::authenticate;
 use appframe::api::http_route;
+use appframe::api::ws_route;
 use appframe::crud::delete_route;
 use appframe::crud::insert_route;
 use appframe::crud::merge_route;
@@ -18,6 +19,11 @@ use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::seller::Seller;
 use invoice_service::routes::send_invoice;
+use serde::Serialize;
+use std::pin::Pin;
+use std::task::Context;
+use std::task::Poll;
+use std::time::Duration;
 use user_service::permissions::TenantAuth;
 
 #[derive(Clone, Stateful)]
@@ -27,9 +33,38 @@ pub struct AppState {
 
 type RequestState = WithCtx<Auth<TenantAuth<DevSession>>, AppState>;
 
-#[http_route(text, get, "/health", not_batchable)]
+#[http_route(text, get, "/health", not_batchable, no_ws)]
 pub fn health() -> &'static str {
     "ok"
+}
+
+#[derive(Serialize)]
+pub struct ClockTick {
+    pub now: String,
+}
+
+pub struct ClockStream {
+    interval: tokio::time::Interval,
+}
+
+impl futures_core::Stream for ClockStream {
+    type Item = ClockTick;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.interval.poll_tick(cx) {
+            Poll::Ready(_) => Poll::Ready(Some(ClockTick {
+                now: chrono::Utc::now().to_rfc3339(),
+            })),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+#[ws_route("clock", event = ClockTick)]
+pub fn clock() -> ClockStream {
+    ClockStream {
+        interval: tokio::time::interval(Duration::from_secs(1)),
+    }
 }
 
 pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
@@ -58,6 +93,7 @@ pub fn build_router(auth: DevHeaderAuthenticator) -> Router<AppState> {
         .add_route(delete_route::<InvoiceRow>("/api/invoice-rows"))
         .add_route(delete_route::<Seller>("/api/sellers"))
         .add_route(send_invoice::route())
+        .add_route(clock::route())
         .with_middleware(authenticate(auth))
         .add_route(health::route())
 }

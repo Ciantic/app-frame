@@ -1,5 +1,6 @@
 use appframe::db::Db;
 use appframe::sdk::TsOptions;
+use appframe::ws::WsConfig;
 use clap::Parser;
 use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
@@ -34,6 +35,12 @@ struct Cli {
 
     #[arg(long)]
     serve: bool,
+
+    #[arg(long)]
+    ws: bool,
+
+    #[arg(long)]
+    ws_streams_only: bool,
 
     #[arg(long, env = "LISTEN_ADDR", default_value = "127.0.0.1:3000")]
     addr: String,
@@ -95,6 +102,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/sellers'");
     println!("  curl -H 'X-User: alice' 'http://{addr}/api/customer-invoice-summaries'");
 
-    appframe::http::serve(&router, AppState { db }, listener).await?;
+    if cli.ws || cli.ws_streams_only {
+        let config = if cli.ws_streams_only {
+            WsConfig::streams_only()
+        } else {
+            WsConfig::default()
+        };
+        println!("WebSocket enabled on ws://{addr}/ws");
+        println!("  websocat -H='X-User: alice' ws://{addr}/ws");
+        if !cli.ws_streams_only {
+            println!(
+                "  > {{\"kind\":\"request\",\"id\":\"1\",\"operationId\":\"queryInvoice\",\"body\"\
+                 :{{\"limit\":5}}}}"
+            );
+        }
+        println!("  > {{\"kind\":\"subscribe\",\"id\":\"s1\",\"operationId\":\"clock\"}}");
+        println!("  > {{\"kind\":\"unsubscribe\",\"id\":\"s1\"}}");
+        appframe::ws::serve(&router, AppState { db }, listener, "/ws", config).await?;
+    } else {
+        appframe::http::serve(&router, AppState { db }, listener).await?;
+    }
     Ok(())
 }
