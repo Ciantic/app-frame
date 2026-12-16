@@ -1,6 +1,6 @@
 use crate::db::models::user_session::UserSession;
 use crate::db::primitives::session_token::SessionToken;
-use crate::permissions::TenantAuth;
+use crate::permissions::TenantUserAuth;
 use crate::state::AppState;
 use appframe::api::ApiError;
 use appframe::api::Authenticator;
@@ -14,7 +14,7 @@ use sha2::Sha256;
 /// The cookie that carries the raw session token; a bearer token is the fallback.
 pub const SESSION_COOKIE: &str = "session";
 
-pub type CurrentSession = TenantAuth<UserSession>;
+pub type CurrentSession = TenantUserAuth<UserSession>;
 
 /// Authenticates incoming requests via session cookie or bearer token against PostgreSQL.
 #[derive(Debug, Clone, Copy, Default)]
@@ -44,7 +44,7 @@ impl Authenticator<AppState> for SessionAuthenticator {
                 Some(session)
                     if session.revoked_at.is_none() && session.expires_at > Utc::now() =>
                 {
-                    Ok(TenantAuth(session))
+                    Ok(TenantUserAuth(session))
                 }
                 _ => Err(ApiError::Unauthorized),
             }

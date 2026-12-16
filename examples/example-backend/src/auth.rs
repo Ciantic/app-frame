@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use user_service::db::models::tenant::TenantId;
 use user_service::permissions::Permission;
-use user_service::permissions::TenantAuth;
 use user_service::permissions::TenantSession;
+use user_service::permissions::TenantUserAuth;
 
 static X_USER: HeaderName = HeaderName::from_static("x-user");
 
@@ -40,6 +40,24 @@ impl TenantSession for DevSession {
                         .iter()
                         .any(|(t, s, a)| t == tenant_id && s == scope && a == action)
             }
+            Permission::User { scope, action, .. } => self
+                .global_permissions
+                .iter()
+                .any(|(s, a)| s == scope && a == action),
+            Permission::TenantUser {
+                tenant_id,
+                scope,
+                action,
+                ..
+            } => {
+                self.global_permissions
+                    .iter()
+                    .any(|(s, a)| s == scope && a == action)
+                    || self
+                        .tenant_permissions
+                        .iter()
+                        .any(|(t, s, a)| t == tenant_id && s == scope && a == action)
+            }
         }
     }
 }
@@ -50,7 +68,7 @@ pub struct DevHeaderAuthenticator {
 }
 
 impl Authenticator<AppState> for DevHeaderAuthenticator {
-    type Session = TenantAuth<DevSession>;
+    type Session = TenantUserAuth<DevSession>;
 
     fn authenticate<'a>(
         &'a self,
@@ -62,7 +80,7 @@ impl Authenticator<AppState> for DevHeaderAuthenticator {
             self.users
                 .get(user)
                 .cloned()
-                .map(TenantAuth)
+                .map(TenantUserAuth)
                 .ok_or(ApiError::Unauthorized)
         })
     }

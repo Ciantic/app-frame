@@ -25,14 +25,14 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
-use user_service::permissions::TenantAuth;
+use user_service::permissions::TenantUserAuth;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
     pub db: Db,
 }
 
-type RequestState = WithCtx<Auth<TenantAuth<DevSession>>, AppState>;
+type RequestState = WithCtx<Auth<TenantUserAuth<DevSession>>, AppState>;
 
 #[http_route(text, get, "/health", not_batchable, no_ws)]
 pub fn health() -> &'static str {

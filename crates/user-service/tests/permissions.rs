@@ -22,11 +22,13 @@ use serde::Deserialize;
 use serde::Serialize;
 use user_service::OwnerTenantIds;
 use user_service::db::models::tenant::TenantId;
+use user_service::db::models::user::UserId;
 use user_service::global_permission;
+use user_service::permissions::GuardScope;
 use user_service::permissions::Permission;
-use user_service::permissions::TenantAuth;
 use user_service::permissions::TenantScope;
 use user_service::permissions::TenantSession;
+use user_service::permissions::TenantUserAuth;
 use user_service::permissions::authorize_query;
 use user_service::permissions::authorize_rows;
 use user_service::permissions::tenant_scope;
@@ -72,6 +74,7 @@ impl TenantSession for TestSession {
         match permission {
             Permission::Global { .. } => true,
             Permission::Tenant { tenant_id, .. } => self.tenants.contains(tenant_id),
+            Permission::User { .. } | Permission::TenantUser { .. } => false,
         }
     }
 }
@@ -141,7 +144,7 @@ fn every_tenant_must_be_allowed() {
         &session,
         &query,
         &appframe::db::QueryGraph::new(),
-        Some("tenant_id"),
+        GuardScope::Tenant,
         "widget",
         "read",
     )
@@ -160,7 +163,7 @@ fn a_query_without_a_tenant_filter_uses_global_permission() {
             &session,
             &query,
             &appframe::db::QueryGraph::new(),
-            Some("tenant_id"),
+            GuardScope::Tenant,
             "widget",
             "read",
         )
@@ -192,7 +195,7 @@ fn rows_outside_the_session_tenant_are_forbidden() {
         &[Row {
             tenant_id: Some(tenant(2)),
         }],
-        Some("tenant_id"),
+        GuardScope::Tenant,
         "widget",
         "update",
     )
@@ -209,7 +212,7 @@ fn rows_without_guard_value_require_global_permission() {
     let error = authorize_rows(
         &tenant_only,
         &[Row { tenant_id: None }],
-        Some("tenant_id"),
+        GuardScope::Tenant,
         "widget",
         "update",
     )
@@ -223,7 +226,7 @@ fn rows_without_guard_value_require_global_permission() {
         authorize_rows(
             &global,
             &[Row { tenant_id: None }],
-            Some("tenant_id"),
+            GuardScope::Tenant,
             "widget",
             "update",
         )
@@ -243,7 +246,7 @@ fn rows_inside_the_session_tenant_are_allowed() {
             &[Row {
                 tenant_id: Some(tenant(1)),
             }],
-            Some("tenant_id"),
+            GuardScope::Tenant,
             "widget",
             "update",
         )
@@ -292,6 +295,7 @@ impl TenantSession for ScopedSession {
                 .allowed
                 .iter()
                 .any(|(t, s, a)| t.as_ref() == Some(tenant_id) && s == scope && a == action),
+            Permission::User { .. } | Permission::TenantUser { .. } => false,
         }
     }
 }
@@ -319,7 +323,7 @@ fn include_aware_permissions_enforce_target_model_permissions() {
         &missing_target,
         &query,
         &graph,
-        Some("tenant_id"),
+        GuardScope::Tenant,
         "widget",
         "read",
     )
@@ -337,7 +341,7 @@ fn include_aware_permissions_enforce_target_model_permissions() {
             &allowed,
             &query,
             &graph,
-            Some("tenant_id"),
+            GuardScope::Tenant,
             "widget",
             "read",
         )
@@ -354,7 +358,7 @@ struct AppState {
 struct HeaderAuth;
 
 impl Authenticator<AppState> for HeaderAuth {
-    type Session = TenantAuth<ScopedSession>;
+    type Session = TenantUserAuth<ScopedSession>;
 
     fn authenticate<'a>(
         &'a self,
@@ -372,7 +376,7 @@ impl Authenticator<AppState> for HeaderAuth {
                 Some("empty") => ScopedSession { allowed: vec![] },
                 _ => return Err(ApiError::Unauthorized),
             };
-            Ok(TenantAuth(session))
+            Ok(TenantUserAuth(session))
         })
     }
 }
@@ -412,7 +416,7 @@ async fn create_widget_multi(
     Ok(StatusCode::CREATED)
 }
 
-type RequestState = WithCtx<Auth<TenantAuth<ScopedSession>>, AppState>;
+type RequestState = WithCtx<Auth<TenantUserAuth<ScopedSession>>, AppState>;
 
 #[tokio::test]
 async fn permission_attributes_enforce_global_and_tenant_checks_and_emit_metadata() {
@@ -514,11 +518,259 @@ async fn permission_attributes_enforce_global_and_tenant_checks_and_emit_metadat
 }
 
 #[test]
-fn tenant_auth_updates_query_route_metadata() {
+fn tenant_user_auth_updates_query_route_metadata() {
     let mut meta = RouteMeta::default();
-    <TenantAuth<ScopedSession> as QueryAuthorizer<AppState, Widget>>::update_meta(
+    <TenantUserAuth<ScopedSession> as QueryAuthorizer<AppState, Widget>>::update_meta(
         &mut meta,
         &appframe::db::QueryGraph::new(),
     );
     assert_eq!(meta.scoped_permissions, vec!["widget:read"]);
+}
+
+fn user(n: u128) -> UserId {
+    UserId(Uuid::from_u128(n))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[db(table = "user_pref")]
+struct UserPref {
+    #[db(primary_key, pgtype = "uuid")]
+    id: Uuid,
+    #[db(write_guard, query_ops(eq, any))]
+    user_id: UserId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[db(table = "personal_note")]
+struct PersonalNote {
+    #[db(primary_key, pgtype = "uuid")]
+    id: Uuid,
+    #[db(write_guard, query_ops(eq, any))]
+    tenant_id: TenantId,
+    #[db(write_guard, query_ops(eq, any))]
+    user_id: UserId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[db(table = "unsupported_guard")]
+struct UnsupportedGuard {
+    #[db(primary_key, pgtype = "uuid")]
+    id: Uuid,
+    #[db(write_guard, pgtype = "uuid")]
+    org_id: Uuid,
+}
+
+struct FullSession {
+    global: bool,
+    tenants: Vec<TenantId>,
+    users: Vec<UserId>,
+    tenant_users: Vec<(TenantId, UserId)>,
+}
+
+impl TenantSession for FullSession {
+    fn has_permission(&self, permission: &Permission<'_>) -> bool {
+        match permission {
+            Permission::Global { .. } => self.global,
+            Permission::Tenant { tenant_id, .. } => self.global || self.tenants.contains(tenant_id),
+            Permission::User { user_id, .. } => self.global || self.users.contains(user_id),
+            Permission::TenantUser {
+                tenant_id, user_id, ..
+            } => {
+                self.global
+                    || self.tenants.contains(tenant_id)
+                    || self.tenant_users.contains(&(*tenant_id, *user_id))
+            }
+        }
+    }
+}
+
+struct CompositeRow {
+    tenant_id: Option<TenantId>,
+    user_id: Option<UserId>,
+}
+
+impl WriteGuardRow for CompositeRow {
+    fn write_guard(&self, column: &str) -> Option<&dyn Bind> {
+        match column {
+            "tenant_id" => self.tenant_id.as_ref().map(|v| v as &dyn Bind),
+            "user_id" => self.user_id.as_ref().map(|v| v as &dyn Bind),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn user_only_guard_checks_user_or_global_permission() {
+    assert_eq!(
+        GuardScope::from_model::<UserPref>().unwrap(),
+        GuardScope::User
+    );
+
+    let own = FullSession {
+        global: false,
+        tenants: vec![],
+        users: vec![user(1)],
+        tenant_users: vec![],
+    };
+
+    let q_own = UserPref::query().filters([UserPref::columns().user_id.eq(user(1))]);
+    let q_other = UserPref::query().filters([UserPref::columns().user_id.eq(user(2))]);
+    let q_all = UserPref::query();
+    let graph = appframe::db::QueryGraph::new();
+
+    assert!(authorize_query(&own, &q_own, &graph, GuardScope::User, "user_pref", "read").is_ok());
+    assert!(matches!(
+        authorize_query(
+            &own,
+            &q_other,
+            &graph,
+            GuardScope::User,
+            "user_pref",
+            "read"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+    assert!(matches!(
+        authorize_query(&own, &q_all, &graph, GuardScope::User, "user_pref", "read"),
+        Err(ApiError::Forbidden)
+    ));
+
+    assert!(
+        authorize_rows(
+            &own,
+            &[CompositeRow {
+                tenant_id: None,
+                user_id: Some(user(1)),
+            }],
+            GuardScope::User,
+            "user_pref",
+            "patch",
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &own,
+            &[CompositeRow {
+                tenant_id: None,
+                user_id: None,
+            }],
+            GuardScope::User,
+            "user_pref",
+            "patch",
+        ),
+        Err(ApiError::Forbidden)
+    ));
+}
+
+#[test]
+fn tenant_user_guard_enforces_all_four_combinations() {
+    assert_eq!(
+        GuardScope::from_model::<PersonalNote>().unwrap(),
+        GuardScope::TenantUser
+    );
+
+    let member = FullSession {
+        global: false,
+        tenants: vec![],
+        users: vec![],
+        tenant_users: vec![(tenant(1), user(1))],
+    };
+    let tenant_admin = FullSession {
+        global: false,
+        tenants: vec![tenant(1)],
+        users: vec![],
+        tenant_users: vec![],
+    };
+
+    let own_row = [CompositeRow {
+        tenant_id: Some(tenant(1)),
+        user_id: Some(user(1)),
+    }];
+    let tenant_wide_row = [CompositeRow {
+        tenant_id: Some(tenant(1)),
+        user_id: None,
+    }];
+    let user_wide_row = [CompositeRow {
+        tenant_id: None,
+        user_id: Some(user(1)),
+    }];
+    let global_row = [CompositeRow {
+        tenant_id: None,
+        user_id: None,
+    }];
+
+    assert!(authorize_rows(&member, &own_row, GuardScope::TenantUser, "note", "patch").is_ok());
+    assert!(matches!(
+        authorize_rows(
+            &member,
+            &tenant_wide_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+    assert!(matches!(
+        authorize_rows(
+            &member,
+            &user_wide_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+    assert!(matches!(
+        authorize_rows(
+            &member,
+            &global_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+
+    assert!(
+        authorize_rows(
+            &tenant_admin,
+            &own_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        )
+        .is_ok()
+    );
+    assert!(
+        authorize_rows(
+            &tenant_admin,
+            &tenant_wide_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &tenant_admin,
+            &global_row,
+            GuardScope::TenantUser,
+            "note",
+            "patch"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+}
+
+#[test]
+#[should_panic(expected = "TenantUserAuth does not support write_guards")]
+fn unsupported_write_guard_panics_on_update_meta() {
+    assert!(GuardScope::from_model::<UnsupportedGuard>().is_err());
+    let mut meta = RouteMeta::default();
+    <TenantUserAuth<ScopedSession> as QueryAuthorizer<AppState, UnsupportedGuard>>::update_meta(
+        &mut meta,
+        &appframe::db::QueryGraph::new(),
+    );
 }

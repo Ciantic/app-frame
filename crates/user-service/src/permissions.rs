@@ -1,6 +1,7 @@
 //! Tenant-aware `scope:action` permissions, route middlewares, and CRUD authorizers.
 
 use crate::db::models::tenant::TenantId;
+use crate::db::models::user::UserId;
 use appframe::api::ApiError;
 use appframe::api::ApiResult;
 use appframe::api::BoxFuture;
@@ -36,7 +37,7 @@ pub trait TenantSession {
     fn has_permission(&self, permission: &Permission<'_>) -> bool;
 }
 
-/// One permission check: global, or scoped to a `TenantId`.
+/// One permission check: global, tenant-scoped, user-scoped, or tenant+user-scoped.
 pub enum Permission<'a> {
     Global {
         scope: &'a str,
@@ -44,6 +45,17 @@ pub enum Permission<'a> {
     },
     Tenant {
         tenant_id: TenantId,
+        scope: &'a str,
+        action: &'a str,
+    },
+    User {
+        user_id: UserId,
+        scope: &'a str,
+        action: &'a str,
+    },
+    TenantUser {
+        tenant_id: TenantId,
+        user_id: UserId,
         scope: &'a str,
         action: &'a str,
     },
@@ -57,6 +69,28 @@ impl<'a> Permission<'a> {
     pub const fn tenant(tenant_id: TenantId, scope: &'a str, action: &'a str) -> Self {
         Self::Tenant {
             tenant_id,
+            scope,
+            action,
+        }
+    }
+
+    pub const fn user(user_id: UserId, scope: &'a str, action: &'a str) -> Self {
+        Self::User {
+            user_id,
+            scope,
+            action,
+        }
+    }
+
+    pub const fn tenant_user(
+        tenant_id: TenantId,
+        user_id: UserId,
+        scope: &'a str,
+        action: &'a str,
+    ) -> Self {
+        Self::TenantUser {
+            tenant_id,
+            user_id,
             scope,
             action,
         }
@@ -166,12 +200,40 @@ pub fn collect_required_query_permissions<M: Queryable>(
     perms
 }
 
-/// Checks the permissions a query selects (root + included targets): tenant-scoped when it names a tenant, else global.
+/// Write-guard shape recognized by [`TenantUserAuth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardScope {
+    Global,
+    Tenant,
+    User,
+    TenantUser,
+}
+
+impl GuardScope {
+    pub fn from_model<M: Model>() -> ApiResult<Self> {
+        match M::meta().write_guards() {
+            [] => Ok(Self::Global),
+            ["tenant_id"] => Ok(Self::Tenant),
+            ["user_id"] => Ok(Self::User),
+            ["tenant_id", "user_id"] | ["user_id", "tenant_id"] => Ok(Self::TenantUser),
+            other => Err(ApiError::internal(std::io::Error::other(format!(
+                "TenantUserAuth does not support write_guards {other:?} on `{}`",
+                M::ENTITY_NAME
+            )))),
+        }
+    }
+
+    pub const fn is_scoped(self) -> bool {
+        !matches!(self, Self::Global)
+    }
+}
+
+/// Checks the permissions a query selects (root + included targets) according to `guard_scope`.
 pub fn authorize_query<M, S>(
     session: &S,
     query: &Query<M>,
     graph: &QueryGraph,
-    tenant_column: Option<&str>,
+    guard_scope: GuardScope,
     scope: &str,
     action: &str,
 ) -> ApiResult<()>
@@ -181,44 +243,91 @@ where
 {
     let required = collect_required_query_permissions(graph, query, scope, action);
 
-    let Some(tenant_column) = tenant_column else {
-        for (s, a) in &required {
-            authorize(session, &Permission::global(s, a))?;
-        }
-        return Ok(());
-    };
-
-    match tenant_scope(query.filter_nodes(), tenant_column)? {
-        TenantScope::Global => {
+    match guard_scope {
+        GuardScope::Global => {
             for (s, a) in &required {
                 authorize(session, &Permission::global(s, a))?;
             }
             Ok(())
         }
-        TenantScope::Tenants(tenants) => {
-            for tenant in tenants {
+        GuardScope::Tenant => match filter_values::<TenantId>(query.filter_nodes(), "tenant_id")? {
+            Some(tenants) => {
+                for tenant in tenants {
+                    for (s, a) in &required {
+                        authorize(session, &Permission::tenant(tenant, s, a))?;
+                    }
+                }
+                Ok(())
+            }
+            None => {
                 for (s, a) in &required {
-                    authorize(session, &Permission::tenant(tenant, s, a))?;
+                    authorize(session, &Permission::global(s, a))?;
+                }
+                Ok(())
+            }
+        },
+        GuardScope::User => match filter_values::<UserId>(query.filter_nodes(), "user_id")? {
+            Some(users) => {
+                for user in users {
+                    for (s, a) in &required {
+                        authorize(session, &Permission::user(user, s, a))?;
+                    }
+                }
+                Ok(())
+            }
+            None => {
+                for (s, a) in &required {
+                    authorize(session, &Permission::global(s, a))?;
+                }
+                Ok(())
+            }
+        },
+        GuardScope::TenantUser => {
+            let tenants = filter_values::<TenantId>(query.filter_nodes(), "tenant_id")?;
+            let users = filter_values::<UserId>(query.filter_nodes(), "user_id")?;
+            match (tenants, users) {
+                (Some(tenants), Some(users)) => {
+                    for tenant in &tenants {
+                        for user in &users {
+                            for (s, a) in &required {
+                                authorize(session, &Permission::tenant_user(*tenant, *user, s, a))?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                (Some(tenants), None) => {
+                    for tenant in tenants {
+                        for (s, a) in &required {
+                            authorize(session, &Permission::tenant(tenant, s, a))?;
+                        }
+                    }
+                    Ok(())
+                }
+                (None, Some(users)) => {
+                    for user in users {
+                        for (s, a) in &required {
+                            authorize(session, &Permission::user(user, s, a))?;
+                        }
+                    }
+                    Ok(())
+                }
+                (None, None) => {
+                    for (s, a) in &required {
+                        authorize(session, &Permission::global(s, a))?;
+                    }
+                    Ok(())
                 }
             }
-            Ok(())
         }
     }
 }
 
-/// Returns the sole write-guard column of `M`, or `None` when `M` has zero or multiple write guards.
-fn single_write_guard<M: Model>() -> Option<&'static str> {
-    match M::meta().write_guards() {
-        [col] => Some(col),
-        _ => None,
-    }
-}
-
-/// Checks every insert, patch, merge, or delete input against its write-guard tenant value, else global permission.
+/// Checks every insert, patch, merge, or delete input against its write guards according to `guard_scope`.
 pub fn authorize_rows<S, R>(
     session: &S,
     rows: &[R],
-    guard_column: Option<&str>,
+    guard_scope: GuardScope,
     scope: &str,
     action: &str,
 ) -> ApiResult<()>
@@ -227,14 +336,51 @@ where
     R: WriteGuardRow,
 {
     for row in rows {
-        match guard_column.and_then(|col| row.write_guard(col)) {
-            Some(value) => {
-                let tenant: TenantId =
-                    serde_json::from_value(value.as_json()).map_err(ApiError::internal)?;
-
-                authorize(session, &Permission::tenant(tenant, scope, action))?;
+        match guard_scope {
+            GuardScope::Global => authorize(session, &Permission::global(scope, action))?,
+            GuardScope::Tenant => match row.write_guard("tenant_id") {
+                Some(value) => {
+                    let tenant: TenantId =
+                        serde_json::from_value(value.as_json()).map_err(ApiError::internal)?;
+                    authorize(session, &Permission::tenant(tenant, scope, action))?;
+                }
+                None => authorize(session, &Permission::global(scope, action))?,
+            },
+            GuardScope::User => match row.write_guard("user_id") {
+                Some(value) => {
+                    let user: UserId =
+                        serde_json::from_value(value.as_json()).map_err(ApiError::internal)?;
+                    authorize(session, &Permission::user(user, scope, action))?;
+                }
+                None => authorize(session, &Permission::global(scope, action))?,
+            },
+            GuardScope::TenantUser => {
+                let tenant = row
+                    .write_guard("tenant_id")
+                    .map(|v| serde_json::from_value::<TenantId>(v.as_json()))
+                    .transpose()
+                    .map_err(ApiError::internal)?;
+                let user = row
+                    .write_guard("user_id")
+                    .map(|v| serde_json::from_value::<UserId>(v.as_json()))
+                    .transpose()
+                    .map_err(ApiError::internal)?;
+                match (tenant, user) {
+                    (Some(tenant), Some(user)) => {
+                        authorize(
+                            session,
+                            &Permission::tenant_user(tenant, user, scope, action),
+                        )?;
+                    }
+                    (Some(tenant), None) => {
+                        authorize(session, &Permission::tenant(tenant, scope, action))?;
+                    }
+                    (None, Some(user)) => {
+                        authorize(session, &Permission::user(user, scope, action))?;
+                    }
+                    (None, None) => authorize(session, &Permission::global(scope, action))?,
+                }
             }
-            None => authorize(session, &Permission::global(scope, action))?,
         }
     }
 
@@ -252,20 +398,20 @@ pub fn default_scope<M: Model>() -> &'static str {
 /// Declares `QueryAuthorizer` permission metadata on `meta` for `TenantSession`-backed models.
 pub fn add_query_permission_meta<M: Queryable>(
     meta: &mut RouteMeta,
-    tenant_column: Option<&'static str>,
+    is_scoped: bool,
     scope: &'static str,
     action: &'static str,
 ) {
     if M::meta().query_permissions().is_empty() {
         let perm = format!("{scope}:{action}");
-        if tenant_column.is_some() {
+        if is_scoped {
             meta.add_scoped_permission(perm);
         } else {
             meta.add_permission(perm);
         }
     } else {
         for perm in M::meta().query_permissions() {
-            if tenant_column.is_some() {
+            if is_scoped {
                 meta.add_scoped_permission((*perm).to_owned());
             } else {
                 meta.add_permission((*perm).to_owned());
@@ -277,12 +423,12 @@ pub fn add_query_permission_meta<M: Queryable>(
 /// Declares row mutation permission metadata on `meta` for `TenantSession`-backed models.
 pub fn add_row_permission_meta(
     meta: &mut RouteMeta,
-    has_tenant: bool,
+    is_scoped: bool,
     scope: &'static str,
     action: &'static str,
 ) {
     let perm = format!("{scope}:{action}");
-    if has_tenant {
+    if is_scoped {
         meta.add_scoped_permission(perm);
     } else {
         meta.add_permission(perm);
@@ -394,17 +540,21 @@ where
     })
 }
 
-/// Wrapper implementing `httpkit`'s CRUD authorizer traits for any `TenantSession`.
+/// Wrapper implementing `appframe`'s CRUD authorizer traits for global, tenant, user, and tenant+user write guards.
 #[derive(Debug, Clone)]
-pub struct TenantAuth<Sess>(pub Sess);
+pub struct TenantUserAuth<Sess>(pub Sess);
 
-impl<Sess: TenantSession> TenantSession for TenantAuth<Sess> {
+impl<Sess: TenantSession> TenantSession for TenantUserAuth<Sess> {
     fn has_permission(&self, permission: &Permission<'_>) -> bool {
         self.0.has_permission(permission)
     }
 }
 
-impl<S, M, Sess> QueryAuthorizer<S, M> for TenantAuth<Sess>
+fn require_guard_scope<M: Model>() -> GuardScope {
+    GuardScope::from_model::<M>().unwrap_or_else(|err| panic!("{err}"))
+}
+
+impl<S, M, Sess> QueryAuthorizer<S, M> for TenantUserAuth<Sess>
 where
     S: Sync,
     M: Queryable,
@@ -415,28 +565,26 @@ where
         _state: &'a S,
         ctx: QueryAuthContext<'a, M>,
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_query(
-            self,
-            ctx.query,
-            ctx.graph,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "read",
-        );
+        let result = GuardScope::from_model::<M>().and_then(|guard_scope| {
+            authorize_query(
+                self,
+                ctx.query,
+                ctx.graph,
+                guard_scope,
+                default_scope::<M>(),
+                "read",
+            )
+        });
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
-        add_query_permission_meta::<M>(
-            meta,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "read",
-        );
+        let guard_scope = require_guard_scope::<M>();
+        add_query_permission_meta::<M>(meta, guard_scope.is_scoped(), default_scope::<M>(), "read");
     }
 }
 
-impl<S, M, Sess> InsertAuthorizer<S, M> for TenantAuth<Sess>
+impl<S, M, Sess> InsertAuthorizer<S, M> for TenantUserAuth<Sess>
 where
     S: Sync,
     M: Insertable,
@@ -448,27 +596,24 @@ where
         _state: &'a S,
         entries: &'a [M::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(
-            self,
-            entries,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "create",
-        );
+        let result = GuardScope::from_model::<M>().and_then(|guard_scope| {
+            authorize_rows(self, entries, guard_scope, default_scope::<M>(), "create")
+        });
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
+        let guard_scope = require_guard_scope::<M>();
         add_row_permission_meta(
             meta,
-            single_write_guard::<M>().is_some(),
+            guard_scope.is_scoped(),
             default_scope::<M>(),
             "create",
         );
     }
 }
 
-impl<S, M, Sess> PatchAuthorizer<S, M> for TenantAuth<Sess>
+impl<S, M, Sess> PatchAuthorizer<S, M> for TenantUserAuth<Sess>
 where
     S: Sync,
     M: Patchable,
@@ -480,27 +625,19 @@ where
         _state: &'a S,
         entries: &'a [M::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(
-            self,
-            entries,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "patch",
-        );
+        let result = GuardScope::from_model::<M>().and_then(|guard_scope| {
+            authorize_rows(self, entries, guard_scope, default_scope::<M>(), "patch")
+        });
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        add_row_permission_meta(
-            meta,
-            single_write_guard::<M>().is_some(),
-            default_scope::<M>(),
-            "patch",
-        );
+        let guard_scope = require_guard_scope::<M>();
+        add_row_permission_meta(meta, guard_scope.is_scoped(), default_scope::<M>(), "patch");
     }
 }
 
-impl<S, M, Sess> MergeAuthorizer<S, M> for TenantAuth<Sess>
+impl<S, M, Sess> MergeAuthorizer<S, M> for TenantUserAuth<Sess>
 where
     S: Sync,
     M: Mergeable,
@@ -512,27 +649,19 @@ where
         _state: &'a S,
         entries: &'a [M::Merge],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(
-            self,
-            entries,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "merge",
-        );
+        let result = GuardScope::from_model::<M>().and_then(|guard_scope| {
+            authorize_rows(self, entries, guard_scope, default_scope::<M>(), "merge")
+        });
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        add_row_permission_meta(
-            meta,
-            single_write_guard::<M>().is_some(),
-            default_scope::<M>(),
-            "merge",
-        );
+        let guard_scope = require_guard_scope::<M>();
+        add_row_permission_meta(meta, guard_scope.is_scoped(), default_scope::<M>(), "merge");
     }
 }
 
-impl<S, M, Sess> DeleteAuthorizer<S, M> for TenantAuth<Sess>
+impl<S, M, Sess> DeleteAuthorizer<S, M> for TenantUserAuth<Sess>
 where
     S: Sync,
     M: Deletable,
@@ -544,20 +673,17 @@ where
         _state: &'a S,
         entries: &'a [M::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(
-            self,
-            entries,
-            single_write_guard::<M>(),
-            default_scope::<M>(),
-            "delete",
-        );
+        let result = GuardScope::from_model::<M>().and_then(|guard_scope| {
+            authorize_rows(self, entries, guard_scope, default_scope::<M>(), "delete")
+        });
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
+        let guard_scope = require_guard_scope::<M>();
         add_row_permission_meta(
             meta,
-            single_write_guard::<M>().is_some(),
+            guard_scope.is_scoped(),
             default_scope::<M>(),
             "delete",
         );

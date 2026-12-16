@@ -84,6 +84,20 @@ impl UserSession {
         true
     }
 
+    pub fn has_user_permissions(&self, user_id: UserId, _scope: &str, _action: &str) -> bool {
+        self.user_id == user_id
+    }
+
+    pub fn has_tenant_user_permissions(
+        &self,
+        tenant_id: TenantId,
+        user_id: UserId,
+        scope: &str,
+        action: &str,
+    ) -> bool {
+        self.user_id == user_id && self.has_tenant_permissions(tenant_id, scope, action)
+    }
+
     pub fn has_permission(&self, permission: &crate::permissions::Permission<'_>) -> bool {
         match permission {
             crate::permissions::Permission::Global { scope, action } => {
@@ -94,6 +108,17 @@ impl UserSession {
                 scope,
                 action,
             } => self.has_tenant_permissions(*tenant_id, scope, action),
+            crate::permissions::Permission::User {
+                user_id,
+                scope,
+                action,
+            } => self.has_user_permissions(*user_id, scope, action),
+            crate::permissions::Permission::TenantUser {
+                tenant_id,
+                user_id,
+                scope,
+                action,
+            } => self.has_tenant_user_permissions(*tenant_id, *user_id, scope, action),
         }
     }
 }
