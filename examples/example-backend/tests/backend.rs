@@ -263,7 +263,7 @@ fn send_invoice_route_requires_invoice_send_tenant_permission() {
                 .is_some_and(|http| http.path == "/api/invoices/send")
         })
         .expect("send_invoice route is mounted");
-    assert_eq!(route.metadata.tenant_permissions, vec!["invoice:send"]);
+    assert_eq!(route.metadata.scoped_permissions, vec!["invoice:send"]);
 }
 
 #[tokio::test]

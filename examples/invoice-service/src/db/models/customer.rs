@@ -67,7 +67,7 @@ pub struct Customer {
     #[db(query_ops(eq, any))]
     pub id: CustomerId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(query_ops(eq, any))]
     #[db(foreign_key(table = "tenant", column = "id"))]
     pub tenant_id: TenantId,

@@ -28,7 +28,7 @@ pub struct Widget {
     #[db(pgtype = "uuid")]
     pub id: WidgetId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     pub tenant_id: TenantId,
 
@@ -97,9 +97,9 @@ fn versioned_tenant_merge_renders_expected_sql() {
 
     assert!(rendered.sql.contains("MERGE INTO \"widget\" AS _t"));
     assert!(
-        rendered.sql.contains(
-            "ON _t.\"id\" = _v.\"k_0\" WHEN MATCHED AND _t.\"tenant_id\" = _v.\"tenant\""
-        )
+        rendered
+            .sql
+            .contains("ON _t.\"id\" = _v.\"k_0\" WHEN MATCHED AND _t.\"tenant_id\" = _v.\"wg_0\"")
     );
     assert!(
         rendered

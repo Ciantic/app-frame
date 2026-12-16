@@ -38,7 +38,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut empty_patch_fields = Vec::new();
     let mut setters = Vec::new();
     let mut key_parameters = Vec::new();
-    let mut tenant_parameter = None;
     let mut version_parameter = None;
 
     let mut patch_col_pushes = Vec::new();
@@ -48,7 +47,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut batch_cell_arms = Vec::new();
 
     let mut id_fields: Vec<(&Ident, TokenStream)> = Vec::new();
-    let mut separate_tenant: Option<(&Ident, TokenStream)> = None;
+    let mut separate_write_guards: Vec<(&Ident, TokenStream)> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
 
@@ -209,16 +208,26 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
 
-        if annotations.tenant.as_ref() == Some(field_name) {
+        if annotations.write_guards.contains(field_name) {
             let col = field_text(field_name);
+            let setter = format_ident!("set_{col}");
+            let doc = format!("Sets write guard `{col}` on this patch.");
             definitions.push(quote! {
+                #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[garde(skip)]
-                pub #field_name: #ty
+                pub #field_name: ::core::option::Option<#ty>
             });
-            initializers.push(quote!(#field_name));
-            empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
-            tenant_parameter = Some(quote!(#field_name: #ty));
-            separate_tenant = Some((field_name, pg_type_expr));
+            initializers.push(quote!(#field_name: ::core::option::Option::None));
+            empty_patch_fields
+                .push(quote!(#field_name: ::core::option::Option::Some(self.#field_name.clone())));
+            setters.push(quote! {
+                #[doc = #doc]
+                pub fn #setter(mut self, value: impl ::core::convert::Into<#ty>) -> Self {
+                    self.#field_name = ::core::option::Option::Some(::core::convert::Into::into(value));
+                    self
+                }
+            });
+            separate_write_guards.push((field_name, pg_type_expr));
             schema_pushes.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #col,
@@ -229,7 +238,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         use ::appframe::schema::HasSchema as _;
                         (&&::appframe::schema::SchemaProbe::<#ty>::new()).probe_schema()
                     },
-                    false,
+                    true,
                 ));
             });
             continue;
@@ -383,10 +392,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
-    let parameters = key_parameters
-        .into_iter()
-        .chain(tenant_parameter)
-        .chain(version_parameter);
+    let parameters = key_parameters.into_iter().chain(version_parameter);
     let builder = quote! {
         impl #impl_generics #patch #type_generics #where_clause {
             #[doc = "Starts a patch with the required key and version fields; every other column \
@@ -399,23 +405,28 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
-    let tenant_row = match &annotations.tenant {
-        Some(tenant) => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #patch #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::Some(&self.#tenant)
+    let write_guard_arms: Vec<TokenStream> = annotations
+        .write_guards
+        .iter()
+        .map(|wg| {
+            let col = field_text(wg);
+            if annotations.primary_key.contains(wg) {
+                quote!(#col => ::core::option::Option::Some(&self.#wg),)
+            } else {
+                quote!(#col => self.#wg.as_ref().map(|v| v as &dyn ::appframe::db::Bind),)
+            }
+        })
+        .collect();
+    let write_guard_row = quote! {
+        #[automatically_derived]
+        impl #impl_generics ::appframe::db::WriteGuardRow for #patch #type_generics #where_clause {
+            fn write_guard(&self, column: &str) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
+                match column {
+                    #(#write_guard_arms)*
+                    _ => ::core::option::Option::None,
                 }
             }
-        },
-        None => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #patch #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::None
-                }
-            }
-        },
+        }
     };
 
     let is_table = matches!(annotations.shape, annotations::Shape::Table(_));
@@ -435,12 +446,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             (quote!(()), quote!(()), quote!(()), quote!(()), quote!(()))
         };
 
-    let mut all_identity: Vec<(&Ident, TokenStream)> = id_fields;
-    if let Some(t) = separate_tenant {
-        all_identity.push(t);
-    }
-
-    let id_col_entries: Vec<TokenStream> = all_identity
+    let id_col_entries: Vec<TokenStream> = id_fields
         .iter()
         .map(|(f, pg_ty)| {
             let col = field_text(f);
@@ -449,7 +455,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
 
-    let single_id_binds: Vec<TokenStream> = all_identity
+    let single_id_binds: Vec<TokenStream> = id_fields
         .iter()
         .map(|(f, _)| {
             quote! {
@@ -458,7 +464,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
 
-    let batch_id_arms: Vec<TokenStream> = all_identity
+    let batch_id_arms: Vec<TokenStream> = id_fields
         .iter()
         .enumerate()
         .map(|(idx, (f, _))| {
@@ -466,6 +472,53 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #idx => {
                     ::appframe::db::batch::bind_column_scalar(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
+                        args,
+                    )?;
+                    values.push(::appframe::db::serde_json::Value::Null);
+                    ::core::result::Result::Ok(())
+                }
+            }
+        })
+        .collect();
+
+    let wg_col_entries: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .map(|(f, pg_ty)| {
+            let col = field_text(f);
+            let lit = syn::LitStr::new(&col, f.span());
+            quote!((#lit, #pg_ty))
+        })
+        .collect();
+
+    let wg_presence_exprs: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .map(|(f, _)| quote!(self.#f.is_some()))
+        .collect();
+
+    let single_wg_arms: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .enumerate()
+        .map(|(idx, (f, _))| {
+            quote! {
+                #idx => match &self.#f {
+                    ::core::option::Option::Some(v) => {
+                        ::appframe::db::batch::bind_single_value(v, args, values)?;
+                        ::core::result::Result::Ok(true)
+                    }
+                    ::core::option::Option::None => ::core::result::Result::Ok(false),
+                },
+            }
+        })
+        .collect();
+
+    let batch_wg_arms: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .enumerate()
+        .map(|(idx, (f, _))| {
+            quote! {
+                #idx => {
+                    ::appframe::db::batch::bind_column_scalar(
+                        entries.iter().map(|e| e.#f.as_ref()),
                         args,
                     )?;
                     values.push(::appframe::db::serde_json::Value::Null);
@@ -571,6 +624,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::std::vec![#(#id_col_entries),*]
             }
 
+            fn write_guard_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+                ::std::vec![#(#wg_col_entries),*]
+            }
+
+            fn write_guard_presences(&self) -> ::std::vec::Vec<bool> {
+                ::std::vec![#(#wg_presence_exprs),*]
+            }
+
             fn extract_key(&self) -> Self::Key {
                 #extract_key_expr
             }
@@ -628,6 +689,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #[allow(unused_variables)]
+            fn bind_single_write_guard(
+                &self,
+                col_idx: usize,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+            ) -> ::core::result::Result<bool, ::sqlx::Error> {
+                match col_idx {
+                    #(#single_wg_arms)*
+                    _ => ::core::result::Result::Ok(false),
+                }
+            }
+
+            #[allow(unused_variables)]
             fn bind_identity_column(
                 entries: &[Self],
                 col_idx: usize,
@@ -650,6 +724,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #[allow(unused_variables)]
+            fn bind_write_guard_column(
+                entries: &[Self],
+                col_idx: usize,
+                args: &mut ::sqlx::postgres::PgArguments,
+                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+            ) -> ::core::result::Result<(), ::sqlx::Error> {
+                match col_idx {
+                    #(#batch_wg_arms)*
+                    _ => ::core::result::Result::Ok(()),
+                }
+            }
+
+            #[allow(unused_variables)]
             fn bind_patch_column(
                 entries: &[Self],
                 col_idx: usize,
@@ -667,7 +754,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             type Patch = #patch #type_generics;
         }
 
-        #tenant_row
+        #write_guard_row
 
         #patch_methods
     })

@@ -131,16 +131,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 .iter()
                 .map(String::as_str)
                 .collect();
-            let tenant = match &annotations.tenant {
-                Some(tenant) => {
-                    let column = syn::LitStr::new(
-                        tenant.to_string().trim_start_matches("r#"),
-                        tenant.span(),
-                    );
-                    quote!(::core::option::Option::Some(#column))
-                }
-                None => quote!(::core::option::Option::None),
-            };
+            let write_guards: Vec<String> = annotations
+                .write_guards
+                .iter()
+                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .collect();
 
             quote! {
                 static META: ::std::sync::OnceLock<::appframe::db::SubQuery> =
@@ -156,7 +151,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
                         tiebreaker: &[#(#tiebreaker),*],
                         query_permissions: &[#(#query_permissions),*],
-                        tenant: #tenant,
+                        write_guards: &[#(#write_guards),*],
                     }
                 }))
             }
@@ -170,7 +165,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let version = optional(annotations.version.as_ref());
             let created_at = optional(annotations.created_at.as_ref());
             let updated_at = optional(annotations.updated_at.as_ref());
-            let tenant = optional(annotations.tenant.as_ref());
+            let write_guards: Vec<String> = annotations
+                .write_guards
+                .iter()
+                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .collect();
 
             let foreign_keys: Vec<TokenStream2> = annotations
                 .foreign_keys
@@ -341,7 +340,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         version: #version,
                         created_at: #created_at,
                         updated_at: #updated_at,
-                        tenant: #tenant,
+                        write_guards: &[#(#write_guards),*],
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
                         foreign_keys: ::std::boxed::Box::leak(foreign_keys.into_boxed_slice()),
                         unique_keys: ::std::boxed::Box::leak(unique_keys.into_boxed_slice()),
@@ -358,22 +357,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     };
 
     let keys = keys::expand(input, &annotations)?;
-    let tenant_owned = match (&annotations.shape, &annotations.tenant) {
-        (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
-            let column =
-                syn::LitStr::new(tenant.to_string().trim_start_matches("r#"), tenant.span());
-
-            quote! {
-                #[automatically_derived]
-                impl #impl_generics ::appframe::db::TenantOwned for #name #type_generics
-                    #where_clause
-                {
-                    const TENANT_COLUMN: &'static str = #column;
-                }
-            }
-        }
-        _ => quote!(),
-    };
 
     let relations = if annotations.relations.is_empty() {
         quote!()
@@ -433,8 +416,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
 
         #keys
-
-        #tenant_owned
 
         #relations
     })

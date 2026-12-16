@@ -35,7 +35,7 @@ db_model! {
         }
 
         primary_key: id,
-        tenant_owned: tenant_id,
+        write_guards: tenant_id,
 
         foreign_keys: {
             tenant_id -> tenant(id),

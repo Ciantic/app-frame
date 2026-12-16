@@ -2,7 +2,6 @@ use appframe::db::DbModel;
 use appframe::db::DbType;
 use appframe::db::Model;
 use appframe::db::TableMeta;
-use appframe::db::TenantOwned;
 use appframe::schema::FilterOperator;
 use chrono::DateTime;
 use chrono::Utc;
@@ -51,7 +50,7 @@ struct WidgetLog {
 #[db(subquery = "SELECT tenant_id, status, total FROM orders WHERE vip")]
 #[expect(dead_code, reason = "the fields exist only to derive the row metadata")]
 struct VipOrders {
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     #[db(query_ops(eq, any))]
     tenant_id: Uuid,
@@ -472,8 +471,7 @@ fn subquery_metadata_has_sql_and_no_table() {
             .collect::<Vec<_>>(),
         ["tenant_id", "status", "total"]
     );
-    assert_eq!(meta.tenant(), Some("tenant_id"));
-    assert_eq!(VipOrders::TENANT_COLUMN, "tenant_id");
+    assert_eq!(meta.write_guards(), &["tenant_id"]);
 }
 
 #[test]

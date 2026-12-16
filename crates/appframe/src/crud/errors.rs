@@ -37,7 +37,6 @@ impl From<PatchError> for ApiError {
             | PatchError::ForeignKeyViolation { .. } => Self::conflict(error.to_string()),
             PatchError::KeyColumns { .. }
             | PatchError::VersionColumns
-            | PatchError::TenantColumns
             | PatchError::NotATable
             | PatchError::SqlError(_) => Self::internal(error),
             PatchError::Sqlx(error) => Self::from(error),
@@ -74,7 +73,6 @@ impl From<DeleteError> for ApiError {
             }
             DeleteError::KeyColumns { .. }
             | DeleteError::VersionColumns
-            | DeleteError::TenantColumns
             | DeleteError::NotATable
             | DeleteError::SqlError(_) => Self::internal(error),
             DeleteError::Sqlx(error) => Self::from(error),

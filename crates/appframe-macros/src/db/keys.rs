@@ -1,4 +1,4 @@
-//! Generation of `{Model}PK`, `{Model}PKV`, `{Model}PKT`, and `{Model}PKTV`, decoded by column name.
+//! Generation of `{Model}PK` and `{Model}PKV`, decoded by column name.
 
 use super::annotations;
 use super::annotations::Column;
@@ -29,11 +29,7 @@ pub(crate) fn expand(
 
     let pk_ident = format_ident!("{name}PK");
     let pkv_ident = format_ident!("{name}PKV");
-    let pkt_ident = format_ident!("{name}PKT");
-    let pktv_ident = format_ident!("{name}PKTV");
 
-    let tenant = annotations.tenant.as_ref();
-    let separate_tenant = tenant.filter(|t| !annotations.primary_key.contains(t));
     let version = annotations.version.as_ref();
 
     let pk_doc = format!("The primary key of [`{name}`].");
@@ -54,89 +50,6 @@ pub(crate) fn expand(
         }
     };
 
-    let pkt = if let Some(tenant_col) = separate_tenant {
-        let mut fields = key.clone();
-        fields.push(column(annotations, tenant_col)?);
-        let doc = format!("The primary key and tenant of [`{name}`].");
-        key_struct(&pkt_ident, visibility, &fields, doc)
-    } else {
-        let doc = format!(
-            "The primary key of [`{name}`]; no separate tenant column, so this aliases \
-             [`{pk_ident}`]."
-        );
-        quote! {
-            #[doc = #doc]
-            #[allow(dead_code)]
-            #visibility type #pkt_ident = #pk_ident;
-        }
-    };
-
-    let (pktv, pktv_concrete) = match (separate_tenant, version) {
-        (Some(tenant_col), Some(version_col)) => {
-            let mut fields = key.clone();
-            fields.push(column(annotations, tenant_col)?);
-            fields.push(column(annotations, version_col)?);
-            let doc = format!("The primary key, tenant, and version of [`{name}`].");
-            (
-                key_struct(&pktv_ident, visibility, &fields, doc),
-                pktv_ident.clone(),
-            )
-        }
-        (None, Some(_)) => {
-            let doc =
-                format!("The primary key and version of [`{name}`]; aliases [`{pkv_ident}`].");
-            (
-                quote! {
-                    #[doc = #doc]
-                    #[allow(dead_code)]
-                    #visibility type #pktv_ident = #pkv_ident;
-                },
-                pkv_ident.clone(),
-            )
-        }
-        (Some(_), None) => {
-            let doc = format!("The primary key and tenant of [`{name}`]; aliases [`{pkt_ident}`].");
-            (
-                quote! {
-                    #[doc = #doc]
-                    #[allow(dead_code)]
-                    #visibility type #pktv_ident = #pkt_ident;
-                },
-                pkt_ident.clone(),
-            )
-        }
-        (None, None) => {
-            let doc = format!("The primary key of [`{name}`]; aliases [`{pk_ident}`].");
-            (
-                quote! {
-                    #[doc = #doc]
-                    #[allow(dead_code)]
-                    #visibility type #pktv_ident = #pk_ident;
-                },
-                pk_ident.clone(),
-            )
-        }
-    };
-
-    let tenant_row = match tenant {
-        Some(tenant) => quote! {
-            #[automatically_derived]
-            impl ::appframe::db::TenantRow for #pktv_concrete {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::Some(&self.#tenant)
-                }
-            }
-        },
-        None => quote! {
-            #[automatically_derived]
-            impl ::appframe::db::TenantRow for #pktv_concrete {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::None
-                }
-            }
-        },
-    };
-
     let pk_fields: Vec<&Ident> = key.iter().map(|(field, _)| *field).collect();
     let pk_method = quote! {
         impl #impl_generics #name #type_generics #where_clause {
@@ -153,14 +66,11 @@ pub(crate) fn expand(
     Ok(quote! {
         #pk
         #pkv
-        #pkt
-        #pktv
-        #tenant_row
         #pk_method
     })
 }
 
-/// The key fields as written in the model: primary key, then a separate tenant column, then version.
+/// The key fields as written in the model: primary key, then version.
 fn key_struct(
     name: &Ident,
     visibility: &Visibility,

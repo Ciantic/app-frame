@@ -115,7 +115,7 @@ struct ModelDef {
     sql: Option<LitStr>,
     columns: Vec<ColumnDef>,
     primary_key: Option<Vec<Ident>>,
-    tenant_owned: Option<Ident>,
+    write_guards: Option<Vec<Ident>>,
     created_at: Option<RoleTarget>,
     updated_at: Option<RoleTarget>,
     version: Option<RoleTarget>,
@@ -622,7 +622,7 @@ impl ModelDef {
 
         let mut columns = None;
         let mut primary_key = None;
-        let mut tenant_owned = None;
+        let mut write_guards = None;
         let mut created_at = None;
         let mut updated_at = None;
         let mut version = None;
@@ -657,11 +657,11 @@ impl ModelDef {
                     }
                     primary_key = Some(parse_key_expr(&body)?);
                 }
-                "tenant_owned" => {
-                    if tenant_owned.is_some() {
-                        return Err(syn::Error::new(section.span(), "duplicate `tenant_owned`"));
+                "write_guards" => {
+                    if write_guards.is_some() {
+                        return Err(syn::Error::new(section.span(), "duplicate `write_guards`"));
                     }
-                    tenant_owned = Some(body.parse()?);
+                    write_guards = Some(parse_key_expr(&body)?);
                 }
                 "created_at" => {
                     if created_at.is_some() {
@@ -785,7 +785,7 @@ impl ModelDef {
             sql,
             columns,
             primary_key,
-            tenant_owned,
+            write_guards,
             created_at,
             updated_at,
             version,
@@ -940,8 +940,10 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
             check_column_exists(col, &scalar_cols, &flattened_cols)?;
         }
     }
-    if let Some(tenant) = &model.tenant_owned {
-        check_column_exists(tenant, &scalar_cols, &flattened_cols)?;
+    if let Some(guards) = &model.write_guards {
+        for col in guards {
+            check_column_exists(col, &scalar_cols, &flattened_cols)?;
+        }
     }
     for role in [&model.created_at, &model.updated_at, &model.version] {
         if let Some(RoleTarget::Column(col)) = role {
@@ -1117,7 +1119,12 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         .flatten()
         .map(ToString::to_string)
         .collect();
-    let tenant_col = model.tenant_owned.as_ref().map(ToString::to_string);
+    let write_guard_cols: HashSet<String> = model
+        .write_guards
+        .iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect();
     let single_uniques: HashSet<String> = model
         .unique
         .iter()
@@ -1141,8 +1148,8 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
             if pk_cols.contains(&col_name_str) {
                 field_attrs.push(quote!(#[db(primary_key)]));
             }
-            if tenant_col.as_deref() == Some(col_name_str.as_str()) {
-                field_attrs.push(quote!(#[db(tenant)]));
+            if write_guard_cols.contains(&col_name_str) {
+                field_attrs.push(quote!(#[db(write_guard)]));
             }
             if created_at_col.as_deref() == Some(col_name_str.as_str()) {
                 field_attrs.push(quote!(#[db(created_at)]));

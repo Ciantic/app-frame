@@ -45,7 +45,7 @@ pub struct RouteMeta {
     pub transactional: bool,
     pub ws_rpc: bool,
     pub permissions: Vec<String>,
-    pub tenant_permissions: Vec<String>,
+    pub scoped_permissions: Vec<String>,
     pub require_auth: bool,
     pub query_route: Option<crate::schema::QueryRouteSpec>,
     pub query_schema: Option<crate::schema::SchemaExpr>,
@@ -64,7 +64,7 @@ impl Default for RouteMeta {
             transactional: false,
             ws_rpc: true,
             permissions: Vec::new(),
-            tenant_permissions: Vec::new(),
+            scoped_permissions: Vec::new(),
             require_auth: false,
             query_route: None,
             query_schema: None,
@@ -84,9 +84,9 @@ impl RouteMeta {
         }
     }
 
-    pub fn add_tenant_permission(&mut self, perm: String) {
-        if !self.tenant_permissions.contains(&perm) {
-            self.tenant_permissions.push(perm);
+    pub fn add_scoped_permission(&mut self, perm: String) {
+        if !self.scoped_permissions.contains(&perm) {
+            self.scoped_permissions.push(perm);
         }
     }
 }

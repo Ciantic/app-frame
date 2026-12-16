@@ -20,7 +20,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
          [`appframe::db::Selected`], `Set` when the query selected it and `Absent` otherwise."
     );
     let generics = &input.generics;
-    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
 
     let mut definitions = Vec::new();
     let mut decoders = Vec::new();
@@ -94,36 +93,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
-    let tenant_filterable = match (&annotations.shape, &annotations.tenant) {
-        (annotations::Shape::Table(_) | annotations::Shape::SubQuery(_), Some(tenant)) => {
-            let is_filterable = annotations.columns.iter().any(|col| match col {
-                annotations::Column::Scalar {
-                    name, query_ops, ..
-                } => {
-                    name == tenant
-                        && query_ops.iter().any(|op| {
-                            matches!(
-                                op,
-                                annotations::FilterOperator::Eq | annotations::FilterOperator::Any
-                            )
-                        })
-                }
-                _ => false,
-            });
-            if is_filterable {
-                quote! {
-                    #[automatically_derived]
-                    impl #impl_generics ::appframe::db::TenantFilterable for #name #type_generics
-                        #where_clause
-                    {}
-                }
-            } else {
-                quote!()
-            }
-        }
-        _ => quote!(),
-    };
-
     Ok(quote! {
         #columns
 
@@ -192,8 +161,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
             #register_fn
         }
-
-        #tenant_filterable
     })
 }
 

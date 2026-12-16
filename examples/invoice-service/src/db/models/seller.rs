@@ -54,7 +54,7 @@ pub struct Seller {
     #[db(query_ops(eq, any))]
     pub id: SellerId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(query_ops(eq, any))]
     #[db(foreign_key(table = "tenant", column = "id"))]
     pub tenant_id: TenantId,

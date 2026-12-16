@@ -32,7 +32,7 @@ GROUP BY i."tenant_id", i."customer_id"
     target_key = [tenant_id, id]
 ))]
 pub struct CustomerInvoiceSummary {
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
 

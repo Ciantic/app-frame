@@ -117,7 +117,7 @@ async fn custom_routes_do_not_declare_default_rbac_metadata() {
     for route in router.routes() {
         assert!(route.metadata.require_auth);
         assert!(route.metadata.permissions.is_empty());
-        assert!(route.metadata.tenant_permissions.is_empty());
+        assert!(route.metadata.scoped_permissions.is_empty());
     }
 }
 

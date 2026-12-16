@@ -26,7 +26,7 @@ use appframe::db::QueryGraph;
 use appframe::db::Queryable;
 use appframe::db::RawFilter;
 use appframe::db::RawInclude;
-use appframe::db::TenantRow;
+use appframe::db::WriteGuardRow;
 use appframe::state::HasAuth;
 use appframe::state::WithCtx;
 use std::sync::Arc;
@@ -206,14 +206,28 @@ where
     }
 }
 
-/// Checks every insert, patch or delete input against the tenant it carries.
-pub fn authorize_rows<S, R>(session: &S, rows: &[R], scope: &str, action: &str) -> ApiResult<()>
+/// Returns the sole write-guard column of `M`, or `None` when `M` has zero or multiple write guards.
+fn single_write_guard<M: Model>() -> Option<&'static str> {
+    match M::meta().write_guards() {
+        [col] => Some(col),
+        _ => None,
+    }
+}
+
+/// Checks every insert, patch, merge, or delete input against its write-guard tenant value, else global permission.
+pub fn authorize_rows<S, R>(
+    session: &S,
+    rows: &[R],
+    guard_column: Option<&str>,
+    scope: &str,
+    action: &str,
+) -> ApiResult<()>
 where
     S: TenantSession,
-    R: TenantRow,
+    R: WriteGuardRow,
 {
     for row in rows {
-        match row.tenant() {
+        match guard_column.and_then(|col| row.write_guard(col)) {
             Some(value) => {
                 let tenant: TenantId =
                     serde_json::from_value(value.as_json()).map_err(ApiError::internal)?;
@@ -245,14 +259,14 @@ pub fn add_query_permission_meta<M: Queryable>(
     if M::meta().query_permissions().is_empty() {
         let perm = format!("{scope}:{action}");
         if tenant_column.is_some() {
-            meta.add_tenant_permission(perm);
+            meta.add_scoped_permission(perm);
         } else {
             meta.add_permission(perm);
         }
     } else {
         for perm in M::meta().query_permissions() {
             if tenant_column.is_some() {
-                meta.add_tenant_permission((*perm).to_owned());
+                meta.add_scoped_permission((*perm).to_owned());
             } else {
                 meta.add_permission((*perm).to_owned());
             }
@@ -269,7 +283,7 @@ pub fn add_row_permission_meta(
 ) {
     let perm = format!("{scope}:{action}");
     if has_tenant {
-        meta.add_tenant_permission(perm);
+        meta.add_scoped_permission(perm);
     } else {
         meta.add_permission(perm);
     }
@@ -375,7 +389,7 @@ where
         async move { allowed }
     })
     .with_meta(move |mut meta| {
-        meta.add_tenant_permission(format!("{scope}:{action}"));
+        meta.add_scoped_permission(format!("{scope}:{action}"));
         meta
     })
 }
@@ -405,7 +419,7 @@ where
             self,
             ctx.query,
             ctx.graph,
-            M::meta().tenant(),
+            single_write_guard::<M>(),
             default_scope::<M>(),
             "read",
         );
@@ -413,7 +427,12 @@ where
     }
 
     fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
-        add_query_permission_meta::<M>(meta, M::meta().tenant(), default_scope::<M>(), "read");
+        add_query_permission_meta::<M>(
+            meta,
+            single_write_guard::<M>(),
+            default_scope::<M>(),
+            "read",
+        );
     }
 }
 
@@ -421,7 +440,7 @@ impl<S, M, Sess> InsertAuthorizer<S, M> for TenantAuth<Sess>
 where
     S: Sync,
     M: Insertable,
-    M::Insert: TenantRow,
+    M::Insert: WriteGuardRow,
     Sess: TenantSession + Send + Sync,
 {
     fn authorize<'a>(
@@ -429,14 +448,20 @@ where
         _state: &'a S,
         entries: &'a [M::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(self, entries, default_scope::<M>(), "create");
+        let result = authorize_rows(
+            self,
+            entries,
+            single_write_guard::<M>(),
+            default_scope::<M>(),
+            "create",
+        );
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
         add_row_permission_meta(
             meta,
-            M::meta().tenant().is_some(),
+            single_write_guard::<M>().is_some(),
             default_scope::<M>(),
             "create",
         );
@@ -447,7 +472,7 @@ impl<S, M, Sess> PatchAuthorizer<S, M> for TenantAuth<Sess>
 where
     S: Sync,
     M: Patchable,
-    M::Patch: TenantRow,
+    M::Patch: WriteGuardRow,
     Sess: TenantSession + Send + Sync,
 {
     fn authorize<'a>(
@@ -455,14 +480,20 @@ where
         _state: &'a S,
         entries: &'a [M::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(self, entries, default_scope::<M>(), "patch");
+        let result = authorize_rows(
+            self,
+            entries,
+            single_write_guard::<M>(),
+            default_scope::<M>(),
+            "patch",
+        );
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
         add_row_permission_meta(
             meta,
-            M::meta().tenant().is_some(),
+            single_write_guard::<M>().is_some(),
             default_scope::<M>(),
             "patch",
         );
@@ -473,7 +504,7 @@ impl<S, M, Sess> MergeAuthorizer<S, M> for TenantAuth<Sess>
 where
     S: Sync,
     M: Mergeable,
-    M::Merge: TenantRow,
+    M::Merge: WriteGuardRow,
     Sess: TenantSession + Send + Sync,
 {
     fn authorize<'a>(
@@ -481,14 +512,20 @@ where
         _state: &'a S,
         entries: &'a [M::Merge],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(self, entries, default_scope::<M>(), "merge");
+        let result = authorize_rows(
+            self,
+            entries,
+            single_write_guard::<M>(),
+            default_scope::<M>(),
+            "merge",
+        );
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
         add_row_permission_meta(
             meta,
-            M::meta().tenant().is_some(),
+            single_write_guard::<M>().is_some(),
             default_scope::<M>(),
             "merge",
         );
@@ -499,7 +536,7 @@ impl<S, M, Sess> DeleteAuthorizer<S, M> for TenantAuth<Sess>
 where
     S: Sync,
     M: Deletable,
-    M::DeleteKey: TenantRow,
+    M::DeleteKey: WriteGuardRow,
     Sess: TenantSession + Send + Sync,
 {
     fn authorize<'a>(
@@ -507,14 +544,20 @@ where
         _state: &'a S,
         entries: &'a [M::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
-        let result = authorize_rows(self, entries, default_scope::<M>(), "delete");
+        let result = authorize_rows(
+            self,
+            entries,
+            single_write_guard::<M>(),
+            default_scope::<M>(),
+            "delete",
+        );
         Box::pin(async move { result })
     }
 
     fn update_meta(meta: &mut RouteMeta) {
         add_row_permission_meta(
             meta,
-            M::meta().tenant().is_some(),
+            single_write_guard::<M>().is_some(),
             default_scope::<M>(),
             "delete",
         );

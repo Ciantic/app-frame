@@ -95,7 +95,8 @@ async fn computed_amounts_follow_row_writes() {
     assert_eq!(header.total_amount, money(2636, 2));
     assert_eq!(header.version, 1);
 
-    InvoiceRow::patch([InvoiceRowPatch::new(row_id, tenant, row.version)
+    InvoiceRow::patch([InvoiceRowPatch::new(row_id, row.version)
+        .set_tenant_id(tenant)
         .set_quantity(Quantity(Decimal::new(3, 0)))])
     .execute(&db)
     .await
@@ -113,9 +114,9 @@ async fn computed_amounts_follow_row_writes() {
     assert_eq!(header.total_amount, money(3953, 2));
     assert_eq!(header.version, 2);
 
-    Invoice::patch([
-        InvoicePatch::new(invoice_id, tenant, header.version).set_notes("recalculated")
-    ])
+    Invoice::patch([InvoicePatch::new(invoice_id, header.version)
+        .set_tenant_id(tenant)
+        .set_notes("recalculated")])
     .execute(&db)
     .await
     .unwrap();
@@ -127,7 +128,7 @@ async fn computed_amounts_follow_row_writes() {
 
     InvoiceRow::delete([InvoiceRowDelete {
         id: row_id,
-        tenant_id: tenant,
+        tenant_id: Some(tenant),
         version: row.version,
     }])
     .execute(&db)
@@ -171,7 +172,7 @@ async fn deleting_an_invoice_cascades_its_rows() {
     let header = invoice(&db, invoice_id).await;
     Invoice::delete([InvoiceDelete {
         id: invoice_id,
-        tenant_id: tenant,
+        tenant_id: Some(tenant),
         version: header.version,
     }])
     .execute(&db)

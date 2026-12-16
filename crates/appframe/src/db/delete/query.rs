@@ -32,11 +32,15 @@ impl Default for DeleteLimits {
 }
 
 /// The delete key contract of `{Model}Delete` from `#[derive(DbDelete)]`.
-pub trait DeleteKey: crate::db::TenantRow + Sized {
+pub trait DeleteKey: crate::db::WriteGuardRow + Sized {
     type Model: Model;
     type Key: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
 
     fn identity_columns() -> Vec<(&'static str, &'static str)>;
+
+    fn write_guard_columns() -> Vec<(&'static str, &'static str)>;
+
+    fn write_guard_presences(&self) -> Vec<bool>;
 
     fn extract_key(&self) -> Self::Key;
 
@@ -54,6 +58,13 @@ pub trait DeleteKey: crate::db::TenantRow + Sized {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
 
+    fn bind_single_write_guard(
+        &self,
+        col_idx: usize,
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
     fn bind_identity_column(
         entries: &[Self],
         col_idx: usize,
@@ -63,6 +74,13 @@ pub trait DeleteKey: crate::db::TenantRow + Sized {
 
     fn bind_version_column(
         entries: &[Self],
+        args: &mut PgArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_write_guard_column(
+        entries: &[Self],
+        col_idx: usize,
         args: &mut PgArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
@@ -230,12 +248,14 @@ where
 
         if meta.version.is_some() {
             let id_cols = K::identity_columns();
+            let wg_cols = K::write_guard_columns();
             if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
                 let mut select_sql = String::new();
                 for (idx, col) in meta.primary_key.iter().enumerate() {
                     if idx > 0 {
                         select_sql.push_str(", ");
                     }
+                    select_sql.push_str("_t.");
                     push_identifier(&mut select_sql, col);
                 }
                 let mut table_sql = String::new();
@@ -244,39 +264,77 @@ where
                 let mut args = PgArguments::default();
                 let mut dummy = Vec::new();
                 let diag_sql = if missing_indices.len() == 1 {
-                    entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
+                    let entry = &entries[missing_indices[0]];
+                    entry.bind_single_identity(&mut args, &mut dummy)?;
                     let mut where_sql = String::new();
+                    let mut ph = 0usize;
                     for (idx, (col, _)) in id_cols.iter().enumerate() {
                         if idx > 0 {
                             where_sql.push_str(" AND ");
                         }
+                        ph += 1;
+                        where_sql.push_str("_t.");
                         push_identifier(&mut where_sql, col);
-                        where_sql.push_str(&format!(" = ${}", idx + 1));
+                        where_sql.push_str(&format!(" = ${ph}"));
                     }
-                    format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
-                } else if id_cols.len() == 1 {
-                    K::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
-                    let mut col_sql = String::new();
-                    push_identifier(&mut col_sql, id_cols[0].0);
-                    format!(
-                        "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
-                        id_cols[0].1
-                    )
-                } else {
-                    let mut col_list = String::new();
-                    let mut unnest_args = String::new();
-                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
-                        if idx > 0 {
-                            col_list.push_str(", ");
-                            unnest_args.push_str(", ");
+                    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                        if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
+                            ph += 1;
+                            where_sql.push_str(" AND _t.");
+                            push_identifier(&mut where_sql, col);
+                            where_sql.push_str(&format!(" = ${ph}"));
                         }
-                        push_identifier(&mut col_list, col);
+                    }
+                    format!("SELECT {select_sql} FROM {table_sql} AS _t WHERE {where_sql}")
+                } else {
+                    let mut unnest_args = Vec::new();
+                    let mut values_cols = Vec::new();
+                    let mut join_clauses = Vec::new();
+                    let mut ph = 0usize;
+                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                        let alias = format!("k_{idx}");
                         K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
-                        unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                        ph += 1;
+                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                        values_cols.push(quoted(&alias));
+                        join_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+                    }
+                    let wg_presences: Vec<Vec<bool>> = entries
+                        .iter()
+                        .map(DeleteKey::write_guard_presences)
+                        .collect();
+                    for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+                        let has_present = wg_presences.iter().any(|r| r[idx]);
+                        if !has_present {
+                            continue;
+                        }
+                        let has_absent = wg_presences.iter().any(|r| !r[idx]);
+                        let alias = format!("wg_{idx}");
+                        K::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
+                        ph += 1;
+                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                        values_cols.push(quoted(&alias));
+                        if has_absent {
+                            join_clauses.push(format!(
+                                "(_v.{} IS NULL OR _t.{} = _v.{})",
+                                quoted(&alias),
+                                quoted(col),
+                                quoted(&alias)
+                            ));
+                        } else {
+                            join_clauses.push(format!(
+                                "_t.{} = _v.{}",
+                                quoted(col),
+                                quoted(&alias)
+                            ));
+                        }
                     }
                     format!(
-                        "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * \
-                         FROM unnest({unnest_args}))"
+                        "SELECT {select_sql} FROM {table_sql} AS _t JOIN unnest({}) AS _v({}) ON \
+                         {}",
+                        unnest_args.join(", "),
+                        values_cols.join(", "),
+                        join_clauses.join(" AND ")
                     )
                 };
 
@@ -388,6 +446,17 @@ pub fn render_delete<K: DeleteKey>(
             sql.push_str(&placeholders.to_string());
         }
 
+        let wg_cols = K::write_guard_columns();
+        for (idx, (col, _)) in wg_cols.iter().enumerate() {
+            if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
+                placeholders += 1;
+                sql.push_str(" AND ");
+                push_identifier(&mut sql, col);
+                sql.push_str(" = $");
+                sql.push_str(&placeholders.to_string());
+            }
+        }
+
         if let Some(version_col) = meta.version {
             if !entry.bind_single_version(&mut arguments, &mut values)? {
                 return Err(DeleteError::VersionColumns);
@@ -431,6 +500,36 @@ pub fn render_delete<K: DeleteKey>(
         unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
         values_cols.push(quoted(&alias));
         where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+    }
+
+    let wg_cols = K::write_guard_columns();
+    if !wg_cols.is_empty() {
+        let wg_presences: Vec<Vec<bool>> = entries
+            .iter()
+            .map(DeleteKey::write_guard_presences)
+            .collect();
+        for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+            let has_present = wg_presences.iter().any(|r| r[idx]);
+            if !has_present {
+                continue;
+            }
+            let has_absent = wg_presences.iter().any(|r| !r[idx]);
+            let alias = format!("wg_{idx}");
+            K::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
+            placeholders += 1;
+            unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
+            values_cols.push(quoted(&alias));
+            if has_absent {
+                where_clauses.push(format!(
+                    "(_v.{} IS NULL OR _t.{} = _v.{})",
+                    quoted(&alias),
+                    quoted(col),
+                    quoted(&alias)
+                ));
+            } else {
+                where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+            }
+        }
     }
 
     if let Some(version_col) = meta.version {
@@ -485,7 +584,6 @@ pub enum DeleteError {
     DuplicateKey { detail: String },
     KeyColumns { expected: usize, actual: usize },
     VersionColumns,
-    TenantColumns,
     NotATable,
     NotFound { detail: String },
     VersionConflict { detail: String },
@@ -513,9 +611,6 @@ impl fmt::Display for DeleteError {
             ),
             DeleteError::VersionColumns => formatter
                 .write_str("the model's version column and the key's expected version disagree"),
-            DeleteError::TenantColumns => {
-                formatter.write_str("the model's tenant column and the key's tenant value disagree")
-            }
             DeleteError::NotATable => formatter
                 .write_str("a delete batch needs a table model, not a fragment or subquery"),
             DeleteError::NotFound { detail } => {

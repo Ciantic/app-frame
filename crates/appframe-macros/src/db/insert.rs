@@ -112,7 +112,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.version.as_ref() == Some(field)
                     || annotations.created_at.as_ref() == Some(field)
                     || annotations.updated_at.as_ref() == Some(field)
-                    || annotations.tenant.as_ref() == Some(field);
+                    || annotations.write_guards.contains(field);
                 let optional = match pg_default {
                     PgDefault::Declared(_) | PgDefault::Inherited => true,
                     PgDefault::None => *nullable,
@@ -223,23 +223,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
-    let tenant_row = match &annotations.tenant {
-        Some(tenant) => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #insert #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::Some(&self.#tenant)
+    let write_guard_arms: Vec<TokenStream> = annotations
+        .write_guards
+        .iter()
+        .map(|wg| {
+            let col = field_text(wg);
+            quote!(#col => ::core::option::Option::Some(&self.#wg),)
+        })
+        .collect();
+    let write_guard_row = quote! {
+        #[automatically_derived]
+        impl #impl_generics ::appframe::db::WriteGuardRow for #insert #type_generics #where_clause {
+            fn write_guard(&self, column: &str) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
+                match column {
+                    #(#write_guard_arms)*
+                    _ => ::core::option::Option::None,
                 }
             }
-        },
-        None => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #insert #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::None
-                }
-            }
-        },
+        }
     };
 
     let model_methods = match annotations.shape {
@@ -342,7 +343,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
-        #tenant_row
+        #write_guard_row
 
         #model_methods
     })

@@ -76,7 +76,7 @@ pub struct Widget {
     #[db(query_ops(eq, any))]
     pub id: WidgetId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
@@ -121,7 +121,7 @@ impl<S: Sync> QueryAuthorizer<S, Widget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
-        meta.add_tenant_permission("widget:read".to_owned());
+        meta.add_scoped_permission("widget:read".to_owned());
     }
 }
 
@@ -136,8 +136,8 @@ impl<S: Sync> QueryAuthorizer<S, Gadget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta, _graph: &QueryGraph) {
-        meta.add_tenant_permission("gadget:read".to_owned());
-        meta.add_tenant_permission("widget:read".to_owned());
+        meta.add_scoped_permission("gadget:read".to_owned());
+        meta.add_scoped_permission("widget:read".to_owned());
     }
 }
 
@@ -152,7 +152,7 @@ impl<S: Sync> InsertAuthorizer<S, Widget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        meta.add_tenant_permission("widget:create".to_owned());
+        meta.add_scoped_permission("widget:create".to_owned());
     }
 }
 
@@ -167,7 +167,7 @@ impl<S: Sync> PatchAuthorizer<S, Widget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        meta.add_tenant_permission("widget:patch".to_owned());
+        meta.add_scoped_permission("widget:patch".to_owned());
     }
 }
 
@@ -182,7 +182,7 @@ impl<S: Sync> MergeAuthorizer<S, Widget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        meta.add_tenant_permission("widget:merge".to_owned());
+        meta.add_scoped_permission("widget:merge".to_owned());
     }
 }
 
@@ -197,7 +197,7 @@ impl<S: Sync> DeleteAuthorizer<S, Widget> for TestSession {
     }
 
     fn update_meta(meta: &mut RouteMeta) {
-        meta.add_tenant_permission("widget:delete".to_owned());
+        meta.add_scoped_permission("widget:delete".to_owned());
     }
 }
 
@@ -247,7 +247,7 @@ async fn the_full_router_builds_with_metadata() {
     assert_eq!(router.routes().len(), 5);
     assert!(router.routes()[0].metadata.require_auth);
     assert_eq!(
-        router.routes()[0].metadata.tenant_permissions,
+        router.routes()[0].metadata.scoped_permissions,
         vec!["widget:read"]
     );
     assert!(router.routes()[0].metadata.transactional);
@@ -268,7 +268,7 @@ struct Gadget {
     #[db(pgtype = "uuid")]
     id: WidgetId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     tenant_id: TenantId,
 }
@@ -280,7 +280,7 @@ fn a_query_permission_override_is_what_the_route_declares() {
         .with_middleware(authenticate(HeaderAuth));
 
     assert_eq!(
-        router.routes()[0].metadata.tenant_permissions,
+        router.routes()[0].metadata.scoped_permissions,
         vec!["gadget:read", "widget:read"]
     );
 }
@@ -640,15 +640,15 @@ fn custom_authorizers_work_without_has_session_and_control_route_meta() {
         router.routes()[0].metadata.permissions,
         vec!["custom:widget:read"]
     );
-    assert!(router.routes()[0].metadata.tenant_permissions.is_empty());
+    assert!(router.routes()[0].metadata.scoped_permissions.is_empty());
     assert_eq!(
         router.routes()[1].metadata.permissions,
         vec!["custom:widget:create"]
     );
     assert!(router.routes()[5].metadata.permissions.is_empty());
-    assert!(router.routes()[5].metadata.tenant_permissions.is_empty());
+    assert!(router.routes()[5].metadata.scoped_permissions.is_empty());
     assert!(router.routes()[6].metadata.permissions.is_empty());
-    assert!(router.routes()[6].metadata.tenant_permissions.is_empty());
+    assert!(router.routes()[6].metadata.scoped_permissions.is_empty());
 }
 
 #[tokio::test]

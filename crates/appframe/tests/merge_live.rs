@@ -18,7 +18,7 @@ struct WidgetLive {
     #[db(pgtype = "uuid")]
     id: Uuid,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     tenant_id: Uuid,
 

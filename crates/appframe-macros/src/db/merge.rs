@@ -38,7 +38,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut batch_cell_arms = Vec::new();
 
     let mut pk_fields: Vec<(&Ident, TokenStream)> = Vec::new();
-    let mut separate_tenant: Option<(&Ident, TokenStream)> = None;
+    let mut separate_write_guards: Vec<(&Ident, TokenStream)> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
 
@@ -148,14 +148,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
 
-        if annotations.tenant.as_ref() == Some(field_name) {
+        if annotations.write_guards.contains(field_name) {
             let col = field_text(field_name);
             definitions.push(quote! {
                 #[garde(skip)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
-            separate_tenant = Some((field_name, pg_type_expr));
+            separate_write_guards.push((field_name, pg_type_expr));
             schema_pushes.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #col,
@@ -384,23 +384,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
-    let tenant_row = match &annotations.tenant {
-        Some(tenant) => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #merge #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::Some(&self.#tenant)
+    let write_guard_arms: Vec<TokenStream> = annotations
+        .write_guards
+        .iter()
+        .map(|wg| {
+            let col = field_text(wg);
+            quote!(#col => ::core::option::Option::Some(&self.#wg),)
+        })
+        .collect();
+    let write_guard_row = quote! {
+        #[automatically_derived]
+        impl #impl_generics ::appframe::db::WriteGuardRow for #merge #type_generics #where_clause {
+            fn write_guard(&self, column: &str) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
+                match column {
+                    #(#write_guard_arms)*
+                    _ => ::core::option::Option::None,
                 }
             }
-        },
-        None => quote! {
-            #[automatically_derived]
-            impl #impl_generics ::appframe::db::TenantRow for #merge #type_generics #where_clause {
-                fn tenant(&self) -> ::core::option::Option<&dyn ::appframe::db::Bind> {
-                    ::core::option::Option::None
-                }
-            }
-        },
+        }
     };
 
     let is_table = matches!(annotations.shape, annotations::Shape::Table(_));
@@ -447,7 +448,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .collect();
 
     let mut all_identity: Vec<(&Ident, TokenStream)> = pk_fields;
-    if let Some((f, pg_ty)) = &separate_tenant {
+    for (f, pg_ty) in &separate_write_guards {
         all_identity.push((*f, pg_ty.clone()));
     }
 
@@ -486,27 +487,31 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
 
-    let (sep_tenant_expr, bind_tenant_body) = match separate_tenant {
-        Some((f, pg_ty)) => {
+    let wg_col_entries: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .map(|(f, pg_ty)| {
             let col = field_text(f);
             let lit = syn::LitStr::new(&col, f.span());
-            (
-                quote!(::core::option::Option::Some((#lit, #pg_ty))),
-                quote! {
+            quote!((#lit, #pg_ty))
+        })
+        .collect();
+
+    let batch_wg_arms: Vec<TokenStream> = separate_write_guards
+        .iter()
+        .enumerate()
+        .map(|(idx, (f, _))| {
+            quote! {
+                #idx => {
                     ::appframe::db::batch::bind_column_scalar(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
                         args,
                     )?;
                     values.push(::appframe::db::serde_json::Value::Null);
                     ::core::result::Result::Ok(())
-                },
-            )
-        }
-        None => (
-            quote!(::core::option::Option::None),
-            quote!(::core::result::Result::Ok(())),
-        ),
-    };
+                }
+            }
+        })
+        .collect();
 
     let bind_ver_body = match version_field {
         Some(v) => quote! {
@@ -609,8 +614,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::std::vec![#(#pk_col_entries),*]
             }
 
-            fn separate_tenant_column() -> ::core::option::Option<(&'static str, &'static str)> {
-                #sep_tenant_expr
+            fn separate_write_guard_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+                ::std::vec![#(#wg_col_entries),*]
             }
 
             fn identity_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
@@ -679,12 +684,16 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #[allow(unused_variables)]
-            fn bind_tenant_column(
+            fn bind_write_guard_column(
                 entries: &[Self],
+                col_idx: usize,
                 args: &mut ::sqlx::postgres::PgArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<(), ::sqlx::Error> {
-                #bind_tenant_body
+                match col_idx {
+                    #(#batch_wg_arms)*
+                    _ => ::core::result::Result::Ok(()),
+                }
             }
 
             #[allow(unused_variables)]
@@ -714,7 +723,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             type Merge = #merge #type_generics;
         }
 
-        #tenant_row
+        #write_guard_row
 
         #merge_methods
     })

@@ -586,10 +586,10 @@ fn meta_jsdoc(heading_text: &str, meta: &RouteMeta) -> String {
             jsdoc_list(&meta.permissions)
         ));
     }
-    if !meta.tenant_permissions.is_empty() {
+    if !meta.scoped_permissions.is_empty() {
         access.push(format!(
-            "Tenant permissions: {} (held globally or in every owner tenant).",
-            jsdoc_list(&meta.tenant_permissions)
+            "Scoped permissions: {} (held globally or for every target scope).",
+            jsdoc_list(&meta.scoped_permissions)
         ));
     }
     if !access.is_empty() {
@@ -627,13 +627,13 @@ fn permission_descriptor_fields_for_meta(meta: &RouteMeta) -> Vec<String> {
         let items: Vec<String> = meta.permissions.iter().map(|p| json_str(p)).collect();
         fields.push(format!("permissions: [{}],", items.join(", ")));
     }
-    if !meta.tenant_permissions.is_empty() {
+    if !meta.scoped_permissions.is_empty() {
         let items: Vec<String> = meta
-            .tenant_permissions
+            .scoped_permissions
             .iter()
             .map(|p| json_str(p))
             .collect();
-        fields.push(format!("tenantPermissions: [{}],", items.join(", ")));
+        fields.push(format!("scopedPermissions: [{}],", items.join(", ")));
     }
     fields
 }

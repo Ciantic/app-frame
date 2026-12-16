@@ -53,7 +53,7 @@ db_model! {
         }
 
         primary_key: id,
-        tenant_owned: tenant_id,
+        write_guards: tenant_id,
 
         unique: [
             (tenant_id, id),
@@ -85,7 +85,7 @@ db_model! {
         }
 
         primary_key: id,
-        tenant_owned: tenant_id,
+        write_guards: tenant_id,
 
         foreign_keys: {
             tenant_id -> tenant(id),
@@ -164,7 +164,7 @@ db_model! {
             order_count: i64 as "bigint",
         }
 
-        tenant_owned: tenant_id,
+        write_guards: tenant_id,
         tiebreaker: (tenant_id, category_id),
         permissions: ["orders:read", "category:read"],
 
@@ -201,7 +201,7 @@ fn table_metadata_and_generated_types_work() {
     };
     assert_eq!(meta.table, "orders");
     assert_eq!(meta.primary_key, &["id"]);
-    assert_eq!(meta.tenant, Some("tenant_id"));
+    assert_eq!(meta.write_guards, &["tenant_id"]);
     assert_eq!(meta.created_at, Some("created_at"));
     assert_eq!(meta.updated_at, Some("updated_at"));
     assert_eq!(meta.version, Some("version"));
@@ -281,7 +281,7 @@ fn table_metadata_and_generated_types_work() {
 
     let _patch = OrderPatch {
         id: ItemId(Uuid::nil()),
-        tenant_id: Uuid::nil(),
+        tenant_id: Some(Uuid::nil()),
         version: 0,
         code: Patch::Absent,
         category_id: Patch::Absent,
@@ -358,7 +358,7 @@ fn subquery_metadata_works() {
     let Meta::SubQuery(sub) = OrderSummary::meta() else {
         panic!("expected subquery meta");
     };
-    assert_eq!(sub.tenant, Some("tenant_id"));
+    assert_eq!(sub.write_guards, &["tenant_id"]);
     assert_eq!(sub.tiebreaker, &["tenant_id", "category_id"]);
     assert_eq!(sub.query_permissions, &["orders:read", "category:read"]);
     assert_eq!(OrderSummary::CATEGORY.name, "category");

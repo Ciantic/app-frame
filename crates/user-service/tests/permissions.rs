@@ -13,7 +13,7 @@ use appframe::crud::QueryAuthorizer;
 use appframe::db::Bind;
 use appframe::db::DbModel;
 use appframe::db::Filter;
-use appframe::db::TenantRow;
+use appframe::db::WriteGuardRow;
 use appframe::http::CompiledRouter;
 use appframe::state::Auth;
 use appframe::state::Stateful;
@@ -45,7 +45,7 @@ pub struct Widget {
     #[db(query_ops(eq, any))]
     pub id: WidgetId,
 
-    #[db(tenant)]
+    #[db(write_guard)]
     #[db(pgtype = "uuid")]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
@@ -169,12 +169,15 @@ fn a_query_without_a_tenant_filter_uses_global_permission() {
 }
 
 struct Row {
-    tenant_id: TenantId,
+    tenant_id: Option<TenantId>,
 }
 
-impl TenantRow for Row {
-    fn tenant(&self) -> Option<&dyn Bind> {
-        Some(&self.tenant_id)
+impl WriteGuardRow for Row {
+    fn write_guard(&self, column: &str) -> Option<&dyn Bind> {
+        match column {
+            "tenant_id" => self.tenant_id.as_ref().map(|v| v as &dyn Bind),
+            _ => None,
+        }
     }
 }
 
@@ -187,14 +190,45 @@ fn rows_outside_the_session_tenant_are_forbidden() {
     let error = authorize_rows(
         &session,
         &[Row {
-            tenant_id: tenant(2),
+            tenant_id: Some(tenant(2)),
         }],
+        Some("tenant_id"),
         "widget",
         "update",
     )
     .unwrap_err();
 
     assert!(matches!(error, ApiError::Forbidden));
+}
+
+#[test]
+fn rows_without_guard_value_require_global_permission() {
+    let tenant_only = ScopedSession {
+        allowed: vec![(Some(tenant(1)), "widget", "update")],
+    };
+    let error = authorize_rows(
+        &tenant_only,
+        &[Row { tenant_id: None }],
+        Some("tenant_id"),
+        "widget",
+        "update",
+    )
+    .unwrap_err();
+    assert!(matches!(error, ApiError::Forbidden));
+
+    let global = ScopedSession {
+        allowed: vec![(None, "widget", "update")],
+    };
+    assert!(
+        authorize_rows(
+            &global,
+            &[Row { tenant_id: None }],
+            Some("tenant_id"),
+            "widget",
+            "update",
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -207,8 +241,9 @@ fn rows_inside_the_session_tenant_are_allowed() {
         authorize_rows(
             &session,
             &[Row {
-                tenant_id: tenant(1),
+                tenant_id: Some(tenant(1)),
             }],
+            Some("tenant_id"),
             "widget",
             "update",
         )
@@ -391,10 +426,10 @@ async fn permission_attributes_enforce_global_and_tenant_checks_and_emit_metadat
         router.routes()[0].metadata.permissions,
         vec!["invoice:send"]
     );
-    assert!(router.routes()[0].metadata.tenant_permissions.is_empty());
+    assert!(router.routes()[0].metadata.scoped_permissions.is_empty());
     assert!(router.routes()[1].metadata.permissions.is_empty());
     assert_eq!(
-        router.routes()[1].metadata.tenant_permissions,
+        router.routes()[1].metadata.scoped_permissions,
         vec!["widget:create"]
     );
 
@@ -485,5 +520,5 @@ fn tenant_auth_updates_query_route_metadata() {
         &mut meta,
         &appframe::db::QueryGraph::new(),
     );
-    assert_eq!(meta.tenant_permissions, vec!["widget:read"]);
+    assert_eq!(meta.scoped_permissions, vec!["widget:read"]);
 }

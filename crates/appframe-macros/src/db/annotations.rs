@@ -16,7 +16,7 @@ pub enum Role {
     Version,
     CreatedAt,
     UpdatedAt,
-    Tenant,
+    WriteGuard,
 }
 
 /// A `appframe::schema::FilterOperator` variant, known to the macro by its annotation name.
@@ -100,7 +100,7 @@ pub struct Annotations {
     pub version: Option<Ident>,
     pub created_at: Option<Ident>,
     pub updated_at: Option<Ident>,
-    pub tenant: Option<Ident>,
+    pub write_guards: Vec<Ident>,
     /// Every column in declaration order.
     pub columns: Vec<Column>,
     /// Foreign keys in declaration order, declared with `#[db(foreign_key)]`.
@@ -318,7 +318,7 @@ const ROLES: &[(&str, Role)] = &[
     ("version", Role::Version),
     ("created_at", Role::CreatedAt),
     ("updated_at", Role::UpdatedAt),
-    ("tenant", Role::Tenant),
+    ("write_guard", Role::WriteGuard),
 ];
 
 const FILTER_OPERATORS: &[(&str, FilterOperator)] = &[
@@ -491,14 +491,14 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         }
 
         let field_roles = &annotations.roles;
-        let primary_key_and_tenant = field_roles.len() == 2
+        let primary_key_and_write_guard = field_roles.len() == 2
             && field_roles.contains(&Role::PrimaryKey)
-            && field_roles.contains(&Role::Tenant);
-        if field_roles.len() > 1 && !primary_key_and_tenant {
+            && field_roles.contains(&Role::WriteGuard);
+        if field_roles.len() > 1 && !primary_key_and_write_guard {
             errors.push(syn::Error::new(
                 field.span(),
                 "a field can carry at most one `#[db(...)]` role, except `primary_key` and \
-                 `tenant` together",
+                 `write_guard` together",
             ));
         }
         if fragment && !field_roles.is_empty() {
@@ -507,17 +507,17 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                 "a fragment cannot carry `#[db(...)]` roles",
             ));
         }
-        let only_tenant_role = field_roles.len() == 1 && field_roles[0] == Role::Tenant;
-        if subquery && !field_roles.is_empty() && !only_tenant_role {
+        let only_write_guard_role = field_roles.len() == 1 && field_roles[0] == Role::WriteGuard;
+        if subquery && !field_roles.is_empty() && !only_write_guard_role {
             errors.push(syn::Error::new(
                 field.span(),
-                "a subquery can carry only the `tenant` role, because its rows are read-only",
+                "a subquery can carry only the `write_guard` role, because its rows are read-only",
             ));
         }
-        if field_roles.contains(&Role::Tenant) && annotations.pg_default.is_some() {
+        if field_roles.contains(&Role::WriteGuard) && annotations.pg_default.is_some() {
             errors.push(syn::Error::new(
                 field.span(),
-                "`#[db(tenant)]` field must not have a default",
+                "`#[db(write_guard)]` field must not have a default",
             ));
         }
         if fragment || subquery {
@@ -632,7 +632,11 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let version = unique(&roles, Role::Version, &mut errors);
     let created_at = unique(&roles, Role::CreatedAt, &mut errors);
     let updated_at = unique(&roles, Role::UpdatedAt, &mut errors);
-    let tenant = unique(&roles, Role::Tenant, &mut errors);
+    let write_guards: Vec<Ident> = roles
+        .iter()
+        .filter(|(role, _, _)| *role == Role::WriteGuard)
+        .map(|(_, name, _)| name.clone())
+        .collect();
 
     if matches!(shape, Some(Shape::Table(_)))
         && !roles.iter().any(|(role, _, _)| *role == Role::PrimaryKey)
@@ -819,7 +823,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         version,
         created_at,
         updated_at,
-        tenant,
+        write_guards,
         columns,
         foreign_keys,
         triggers,
@@ -1228,8 +1232,8 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 else {
                     return Err(meta.error(
                         "unknown attribute; expected `primary_key`, `version`, `created_at`, \
-                         `updated_at`, `tenant`, `flatten`, `pgtype`, `pgdefault`, `query_ops`, \
-                         `orderable` or `pg_trigger`",
+                         `updated_at`, `write_guard`, `flatten`, `pgtype`, `pgdefault`, \
+                         `query_ops`, `orderable` or `pg_trigger`",
                     ));
                 };
 
@@ -1651,7 +1655,7 @@ fn check_field_type(role: Role, field: &Field, errors: &mut Vec<syn::Error>) {
         Role::Version => "version",
         Role::CreatedAt => "created_at",
         Role::UpdatedAt => "updated_at",
-        Role::Tenant => "tenant",
+        Role::WriteGuard => "write_guard",
     };
 
     if is(&field.ty, "Option") {
@@ -2611,18 +2615,18 @@ mod tests {
         );
 
         assert!(
-            message.contains("a subquery can carry only the `tenant` role"),
+            message.contains("a subquery can carry only the `write_guard` role"),
             "{message}"
         );
     }
 
     #[test]
-    fn reads_a_tenant_role_in_a_subquery() {
+    fn reads_write_guard_roles_in_a_subquery() {
         let model = parse_model(
             r#"
             #[db(subquery = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id")]
             struct WidgetSummary {
-                #[db(tenant, pgtype = "uuid")]
+                #[db(write_guard, pgtype = "uuid")]
                 tenant_id: TenantId,
                 #[db(pgtype = "bigint")]
                 total: i64,
@@ -2631,11 +2635,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            model.tenant.unwrap().to_string(),
-            "tenant_id",
-            "a subquery may scope its rows by tenant"
-        );
+        assert_eq!(names(&model.write_guards), ["tenant_id"]);
     }
 
     #[test]
@@ -3158,15 +3158,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_tenant_role() {
+    fn reads_write_guard_roles() {
         let model = parse_model(
             r#"
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
                 id: WidgetId,
-                #[db(tenant, pgtype = "uuid")]
+                #[db(write_guard, pgtype = "uuid")]
                 tenant_id: TenantId,
+                #[db(write_guard, pgtype = "uuid")]
+                user_id: UserId,
                 #[db(pgtype = "text")]
                 name: String,
             }
@@ -3174,16 +3176,16 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(model.tenant.unwrap().to_string(), "tenant_id");
+        assert_eq!(names(&model.write_guards), ["tenant_id", "user_id"]);
     }
 
     #[test]
-    fn allows_tenant_and_primary_key_on_one_column() {
+    fn allows_write_guard_and_primary_key_on_one_column() {
         let model = parse_model(
             r#"
             #[db(table = "widget")]
             struct Widget {
-                #[db(primary_key, tenant, pgtype = "uuid")]
+                #[db(primary_key, write_guard, pgtype = "uuid")]
                 tenant_id: TenantId,
                 #[db(pgtype = "text")]
                 name: String,
@@ -3193,45 +3195,45 @@ mod tests {
         .unwrap();
 
         assert_eq!(names(&model.primary_key), ["tenant_id"]);
-        assert_eq!(model.tenant.unwrap().to_string(), "tenant_id");
+        assert_eq!(names(&model.write_guards), ["tenant_id"]);
     }
 
     #[test]
-    fn rejects_a_defaulted_tenant_column() {
+    fn rejects_a_defaulted_write_guard_column() {
         let message = error(
             r#"
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
                 id: WidgetId,
-                #[db(tenant, pgtype = "uuid", pgdefault = "uuidv7()")]
+                #[db(write_guard, pgtype = "uuid", pgdefault = "uuidv7()")]
                 tenant_id: TenantId,
             }
         "#,
         );
 
         assert!(
-            message.contains("`#[db(tenant)]` field must not have a default"),
+            message.contains("`#[db(write_guard)]` field must not have a default"),
             "{message}"
         );
     }
 
     #[test]
-    fn rejects_an_optional_tenant_column() {
+    fn rejects_an_optional_write_guard_column() {
         let message = error(
             r#"
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
                 id: WidgetId,
-                #[db(tenant, pgtype = "uuid")]
+                #[db(write_guard, pgtype = "uuid")]
                 tenant_id: Option<TenantId>,
             }
         "#,
         );
 
         assert!(
-            message.contains("`#[db(tenant)]` field must not be `Option`"),
+            message.contains("`#[db(write_guard)]` field must not be `Option`"),
             "{message}"
         );
     }

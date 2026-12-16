@@ -66,7 +66,7 @@ impl Default for MergeLimits {
     }
 }
 
-/// Metadata describing a non-key, non-tenant, non-version column included in `MERGE` statements.
+/// Metadata describing a non-key, non-write-guard, non-version column included in `MERGE` statements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergeColumnSpec {
     pub name: &'static str,
@@ -78,7 +78,7 @@ pub struct MergeColumnSpec {
 }
 
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
-pub trait MergeRow: crate::db::TenantRow + Sized {
+pub trait MergeRow: crate::db::WriteGuardRow + Sized {
     type Model: Model;
     type Key: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
     type Result: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
@@ -87,7 +87,7 @@ pub trait MergeRow: crate::db::TenantRow + Sized {
 
     fn pk_columns() -> Vec<(&'static str, &'static str)>;
 
-    fn separate_tenant_column() -> Option<(&'static str, &'static str)>;
+    fn separate_write_guard_columns() -> Vec<(&'static str, &'static str)>;
 
     fn identity_columns() -> Vec<(&'static str, &'static str)>;
 
@@ -121,8 +121,9 @@ pub trait MergeRow: crate::db::TenantRow + Sized {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
-    fn bind_tenant_column(
+    fn bind_write_guard_column(
         entries: &[Self],
+        col_idx: usize,
         args: &mut PgArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
@@ -439,7 +440,7 @@ pub fn render_merge<P: MergeRow>(
     check_batch_preconditions(entries, limits)?;
 
     let pk_cols = P::pk_columns();
-    let separate_tenant = P::separate_tenant_column();
+    let separate_write_guards = P::separate_write_guard_columns();
     let merge_cols = P::merge_columns();
     if pk_cols.is_empty() {
         return Err(MergeError::SqlError(format!(
@@ -491,14 +492,15 @@ pub fn render_merge<P: MergeRow>(
         insert_val_exprs.push(format!("_v.{}", quoted(&alias)));
     }
 
-    if let Some((t_col, t_pg_ty)) = separate_tenant {
-        P::bind_tenant_column(entries, &mut arguments, &mut values)?;
+    for (idx, (wg_col, wg_pg_ty)) in separate_write_guards.iter().enumerate() {
+        let alias = format!("wg_{idx}");
+        P::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
-        unnest_args.push(format!("${placeholders}::{t_pg_ty}[]"));
-        values_cols.push(quoted("tenant"));
-        matched_guards.push(format!("_t.{} = _v.{}", quoted(t_col), quoted("tenant")));
-        insert_col_names.push(quoted(t_col));
-        insert_val_exprs.push(format!("_v.{}", quoted("tenant")));
+        unnest_args.push(format!("${placeholders}::{wg_pg_ty}[]"));
+        values_cols.push(quoted(&alias));
+        matched_guards.push(format!("_t.{} = _v.{}", quoted(wg_col), quoted(&alias)));
+        insert_col_names.push(quoted(wg_col));
+        insert_val_exprs.push(format!("_v.{}", quoted(&alias)));
     }
 
     if let Some(version_col) = meta.version {

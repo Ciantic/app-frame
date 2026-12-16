@@ -1388,7 +1388,7 @@ struct Account {
     #[db(query_ops(eq, any))]
     id: Uuid,
 
-    #[db(tenant, pgtype = "uuid")]
+    #[db(write_guard, pgtype = "uuid")]
     #[db(query_ops(eq, any))]
     tenant_id: Uuid,
 
@@ -1404,7 +1404,7 @@ struct Project {
     #[db(query_ops(eq))]
     id: Uuid,
 
-    #[db(tenant, pgtype = "uuid")]
+    #[db(write_guard, pgtype = "uuid")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 

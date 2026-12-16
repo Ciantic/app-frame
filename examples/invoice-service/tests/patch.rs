@@ -22,12 +22,14 @@ fn tenant() -> Uuid {
 }
 
 #[test]
-fn customer_patch_requires_id_tenant_and_version() {
+fn customer_patch_requires_id_and_version_with_optional_tenant() {
     assert!(
         serde_json::from_value::<CustomerPatch>(json!({ "id": id(), "tenant_id": tenant() }))
             .is_err()
     );
-    assert!(serde_json::from_value::<CustomerPatch>(json!({ "id": id(), "version": 3 })).is_err());
+    let unguarded =
+        serde_json::from_value::<CustomerPatch>(json!({ "id": id(), "version": 3 })).unwrap();
+    assert_eq!(unguarded.tenant_id, None);
     assert!(
         serde_json::from_value::<CustomerPatch>(json!({ "tenant_id": tenant(), "version": 3 }))
             .is_err()
@@ -125,11 +127,8 @@ fn invoice_patch_reads_all_three_states() {
 
 #[test]
 fn invoice_patch_omits_absent_fields() {
-    let patch = InvoicePatch::new(
-        invoice_service::db::models::invoice::InvoiceId(id()),
-        TenantId(tenant()),
-        3,
-    );
+    let patch = InvoicePatch::new(invoice_service::db::models::invoice::InvoiceId(id()), 3)
+        .set_tenant_id(TenantId(tenant()));
 
     let value = serde_json::to_value(patch).unwrap();
 
@@ -140,12 +139,14 @@ fn invoice_patch_omits_absent_fields() {
 }
 
 #[test]
-fn invoice_patch_requires_id_tenant_and_version() {
+fn invoice_patch_requires_id_and_version_with_optional_tenant() {
     assert!(
         serde_json::from_value::<InvoicePatch>(json!({ "id": id(), "tenant_id": tenant() }))
             .is_err()
     );
-    assert!(serde_json::from_value::<InvoicePatch>(json!({ "id": id(), "version": 3 })).is_err());
+    let unguarded =
+        serde_json::from_value::<InvoicePatch>(json!({ "id": id(), "version": 3 })).unwrap();
+    assert_eq!(unguarded.tenant_id, None);
     assert!(
         serde_json::from_value::<InvoicePatch>(json!({ "tenant_id": tenant(), "version": 3 }))
             .is_err()

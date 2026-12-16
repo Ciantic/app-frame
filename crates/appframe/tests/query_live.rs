@@ -659,7 +659,7 @@ struct CustomerLive {
     #[db(query_ops(eq))]
     id: Uuid,
 
-    #[db(tenant, pgtype = "uuid")]
+    #[db(write_guard, pgtype = "uuid")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
@@ -676,7 +676,7 @@ struct InvoiceLive {
     #[db(query_ops(eq))]
     id: Uuid,
 
-    #[db(tenant, pgtype = "uuid")]
+    #[db(write_guard, pgtype = "uuid")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
@@ -696,7 +696,7 @@ struct InvoiceItemLive {
     #[db(query_ops(eq))]
     id: Uuid,
 
-    #[db(tenant, pgtype = "uuid")]
+    #[db(write_guard, pgtype = "uuid")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
