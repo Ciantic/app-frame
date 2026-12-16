@@ -145,6 +145,7 @@ db_model! {
         without: [DbDelete],
     }
 
+    #[derive(PartialEq, Eq, appframe::schema::Schema)]
     pub table OptOutVersion("opt_out_version") {
         columns: {
             id: ItemId = inherit,
@@ -153,6 +154,7 @@ db_model! {
 
         primary_key: id,
         version: none,
+        without: [PartialEq, Eq, Schema],
     }
 
     pub subquery OrderSummary {
@@ -179,6 +181,15 @@ db_model! {
 
         order: [order_count],
     }
+}
+
+#[test]
+fn models_support_schema_and_equality_by_default() {
+    fn check<T: appframe::schema::Schema + Eq>() {}
+
+    check::<Order>();
+    check::<Dimensions>();
+    check::<OrderSummary>();
 }
 
 #[test]

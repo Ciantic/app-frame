@@ -864,42 +864,28 @@ fn check_column_exists(
 }
 
 fn build_derives(shape: ShapeKind, without: &[Ident]) -> syn::Result<Vec<TokenStream2>> {
-    let mut entries: Vec<(&'static str, TokenStream2)> = match shape {
-        ShapeKind::Table => vec![
-            ("Debug", quote!(Debug)),
-            ("Clone", quote!(Clone)),
-            ("Serialize", quote!(::serde::Serialize)),
-            ("Deserialize", quote!(::serde::Deserialize)),
-            ("FromRow", quote!(::sqlx::FromRow)),
-            ("DbModel", quote!(::appframe::db::DbModel)),
+    let mut entries = vec![
+        ("Debug", quote!(Debug)),
+        ("Clone", quote!(Clone)),
+        ("PartialEq", quote!(PartialEq)),
+        ("Eq", quote!(Eq)),
+        ("Serialize", quote!(::serde::Serialize)),
+        ("Deserialize", quote!(::serde::Deserialize)),
+        ("Schema", quote!(::appframe::schema::Schema)),
+        ("FromRow", quote!(::sqlx::FromRow)),
+        ("DbModel", quote!(::appframe::db::DbModel)),
+    ];
+    if matches!(shape, ShapeKind::Table | ShapeKind::Fragment) {
+        entries.extend([
             ("DbPatch", quote!(::appframe::db::DbPatch)),
             ("DbInsert", quote!(::appframe::db::DbInsert)),
             ("DbMerge", quote!(::appframe::db::DbMerge)),
-            ("DbDelete", quote!(::appframe::db::DbDelete)),
-            ("DbQuery", quote!(::appframe::db::DbQuery)),
-        ],
-        ShapeKind::SubQuery => vec![
-            ("Debug", quote!(Debug)),
-            ("Clone", quote!(Clone)),
-            ("Serialize", quote!(::serde::Serialize)),
-            ("Deserialize", quote!(::serde::Deserialize)),
-            ("FromRow", quote!(::sqlx::FromRow)),
-            ("DbModel", quote!(::appframe::db::DbModel)),
-            ("DbQuery", quote!(::appframe::db::DbQuery)),
-        ],
-        ShapeKind::Fragment => vec![
-            ("Debug", quote!(Debug)),
-            ("Clone", quote!(Clone)),
-            ("Serialize", quote!(::serde::Serialize)),
-            ("Deserialize", quote!(::serde::Deserialize)),
-            ("FromRow", quote!(::sqlx::FromRow)),
-            ("DbModel", quote!(::appframe::db::DbModel)),
-            ("DbPatch", quote!(::appframe::db::DbPatch)),
-            ("DbInsert", quote!(::appframe::db::DbInsert)),
-            ("DbMerge", quote!(::appframe::db::DbMerge)),
-            ("DbQuery", quote!(::appframe::db::DbQuery)),
-        ],
-    };
+        ]);
+    }
+    if shape == ShapeKind::Table {
+        entries.push(("DbDelete", quote!(::appframe::db::DbDelete)));
+    }
+    entries.push(("DbQuery", quote!(::appframe::db::DbQuery)));
 
     for skip in without {
         let name = skip.to_string();
