@@ -1389,8 +1389,8 @@ fn parse_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<TriggerInp
             }
         } else if option.path.is_ident("body") {
             let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.trim().is_empty() {
+            let value = dedent_body(&value.value());
+            if value.is_empty() {
                 return Err(option.error("`body` must not be empty"));
             }
             if body.replace(value).is_some() {
@@ -1989,6 +1989,45 @@ fn validate_query_ops(
             errors.push(syn::Error::new(field.span(), msg));
         }
     }
+}
+
+/// Strips common leading whitespace (indoc-style) from a trigger body and trims blank edge lines.
+fn dedent_body(body: &str) -> String {
+    let inline_first = body
+        .lines()
+        .next()
+        .is_some_and(|line| !line.trim().is_empty());
+    let mut lines: Vec<&str> = body
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+
+    let skip = usize::from(inline_first);
+    let indent = lines
+        .iter()
+        .skip(skip)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
+        .min()
+        .unwrap_or(0);
+
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            if index < skip {
+                *line
+            } else if line.trim().is_empty() {
+                ""
+            } else {
+                &line[indent..]
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn combine(errors: Vec<syn::Error>) -> syn::Result<()> {
@@ -3604,6 +3643,38 @@ mod tests {
         assert!(
             message.contains("`#[db(pg_trigger)]` cannot be combined with a role"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn dedents_trigger_bodies_indoc_style() {
+        assert_eq!(
+            dedent_body("begin return new; end;"),
+            "begin return new; end;"
+        );
+        assert_eq!(dedent_body("   \n  \n"), "");
+
+        let multiline = "\n        begin\n            new.x := 1;\n                \n            \
+                         return new;\n        end;\n    ";
+        assert_eq!(
+            dedent_body(multiline),
+            "begin\n    new.x := 1;\n\n    return new;\nend;"
+        );
+
+        let inline_first = "begin\n            new.x := 1;\n            return new;\n        end;";
+        assert_eq!(
+            dedent_body(inline_first),
+            "begin\n    new.x := 1;\n    return new;\nend;"
+        );
+
+        let flush_left = "begin\n    new.x := 1;\nend;";
+        assert_eq!(dedent_body(flush_left), "begin\n    new.x := 1;\nend;");
+
+        let deeper_first_line =
+            "\n            -- comment\n        begin\n            return new;\n        end;\n";
+        assert_eq!(
+            dedent_body(deeper_first_line),
+            "    -- comment\nbegin\n    return new;\nend;"
         );
     }
 }

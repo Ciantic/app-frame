@@ -73,17 +73,19 @@ db_model! {
                 timing: before,
                 events: [insert, update],
                 columns: [net_amount, tax_amount],
-                body: r#"begin
-    new."net_amount" := coalesce((
-        select sum("net_amount") from "invoice_row"
-        where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
-    ), 0);
-    new."tax_amount" := coalesce((
-        select sum("tax_amount") from "invoice_row"
-        where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
-    ), 0);
-    return new;
-end;"#,
+                body: r#"
+                    begin
+                        new."net_amount" := coalesce((
+                            select sum("net_amount") from "invoice_row"
+                            where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
+                        ), 0);
+                        new."tax_amount" := coalesce((
+                            select sum("tax_amount") from "invoice_row"
+                            where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
+                        ), 0);
+                        return new;
+                    end;
+                "#,
             }
         }
     }

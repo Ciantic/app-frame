@@ -578,7 +578,10 @@ pub struct Invoice {
   - `language = "..."` defaults to `plpgsql`.
   - `body = "..."` is the function body as a plpgsql block, including
     `begin`/`end` and `return`. Without `body`, the nested form is a reference
-    and accepts only `name` and `on`.
+    and accepts only `name` and `on`. A multiline literal may be indented in
+    the source: the macro strips common leading whitespace (`indoc`-style,
+    ignoring the first line when it starts on the opening quote line) and trims
+    blank edge lines.
 - Definitions are deduplicated by `(on, name)`. Repeating one with identical
   fields is fine; repeating it with different fields is a compile error.
 - Any field carrying `pg_trigger`, definition or reference, is

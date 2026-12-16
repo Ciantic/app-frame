@@ -53,36 +53,40 @@ db_model! {
             invoice_row_totals {
                 timing: after,
                 events: [insert, update, delete],
-                body: r#"begin
-    if tg_op = 'DELETE' then
-        update "invoice" set "updated_at" = now(), "version" = "version" + 1
-        where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
-        return old;
-    end if;
+                body: r#"
+                    begin
+                        if tg_op = 'DELETE' then
+                            update "invoice" set "updated_at" = now(), "version" = "version" + 1
+                            where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
+                            return old;
+                        end if;
 
-    update "invoice" set "updated_at" = now(), "version" = "version" + 1
-    where "id" = new."invoice_id" and "tenant_id" = new."tenant_id";
+                        update "invoice" set "updated_at" = now(), "version" = "version" + 1
+                        where "id" = new."invoice_id" and "tenant_id" = new."tenant_id";
 
-    if tg_op = 'UPDATE'
-        and (old."invoice_id", old."tenant_id") is distinct from (new."invoice_id", new."tenant_id")
-    then
-        update "invoice" set "updated_at" = now(), "version" = "version" + 1
-        where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
-    end if;
+                        if tg_op = 'UPDATE'
+                            and (old."invoice_id", old."tenant_id") is distinct from (new."invoice_id", new."tenant_id")
+                        then
+                            update "invoice" set "updated_at" = now(), "version" = "version" + 1
+                            where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
+                        end if;
 
-    return new;
-end;"#,
+                        return new;
+                    end;
+                "#,
             },
             invoice_row_amounts {
                 timing: before,
                 events: [insert, update],
                 columns: [net_amount, tax_amount, total_amount],
-                body: r#"begin
-    new."net_amount" := round(coalesce(new."quantity", 0) * coalesce(new."unit_price", 0), 2);
-    new."tax_amount" := round(new."net_amount" * coalesce(new."tax_rate", 0), 2);
-    new."total_amount" := new."net_amount" + new."tax_amount";
-    return new;
-end;"#,
+                body: r#"
+                    begin
+                        new."net_amount" := round(coalesce(new."quantity", 0) * coalesce(new."unit_price", 0), 2);
+                        new."tax_amount" := round(new."net_amount" * coalesce(new."tax_rate", 0), 2);
+                        new."total_amount" := new."net_amount" + new."tax_amount";
+                        return new;
+                    end;
+                "#,
             },
         }
     }

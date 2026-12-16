@@ -120,11 +120,13 @@ db_model! {
                 timing: before,
                 events: [insert, update],
                 columns: [net, tax],
-                body: r#"begin
-                    new."net" := 0;
-                    new."tax" := 0;
-                    return new;
-                end;"#,
+                body: r#"
+                    begin
+                        new."net" := 0;
+                        new."tax" := 0;
+                        return new;
+                    end;
+                "#,
             }
         }
     }
@@ -234,6 +236,10 @@ fn table_metadata_and_generated_types_work() {
     assert_eq!(
         meta.trigger_definitions[0].events,
         &[TriggerEvent::Insert, TriggerEvent::Update]
+    );
+    assert_eq!(
+        meta.trigger_definitions[0].body,
+        "begin\n    new.\"net\" := 0;\n    new.\"tax\" := 0;\n    return new;\nend;"
     );
 
     let net_col = meta.columns.iter().find(|c| c.name == "net").unwrap();
