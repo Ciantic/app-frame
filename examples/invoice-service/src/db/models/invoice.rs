@@ -5,110 +5,75 @@ use super::seller::SellerId;
 use crate::db::primitives::date::Date;
 use crate::db::primitives::language::Language;
 use crate::db::primitives::money::Money;
-use appframe::db::DbDelete;
-use appframe::db::DbInsert;
-use appframe::db::DbMerge;
-use appframe::db::DbModel;
-use appframe::db::DbPatch;
-use appframe::db::DbQuery;
-use appframe::db::DbType;
+use appframe::db::db_model;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    garde::Validate,
-    DbType,
-)]
-#[db(pgtype = "uuid")]
-#[db(pgdefault = "uuidv7()")]
-#[sqlx(transparent)]
-pub struct InvoiceId(#[garde(skip)] pub Uuid);
+db_model! {
+    pub type InvoiceId(Uuid) as "uuid" = "uuidv7()";
 
-#[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbPatch,
-    DbInsert,
-    DbMerge,
-    DbDelete,
-    DbQuery,
-)]
-#[db(table = "invoice")]
-#[db(unique(columns = [tenant_id, id]))]
-#[db(index(columns = [customer_id]))]
-#[db(relation(
-    name = "customer",
-    target = Customer,
-    cardinality = optional_one,
-    local_key = [tenant_id, customer_id],
-    target_key = [tenant_id, id]
-))]
-#[db(relation(
-    name = "rows",
-    target = InvoiceRow,
-    cardinality = many,
-    local_key = [tenant_id, id],
-    target_key = [tenant_id, invoice_id]
-))]
-pub struct Invoice {
-    #[db(primary_key)]
-    #[db(pgdefault = inherit)]
-    #[db(query_ops(eq, any))]
-    pub id: InvoiceId,
+    pub table Invoice("invoice") {
+        columns: {
+            id: InvoiceId = inherit,
+            tenant_id: TenantId,
+            number: Option<String> as "text",
+            customer_id: Option<CustomerId>,
+            seller_id: Option<SellerId>,
+            language: Option<Language>,
+            issue_date: Option<Date>,
+            due_date: Option<Date>,
+            net_amount: Money = inherit,
+            tax_amount: Money = inherit,
+            total_amount: Money = virtual(r#""net_amount" + "tax_amount""#),
+            notes: Option<String> as "text",
+            created_at: DateTime<Utc> as "timestamptz" = "now()",
+            updated_at: DateTime<Utc> as "timestamptz" = "now()",
+            deleted_at: Option<DateTime<Utc>> as "timestamptz",
+            version: i64 as "bigint" = "0",
+        }
 
-    #[db(tenant)]
-    #[db(query_ops(eq, any))]
-    #[db(foreign_key(table = "tenant", column = "id"))]
-    pub tenant_id: TenantId,
+        primary_key: id,
+        tenant_owned: tenant_id,
 
-    #[db(pgtype = "text")]
-    #[db(unique)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<String>,
+        foreign_keys: {
+            tenant_id -> tenant(id),
+            customer_id -> customer(id) [scope = tenant_id],
+            seller_id -> seller(id) [scope = tenant_id],
+        }
 
-    #[db(query_ops(eq, any))]
-    #[db(foreign_key(table = "customer", column = "id", scope = "tenant_id"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub customer_id: Option<CustomerId>,
+        unique: [
+            (number),
+            (tenant_id, id),
+        ]
 
-    #[db(query_ops(eq, any))]
-    #[db(foreign_key(table = "seller", column = "id", scope = "tenant_id"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seller_id: Option<SellerId>,
+        indexes: [
+            (customer_id),
+        ]
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub language: Option<Language>,
+        relations: {
+            customer: Option<Customer> on (tenant_id, customer_id) = (tenant_id, id),
+            rows: Vec<InvoiceRow> on (tenant_id, id) = (tenant_id, invoice_id),
+        }
 
-    #[db(query_ops(gte, lte))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_date: Option<Date>,
+        filters: {
+            id: [eq, any],
+            tenant_id: [eq, any],
+            customer_id: [eq, any],
+            seller_id: [eq, any],
+            issue_date: [gte, lte],
+            deleted_at: [eq, neq],
+        }
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub due_date: Option<Date>,
+        order: [created_at, updated_at],
 
-    #[db(pgdefault = inherit)]
-    #[db(pg_trigger(
-        name = "invoice_totals",
-        timing = before,
-        events(insert, update),
-        body = r#"begin
+        triggers: {
+            invoice_totals {
+                timing: before,
+                events: [insert, update],
+                columns: [net_amount, tax_amount],
+                body: r#"begin
     new."net_amount" := coalesce((
         select sum("net_amount") from "invoice_row"
         where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
@@ -118,40 +83,8 @@ pub struct Invoice {
         where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
     ), 0);
     return new;
-end;"#
-    ))]
-    pub net_amount: Money,
-
-    #[db(pgdefault = inherit)]
-    #[db(pg_trigger = "invoice_totals")]
-    pub tax_amount: Money,
-
-    #[db(pg_virtual = "\"net_amount\" + \"tax_amount\"")]
-    pub total_amount: Money,
-
-    #[db(pgtype = "text")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-
-    #[db(created_at)]
-    #[db(pgtype = "timestamptz")]
-    #[db(pgdefault = "now()")]
-    #[db(orderable)]
-    pub created_at: DateTime<Utc>,
-
-    #[db(updated_at)]
-    #[db(pgtype = "timestamptz")]
-    #[db(pgdefault = "now()")]
-    #[db(orderable)]
-    pub updated_at: DateTime<Utc>,
-
-    #[db(pgtype = "timestamptz")]
-    #[db(query_ops(eq, neq))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deleted_at: Option<DateTime<Utc>>,
-
-    #[db(version)]
-    #[db(pgtype = "bigint")]
-    #[db(pgdefault = "0")]
-    pub version: i64,
+end;"#,
+            }
+        }
+    }
 }

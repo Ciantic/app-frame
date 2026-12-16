@@ -23,6 +23,7 @@ pub use appframe_macros::DbProjection;
 pub use appframe_macros::DbQuery;
 pub use appframe_macros::DbType;
 pub use appframe_macros::DbValue;
+pub use appframe_macros::db_model;
 pub use columns::Column;
 pub use columns::Columns;
 pub use delete::DeleteError;

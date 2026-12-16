@@ -10,6 +10,15 @@ use syn::DeriveInput;
 use syn::ItemFn;
 use syn::parse_macro_input;
 
+/// Generates a DB model struct and its `#[derive(...)]` / `#[db(...)]` / `#[serde(...)]` attributes from a schema DSL.
+#[proc_macro]
+pub fn db_model(input: TokenStream) -> TokenStream {
+    match db::dsl::expand(input.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 /// Reads a model's `#[db(...)]` annotations and generates `impl appframe::db::Model`.
 #[proc_macro_derive(DbModel, attributes(db))]
 pub fn derive_db_model(input: TokenStream) -> TokenStream {

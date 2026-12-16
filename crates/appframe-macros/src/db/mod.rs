@@ -2,6 +2,7 @@ pub mod annotations;
 pub mod columns;
 pub mod db_type;
 pub mod delete;
+pub mod dsl;
 pub mod insert;
 pub mod keys;
 pub mod merge;

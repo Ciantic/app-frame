@@ -1,0 +1,363 @@
+use appframe::db::DbType;
+use appframe::db::ForeignKeyAction;
+use appframe::db::Meta;
+use appframe::db::Model;
+use appframe::db::Patch;
+use appframe::db::TriggerEvent;
+use appframe::db::TriggerTiming;
+use appframe::db::UniqueKey;
+use appframe::db::db_model;
+use appframe::schema::FilterOperator;
+use chrono::DateTime;
+use chrono::Utc;
+use serde::Deserialize;
+use serde::Serialize;
+use uuid::Uuid;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    DbType,
+)]
+#[db(pgtype = "numeric(10,2)")]
+#[db(pgdefault = "0")]
+#[sqlx(transparent)]
+pub struct Amount(#[garde(skip)] pub i64);
+
+db_model! {
+    pub type ItemId(Uuid) as "uuid" = "uuidv7()";
+    pub type CodeId(String) as "text";
+
+    pub fragment Dimensions {
+        columns: {
+            width: i32 as "int4",
+            height: i32 as "int4",
+        }
+    }
+
+    pub table Category("category") {
+        columns: {
+            id: ItemId = inherit,
+            tenant_id: Uuid as "uuid",
+            name: String as "text",
+        }
+
+        primary_key: id,
+        tenant_owned: tenant_id,
+
+        unique: [
+            (tenant_id, id),
+        ]
+
+        relations: {
+            orders: Vec<Order> inverse Order::CATEGORY,
+        }
+
+        filters: {
+            id: [eq, any],
+            tenant_id: [eq, any],
+        }
+    }
+
+    pub table Order("orders") {
+        columns: {
+            id: ItemId = inherit,
+            tenant_id: Uuid as "uuid",
+            code: Option<String> as "text",
+            category_id: Option<ItemId>,
+            flatten size: Dimensions,
+            net: Amount = inherit,
+            tax: Amount = inherit,
+            total: Amount = virtual(r#""net" + "tax""#),
+            created_at: DateTime<Utc> as "timestamptz" = "now()",
+            updated_at: DateTime<Utc> as "timestamptz" = "now()",
+            version: i64 as "bigint" = "0",
+        }
+
+        primary_key: id,
+        tenant_owned: tenant_id,
+
+        foreign_keys: {
+            tenant_id -> tenant(id),
+            category_id -> category(id) [scope = tenant_id, on_delete = set_null, on_update = cascade],
+        }
+
+        unique: [
+            (code),
+            (tenant_id, id),
+        ]
+
+        indexes: [
+            (category_id),
+            orders_tenant_created_idx: (tenant_id, created_at),
+        ]
+
+        relations: {
+            category: Option<Category> on (tenant_id, category_id) = (tenant_id, id),
+            category_hidden: Option<Category> on (tenant_id, category_id) = (tenant_id, id) [includable = false],
+        }
+
+        filters: {
+            id: [eq, any],
+            tenant_id: [eq, any],
+            net: [gte, lte],
+        }
+
+        order: [created_at, updated_at],
+
+        triggers: {
+            order_totals {
+                timing: before,
+                events: [insert, update],
+                columns: [net, tax],
+                body: r#"begin
+                    new."net" := 0;
+                    new."tax" := 0;
+                    return new;
+                end;"#,
+            }
+        }
+    }
+
+    pub table Translation("translation") {
+        columns: {
+            lang: String as "text",
+            key: String as "text",
+            value: String as "text",
+            rev: i64 as "bigint" = "0",
+            version: String as "text",
+        }
+
+        primary_key: (lang, key),
+        version: rev,
+        without: [DbDelete],
+    }
+
+    pub table OptOutVersion("opt_out_version") {
+        columns: {
+            id: ItemId = inherit,
+            version: String as "text",
+        }
+
+        primary_key: id,
+        version: none,
+    }
+
+    pub subquery OrderSummary {
+        sql: r#"SELECT tenant_id, category_id, COUNT(*) AS order_count FROM "orders" GROUP BY tenant_id, category_id"#,
+
+        columns: {
+            tenant_id: Uuid as "uuid",
+            category_id: ItemId,
+            order_count: i64 as "bigint",
+        }
+
+        tenant_owned: tenant_id,
+        tiebreaker: (tenant_id, category_id),
+        permissions: ["orders:read", "category:read"],
+
+        relations: {
+            category: Category on (tenant_id, category_id) = (tenant_id, id),
+        }
+
+        filters: {
+            tenant_id: [eq, any],
+            order_count: [gte],
+        }
+
+        order: [order_count],
+    }
+}
+
+#[test]
+fn id_newtypes_generate_db_type_and_copy_when_supported() {
+    assert_eq!(<ItemId as DbType>::PG_TYPE, "uuid");
+    assert_eq!(<ItemId as DbType>::PG_DEFAULT, Some("uuidv7()"));
+    let copy_id = ItemId(Uuid::nil());
+    let copied = copy_id;
+    assert_eq!(copy_id, copied);
+
+    assert_eq!(<CodeId as DbType>::PG_TYPE, "text");
+    assert_eq!(<CodeId as DbType>::PG_DEFAULT, None);
+    let _code = CodeId("abc".to_owned());
+}
+
+#[test]
+fn table_metadata_and_generated_types_work() {
+    let Meta::Table(meta) = Order::meta() else {
+        panic!("expected table meta");
+    };
+    assert_eq!(meta.table, "orders");
+    assert_eq!(meta.primary_key, &["id"]);
+    assert_eq!(meta.tenant, Some("tenant_id"));
+    assert_eq!(meta.created_at, Some("created_at"));
+    assert_eq!(meta.updated_at, Some("updated_at"));
+    assert_eq!(meta.version, Some("version"));
+    assert_eq!(
+        meta.unique_keys,
+        &[
+            UniqueKey {
+                columns: &["tenant_id", "id"]
+            },
+            UniqueKey { columns: &["code"] },
+        ]
+    );
+    assert_eq!(meta.indexes.len(), 2);
+    assert_eq!(meta.indexes[0].name, "orders_category_id_idx");
+    assert_eq!(meta.indexes[0].columns, &["category_id"]);
+    assert_eq!(meta.indexes[1].name, "orders_tenant_created_idx");
+    assert_eq!(meta.indexes[1].columns, &["tenant_id", "created_at"]);
+
+    assert_eq!(meta.foreign_keys.len(), 2);
+    assert_eq!(meta.foreign_keys[1].table, "category");
+    assert_eq!(meta.foreign_keys[1].columns, &["tenant_id", "category_id"]);
+    assert_eq!(
+        meta.foreign_keys[1].referenced_columns,
+        &["tenant_id", "id"]
+    );
+    assert_eq!(meta.foreign_keys[1].on_delete, ForeignKeyAction::SetNull);
+    assert_eq!(meta.foreign_keys[1].on_update, ForeignKeyAction::Cascade);
+
+    assert_eq!(meta.trigger_definitions.len(), 1);
+    assert_eq!(meta.trigger_definitions[0].name, "order_totals");
+    assert_eq!(meta.trigger_definitions[0].timing, TriggerTiming::Before);
+    assert_eq!(
+        meta.trigger_definitions[0].events,
+        &[TriggerEvent::Insert, TriggerEvent::Update]
+    );
+
+    let net_col = meta.columns.iter().find(|c| c.name == "net").unwrap();
+    assert_eq!(net_col.triggers.len(), 1);
+    assert_eq!(net_col.triggers[0].name, "order_totals");
+    assert_eq!(
+        net_col.query_ops,
+        &[FilterOperator::Gte, FilterOperator::Lte]
+    );
+
+    let total_col = meta.columns.iter().find(|c| c.name == "total").unwrap();
+    assert_eq!(total_col.generated, Some(r#""net" + "tax""#));
+
+    assert!(meta.columns.iter().any(|c| c.name == "width"));
+    assert!(meta.columns.iter().any(|c| c.name == "height"));
+
+    assert_eq!(Order::CATEGORY.name, "category");
+    assert_eq!(Order::CATEGORY_HIDDEN.name, "category_hidden");
+    assert_eq!(Category::ORDERS.name, "orders");
+
+    let c = Order::columns();
+    let _query = Order::query()
+        .filters([c.net.gte(Amount(10))])
+        .order_by([c.created_at.desc()]);
+
+    let _insert = OrderInsert {
+        id: None,
+        tenant_id: Uuid::nil(),
+        code: None,
+        category_id: None,
+        size: DimensionsInsert {
+            width: 10,
+            height: 20,
+        },
+        created_at: None,
+        updated_at: None,
+        version: None,
+    };
+
+    let _patch = OrderPatch {
+        id: ItemId(Uuid::nil()),
+        tenant_id: Uuid::nil(),
+        version: 0,
+        code: Patch::Absent,
+        category_id: Patch::Absent,
+        size: DimensionsPatch {
+            width: Patch::Absent,
+            height: Patch::Absent,
+        },
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+    };
+
+    let _merge = OrderMerge {
+        id: ItemId(Uuid::nil()),
+        tenant_id: Uuid::nil(),
+        code: None,
+        category_id: None,
+        size: DimensionsMerge {
+            width: 10,
+            height: 20,
+        },
+        created_at: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: None,
+    };
+
+    let _pk = OrderPKV {
+        id: ItemId(Uuid::nil()),
+        version: 0,
+    };
+}
+
+#[test]
+fn option_fields_omit_none_on_serialize() {
+    let now = Utc::now();
+    let order = Order {
+        id: ItemId(Uuid::nil()),
+        tenant_id: Uuid::nil(),
+        code: None,
+        category_id: None,
+        size: Dimensions {
+            width: 1,
+            height: 2,
+        },
+        net: Amount(0),
+        tax: Amount(0),
+        total: Amount(0),
+        created_at: now,
+        updated_at: now,
+        version: 0,
+    };
+    let json = serde_json::to_value(&order).unwrap();
+    assert!(json.get("code").is_none());
+    assert!(json.get("category_id").is_none());
+}
+
+#[test]
+fn composite_pk_role_override_and_opt_out_work() {
+    let Meta::Table(trans) = Translation::meta() else {
+        panic!("expected table meta");
+    };
+    assert_eq!(trans.primary_key, &["lang", "key"]);
+    assert_eq!(trans.version, Some("rev"));
+    assert_eq!(trans.created_at, None);
+    assert_eq!(trans.updated_at, None);
+
+    let Meta::Table(opt_out) = OptOutVersion::meta() else {
+        panic!("expected table meta");
+    };
+    assert_eq!(opt_out.version, None);
+}
+
+#[test]
+fn subquery_metadata_works() {
+    let Meta::SubQuery(sub) = OrderSummary::meta() else {
+        panic!("expected subquery meta");
+    };
+    assert_eq!(sub.tenant, Some("tenant_id"));
+    assert_eq!(sub.tiebreaker, &["tenant_id", "category_id"]);
+    assert_eq!(sub.query_permissions, &["orders:read", "category:read"]);
+    assert_eq!(OrderSummary::CATEGORY.name, "category");
+    let c = OrderSummary::columns();
+    let _q = OrderSummary::query()
+        .filters([c.order_count.gte(1)])
+        .order_by([c.order_count.desc()]);
+}
