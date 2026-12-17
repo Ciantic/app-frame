@@ -54,6 +54,7 @@ pub use model::Deletable;
 pub use model::ErasedColumn;
 pub use model::ForeignKey;
 pub use model::ForeignKeyAction;
+pub use model::Identity;
 pub use model::Index;
 pub use model::Insertable;
 pub use model::Mergeable;

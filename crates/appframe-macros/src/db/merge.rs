@@ -43,57 +43,59 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
-        let (field_name, ty, nullable, pg_type, pg_default, generated, triggers) = match column {
-            Column::Scalar {
-                name,
-                ty,
-                nullable,
-                pg_type,
-                pg_default,
-                generated,
-                triggers,
-                ..
-            } => (
-                name, ty, *nullable, pg_type, pg_default, generated, triggers,
-            ),
-            Column::Flattened { name, ty } => {
-                let nested = merge_type(ty);
-                definitions.push(quote! {
-                    #[serde(flatten)]
-                    #[garde(dive)]
-                    pub #name: #nested
-                });
-                to_merge_fields.push(quote! {
-                    #name: ::core::convert::From::from(self.#name.clone())
-                });
-                merge_col_pushes.push(quote! {
-                    cols.extend(<#nested as ::appframe::db::MergeRow>::merge_columns());
-                });
-                cell_presence_pushes.push(quote! {
+        let (field_name, ty, nullable, pg_type, pg_default, generated, identity, triggers) =
+            match column {
+                Column::Scalar {
+                    name,
+                    ty,
+                    nullable,
+                    pg_type,
+                    pg_default,
+                    generated,
+                    identity,
+                    triggers,
+                    ..
+                } => (
+                    name, ty, *nullable, pg_type, pg_default, generated, identity, triggers,
+                ),
+                Column::Flattened { name, ty } => {
+                    let nested = merge_type(ty);
+                    definitions.push(quote! {
+                        #[serde(flatten)]
+                        #[garde(dive)]
+                        pub #name: #nested
+                    });
+                    to_merge_fields.push(quote! {
+                        #name: ::core::convert::From::from(self.#name.clone())
+                    });
+                    merge_col_pushes.push(quote! {
+                        cols.extend(<#nested as ::appframe::db::MergeRow>::merge_columns());
+                    });
+                    cell_presence_pushes.push(quote! {
                     out.extend(<#nested as ::appframe::db::MergeRow>::cell_presences(&self.#name));
                 });
-                invalid_null_checks.push(quote! {
-                    if let ::core::option::Option::Some(col) =
-                        <#nested as ::appframe::db::MergeRow>::has_invalid_null(&self.#name)
-                    {
-                        return ::core::option::Option::Some(col);
-                    }
-                });
-                batch_cell_arms.push(quote! {
-                    let count = <#nested as ::appframe::db::MergeRow>::merge_columns().len();
-                    if col_idx < offset + count {
-                        let sub: ::std::vec::Vec<#nested> =
-                            entries.iter().map(|e| e.#name.clone()).collect();
-                        return <#nested as ::appframe::db::MergeRow>::bind_merge_column(
-                            &sub,
-                            col_idx - offset,
-                            args,
-                            values,
-                        );
-                    }
-                    offset += count;
-                });
-                schema_pushes.push(quote! {
+                    invalid_null_checks.push(quote! {
+                        if let ::core::option::Option::Some(col) =
+                            <#nested as ::appframe::db::MergeRow>::has_invalid_null(&self.#name)
+                        {
+                            return ::core::option::Option::Some(col);
+                        }
+                    });
+                    batch_cell_arms.push(quote! {
+                        let count = <#nested as ::appframe::db::MergeRow>::merge_columns().len();
+                        if col_idx < offset + count {
+                            let sub: ::std::vec::Vec<#nested> =
+                                entries.iter().map(|e| e.#name.clone()).collect();
+                            return <#nested as ::appframe::db::MergeRow>::bind_merge_column(
+                                &sub,
+                                col_idx - offset,
+                                args,
+                                values,
+                            );
+                        }
+                        offset += count;
+                    });
+                    schema_pushes.push(quote! {
                     let nested_schema = {
                         #[allow(unused_imports)]
                         use ::appframe::schema::FallbackSchema as _;
@@ -107,9 +109,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         fields.extend(nested_fields);
                     }
                 });
-                continue;
-            }
-        };
+                    continue;
+                }
+            };
 
         if generated.is_some() || !triggers.is_empty() {
             continue;
@@ -145,6 +147,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     false,
                 ));
             });
+            continue;
+        }
+
+        if matches!(identity, Some(annotations::Identity::Always)) {
             continue;
         }
 

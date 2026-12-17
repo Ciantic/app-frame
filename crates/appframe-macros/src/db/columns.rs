@@ -54,6 +54,7 @@ pub(crate) fn expand(
                 query_ops,
                 orderable,
                 generated: generated_expression,
+                identity: _,
                 triggers,
             } => {
                 let variant = variant(field);

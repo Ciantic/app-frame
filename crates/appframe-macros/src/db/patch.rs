@@ -52,80 +52,82 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
-        let (field_name, ty, nullable, pg_type, pg_default, generated, triggers) = match column {
-            Column::Scalar {
-                name,
-                ty,
-                nullable,
-                pg_type,
-                pg_default,
-                generated,
-                triggers,
-                ..
-            } => (
-                name, ty, *nullable, pg_type, pg_default, generated, triggers,
-            ),
-            Column::Flattened { name, ty } => {
-                let nested = patch_type(ty);
-                definitions.push(quote! {
-                    #[serde(flatten)]
-                    #[garde(dive)]
-                    pub #name: #nested
-                });
-                initializers.push(quote!(#name: <#nested>::new()));
-                empty_patch_fields.push(quote!(#name: <#nested>::new()));
+        let (field_name, ty, nullable, pg_type, pg_default, generated, identity, triggers) =
+            match column {
+                Column::Scalar {
+                    name,
+                    ty,
+                    nullable,
+                    pg_type,
+                    pg_default,
+                    generated,
+                    identity,
+                    triggers,
+                    ..
+                } => (
+                    name, ty, *nullable, pg_type, pg_default, generated, identity, triggers,
+                ),
+                Column::Flattened { name, ty } => {
+                    let nested = patch_type(ty);
+                    definitions.push(quote! {
+                        #[serde(flatten)]
+                        #[garde(dive)]
+                        pub #name: #nested
+                    });
+                    initializers.push(quote!(#name: <#nested>::new()));
+                    empty_patch_fields.push(quote!(#name: <#nested>::new()));
 
-                patch_col_pushes.push(quote! {
-                    cols.extend(<#nested as ::appframe::db::PatchRow>::patch_columns());
-                });
-                cell_presence_pushes.push(quote! {
+                    patch_col_pushes.push(quote! {
+                        cols.extend(<#nested as ::appframe::db::PatchRow>::patch_columns());
+                    });
+                    cell_presence_pushes.push(quote! {
                     out.extend(<#nested as ::appframe::db::PatchRow>::cell_presences(&self.#name));
                 });
-                invalid_null_checks.push(quote! {
-                    if let ::core::option::Option::Some(col) =
-                        <#nested as ::appframe::db::PatchRow>::has_invalid_null(&self.#name)
-                    {
-                        return ::core::option::Option::Some(col);
-                    }
-                });
-                single_cell_arms.push(quote! {
-                    let count = <#nested as ::appframe::db::PatchRow>::patch_columns().len();
-                    if col_idx < offset + count {
-                        return <#nested as ::appframe::db::PatchRow>::bind_single_cell(
-                            &self.#name,
-                            col_idx - offset,
-                            args,
-                            values,
-                        );
-                    }
-                    offset += count;
-                });
-                batch_cell_arms.push(quote! {
-                    let count = <#nested as ::appframe::db::PatchRow>::patch_columns().len();
-                    if col_idx < offset + count {
-                        let sub: ::std::vec::Vec<#nested> =
-                            entries.iter().map(|e| e.#name.clone()).collect();
-                        return <#nested as ::appframe::db::PatchRow>::bind_patch_column(
-                            &sub,
-                            col_idx - offset,
-                            args,
-                            values,
-                        );
-                    }
-                    offset += count;
-                });
+                    invalid_null_checks.push(quote! {
+                        if let ::core::option::Option::Some(col) =
+                            <#nested as ::appframe::db::PatchRow>::has_invalid_null(&self.#name)
+                        {
+                            return ::core::option::Option::Some(col);
+                        }
+                    });
+                    single_cell_arms.push(quote! {
+                        let count = <#nested as ::appframe::db::PatchRow>::patch_columns().len();
+                        if col_idx < offset + count {
+                            return <#nested as ::appframe::db::PatchRow>::bind_single_cell(
+                                &self.#name,
+                                col_idx - offset,
+                                args,
+                                values,
+                            );
+                        }
+                        offset += count;
+                    });
+                    batch_cell_arms.push(quote! {
+                        let count = <#nested as ::appframe::db::PatchRow>::patch_columns().len();
+                        if col_idx < offset + count {
+                            let sub: ::std::vec::Vec<#nested> =
+                                entries.iter().map(|e| e.#name.clone()).collect();
+                            return <#nested as ::appframe::db::PatchRow>::bind_patch_column(
+                                &sub,
+                                col_idx - offset,
+                                args,
+                                values,
+                            );
+                        }
+                        offset += count;
+                    });
 
-                let field = field_text(name);
-                let setter = format_ident!("set_{field}");
-                let doc = format!("Sets the flattened `{field}` patch.");
-                setters.push(quote! {
-                    #[doc = #doc]
-                    pub fn #setter(mut self, value: #nested) -> Self {
-                        self.#name = value;
-                        self
-                    }
-                });
-                schema_pushes.push(quote! {
+                    let field = field_text(name);
+                    let setter = format_ident!("set_{field}");
+                    let doc = format!("Sets the flattened `{field}` patch.");
+                    setters.push(quote! {
+                        #[doc = #doc]
+                        pub fn #setter(mut self, value: #nested) -> Self {
+                            self.#name = value;
+                            self
+                        }
+                    });
+                    schema_pushes.push(quote! {
                     let nested_schema = {
                         #[allow(unused_imports)]
                         use ::appframe::schema::FallbackSchema as _;
@@ -139,9 +141,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         fields.extend(nested_fields);
                     }
                 });
-                continue;
-            }
-        };
+                    continue;
+                }
+            };
 
         if generated.is_some() || !triggers.is_empty() {
             continue;
@@ -179,6 +181,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     false,
                 ));
             });
+            continue;
+        }
+
+        if matches!(identity, Some(annotations::Identity::Always)) {
             continue;
         }
 

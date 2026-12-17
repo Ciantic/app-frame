@@ -93,10 +93,14 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
     if let Some(expression) = column.generated {
         definition.push_str(&format!(" generated always as ({expression}) virtual"));
     }
+    if let Some(identity) = column.identity {
+        definition.push_str(&format!(" generated {} as identity", identity.as_str()));
+    }
     if !column.nullable {
         definition.push_str(" not null");
     }
     if column.generated.is_none()
+        && column.identity.is_none()
         && let Some(default) = column.pg_default
     {
         definition.push_str(&format!(" default {default}"));

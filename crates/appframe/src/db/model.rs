@@ -226,6 +226,23 @@ pub struct Trigger {
     pub body: &'static str,
 }
 
+/// Whether a column is a PostgreSQL identity column, from `#[db(pg_identity = ...)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    ByDefault,
+    Always,
+}
+
+impl Identity {
+    /// The keywords as DDL spells them.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Identity::ByDefault => "by default",
+            Identity::Always => "always",
+        }
+    }
+}
+
 /// One column's schema metadata as declared on a `#[derive(DbModel)]` struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnMeta {
@@ -234,6 +251,7 @@ pub struct ColumnMeta {
     pub pg_default: Option<&'static str>,
     pub nullable: bool,
     pub generated: Option<&'static str>,
+    pub identity: Option<Identity>,
     pub orderable: bool,
     pub query_ops: &'static [FilterOperator],
     pub triggers: &'static [TriggerRef],

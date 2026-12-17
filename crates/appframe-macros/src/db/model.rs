@@ -25,6 +25,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 query_ops,
                 orderable,
                 generated,
+                identity,
                 triggers,
             } => {
                 let literal = name.to_string();
@@ -47,6 +48,19 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 };
                 let generated = match generated {
                     Some(expression) => quote!(::core::option::Option::Some(#expression)),
+                    None => quote!(::core::option::Option::None),
+                };
+                let identity = match identity {
+                    Some(annotations::Identity::ByDefault) => {
+                        quote!(::core::option::Option::Some(
+                            ::appframe::db::Identity::ByDefault
+                        ))
+                    }
+                    Some(annotations::Identity::Always) => {
+                        quote!(::core::option::Option::Some(
+                            ::appframe::db::Identity::Always
+                        ))
+                    }
                     None => quote!(::core::option::Option::None),
                 };
                 let query_ops: Vec<TokenStream2> = query_ops
@@ -77,6 +91,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         pg_default: #pg_default,
                         nullable: #nullable,
                         generated: #generated,
+                        identity: #identity,
                         orderable: #orderable,
                         query_ops: &[#(#query_ops),*],
                         triggers: &[#(#triggers),*],

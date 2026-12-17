@@ -265,6 +265,8 @@ pub enum Column {
         orderable: bool,
         /// The generated-column expression from `#[db(pg_virtual = "...")]`.
         generated: Option<String>,
+        /// Identity column mode from `#[db(pg_identity = ...)]`.
+        identity: Option<Identity>,
         /// Triggers that fill this column, from `#[db(pg_trigger)]`.
         triggers: Vec<TriggerRef>,
     },
@@ -299,6 +301,13 @@ enum FieldDefault {
     Declared(String),
 }
 
+/// PostgreSQL identity column mode from `#[db(pg_identity = ...)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    ByDefault,
+    Always,
+}
+
 #[derive(Debug, Default)]
 struct FieldAnnotations {
     roles: Vec<Role>,
@@ -309,6 +318,7 @@ struct FieldAnnotations {
     orderable: bool,
     foreign_key: Option<ForeignKeyAnnotation>,
     pg_virtual: Option<String>,
+    pg_identity: Option<Identity>,
     triggers: Vec<TriggerInput>,
     unique: bool,
 }
@@ -464,6 +474,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(flatten)]` cannot be combined with `pg_virtual`",
                 ));
             }
+            if annotations.pg_identity.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(flatten)]` cannot be combined with `pg_identity`",
+                ));
+            }
             if !annotations.triggers.is_empty() {
                 errors.push(syn::Error::new(
                     field.span(),
@@ -527,6 +543,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(pg_virtual)]` is only legal on a table row",
                 ));
             }
+            if annotations.pg_identity.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(pg_identity)]` is only legal on a table row",
+                ));
+            }
             if annotations.foreign_key.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
@@ -561,10 +583,44 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(pg_trigger)]` cannot be combined with `pg_virtual`",
                 ));
             }
+            if annotations.pg_identity.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(pg_trigger)]` cannot be combined with `pg_identity`",
+                ));
+            }
             if !field_roles.is_empty() {
                 errors.push(syn::Error::new(
                     field.span(),
                     "`#[db(pg_trigger)]` cannot be combined with a role",
+                ));
+            }
+        }
+        let nullable = is(&field.ty, "Option");
+        if annotations.pg_identity.is_some() {
+            if annotations.pg_default.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(pg_identity)]` cannot be combined with `pgdefault`",
+                ));
+            }
+            if annotations.pg_virtual.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(pg_identity)]` cannot be combined with `pg_virtual`",
+                ));
+            }
+            if nullable {
+                errors.push(syn::Error::new(
+                    field.ty.span(),
+                    "`#[db(pg_identity)]` field must not be `Option`; PostgreSQL identity columns \
+                     are always `NOT NULL`",
+                ));
+            }
+            if field_roles.iter().any(|r| *r != Role::PrimaryKey) {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`#[db(pg_identity)]` can only be combined with `primary_key`",
                 ));
             }
         }
@@ -602,7 +658,6 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             Some(FieldDefault::Declared(default)) => PgDefault::Declared(default.clone()),
             None => PgDefault::None,
         };
-        let nullable = is(&field.ty, "Option");
         validate_query_ops(
             &name,
             &annotations.query_ops,
@@ -620,6 +675,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             query_ops: annotations.query_ops.clone(),
             orderable: annotations.orderable,
             generated: annotations.pg_virtual.clone(),
+            identity: annotations.pg_identity,
             triggers: field_triggers,
         });
     }
@@ -1151,6 +1207,31 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 if annotations.pg_virtual.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pg_virtual`"));
                 }
+            } else if meta.path.is_ident("pg_identity") {
+                if annotations.pg_identity.is_some() {
+                    return Err(meta.error("duplicate `pg_identity`"));
+                }
+                if !meta.input.peek(syn::Token![=]) {
+                    return Err(meta.error(
+                        "bare `pg_identity` is not supported; use `pg_identity = by_default` or \
+                         `pg_identity = always`",
+                    ));
+                }
+
+                let input = meta.value()?;
+                let value: Ident = input.parse().map_err(|_| {
+                    input.error("expected `by_default` or `always` after `pg_identity =`")
+                })?;
+                if value == "by_default" {
+                    annotations.pg_identity = Some(Identity::ByDefault);
+                } else if value == "always" {
+                    annotations.pg_identity = Some(Identity::Always);
+                } else {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        "expected `by_default` or `always` after `pg_identity =`",
+                    ));
+                }
             } else if meta.path.is_ident("unique") {
                 if annotations.unique {
                     return Err(meta.error("duplicate `unique`"));
@@ -1233,7 +1314,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                     return Err(meta.error(
                         "unknown attribute; expected `primary_key`, `version`, `created_at`, \
                          `updated_at`, `write_guard`, `flatten`, `pgtype`, `pgdefault`, \
-                         `query_ops`, `orderable` or `pg_trigger`",
+                         `pg_identity`, `query_ops`, `orderable` or `pg_trigger`",
                     ));
                 };
 
@@ -3678,5 +3759,179 @@ mod tests {
             dedent_body(deeper_first_line),
             "    -- comment\nbegin\n    return new;\nend;"
         );
+    }
+
+    #[test]
+    fn reads_pg_identity_modes() {
+        let model = parse_model(
+            r#"
+            #[db(table = "measurement_point")]
+            struct MeasurementPoint {
+                #[db(primary_key)]
+                #[db(pgtype = "bigint")]
+                #[db(pg_identity = by_default)]
+                id: i64,
+                #[db(pgtype = "bigint")]
+                #[db(pg_identity = always)]
+                seq: i64,
+            }
+        "#,
+        )
+        .unwrap();
+
+        let Column::Scalar {
+            identity: id_identity,
+            ..
+        } = &model.columns[0]
+        else {
+            panic!("expected scalar");
+        };
+        let Column::Scalar {
+            identity: seq_identity,
+            ..
+        } = &model.columns[1]
+        else {
+            panic!("expected scalar");
+        };
+
+        assert_eq!(*id_identity, Some(Identity::ByDefault));
+        assert_eq!(*seq_identity, Some(Identity::Always));
+    }
+
+    #[test]
+    fn rejects_invalid_pg_identity_forms_and_combinations() {
+        for (snippet, expected) in [
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint", pg_identity)]
+                    id: i64,
+                }
+                "#,
+                "bare `pg_identity` is not supported",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint", pg_identity = never)]
+                    id: i64,
+                }
+                "#,
+                "expected `by_default` or `always` after `pg_identity =`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint", pg_identity = always, pg_identity = by_default)]
+                    id: i64,
+                }
+                "#,
+                "duplicate `pg_identity`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint")]
+                    id: i64,
+                    #[db(flatten, pg_identity = always)]
+                    extra: Extra,
+                }
+                "#,
+                "`#[db(flatten)]` cannot be combined with `pg_identity`",
+            ),
+            (
+                r#"
+                #[db(fragment)]
+                struct F {
+                    #[db(pgtype = "bigint", pg_identity = by_default)]
+                    id: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` is only legal on a table row",
+            ),
+            (
+                r#"
+                #[db(subquery = "select 1 as id")]
+                struct S {
+                    #[db(pgtype = "bigint", pg_identity = by_default)]
+                    id: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` is only legal on a table row",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint", pg_identity = by_default)]
+                    id: Option<i64>,
+                }
+                "#,
+                "`#[db(pg_identity)]` field must not be `Option`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint", pgdefault = "1", pg_identity = by_default)]
+                    id: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` cannot be combined with `pgdefault`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint")]
+                    id: i64,
+                    #[db(pgtype = "bigint", pg_virtual = "1", pg_identity = always)]
+                    v: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` cannot be combined with `pg_virtual`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint")]
+                    id: i64,
+                    #[db(pgtype = "bigint", pg_trigger = "fill_seq", pg_identity = always)]
+                    seq: i64,
+                }
+                "#,
+                "`#[db(pg_trigger)]` cannot be combined with `pg_identity`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, pgtype = "bigint")]
+                    id: i64,
+                    #[db(version, pgtype = "bigint", pg_identity = by_default)]
+                    version: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` can only be combined with `primary_key`",
+            ),
+            (
+                r#"
+                #[db(table = "t")]
+                struct T {
+                    #[db(primary_key, write_guard, pgtype = "bigint", pg_identity = by_default)]
+                    id: i64,
+                }
+                "#,
+                "`#[db(pg_identity)]` can only be combined with `primary_key`",
+            ),
+        ] {
+            let message = error(snippet);
+            assert!(message.contains(expected), "{message}");
+        }
     }
 }

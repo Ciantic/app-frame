@@ -100,10 +100,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 nullable,
                 pg_default,
                 generated,
+                identity,
                 triggers,
                 ..
             } => {
-                if generated.is_some() || !triggers.is_empty() {
+                if generated.is_some()
+                    || !triggers.is_empty()
+                    || matches!(identity, Some(super::annotations::Identity::Always))
+                {
                     continue;
                 }
                 let text = field_text(field);
@@ -115,7 +119,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.write_guards.contains(field);
                 let optional = match pg_default {
                     PgDefault::Declared(_) | PgDefault::Inherited => true,
-                    PgDefault::None => *nullable,
+                    PgDefault::None => *nullable || identity.is_some(),
                 };
                 if annotations.version.as_ref() == Some(field) && optional {
                     to_insert_fields.push(quote!(#field: ::core::option::Option::None));

@@ -4,6 +4,7 @@ mod generator;
 
 use crate::db::Db;
 use crate::db::ForeignKeyAction;
+use crate::db::Identity;
 use crate::db::TableMeta;
 use crate::db::Trigger;
 use crate::db::TriggerEvent;
@@ -267,20 +268,30 @@ async fn column_mismatches(
     let definition: Vec<String> = meta
         .columns
         .iter()
-        .map(|column| match column.generated {
-            Some(expression) => format!(
-                "\"{}\" {} GENERATED ALWAYS AS ({expression}) VIRTUAL",
-                column.name, column.pg_type
-            ),
-            None => match column.pg_default {
-                Some(default) => {
-                    format!("\"{}\" {} DEFAULT {default}", column.name, column.pg_type)
-                }
-                None => format!("\"{}\" {}", column.name, column.pg_type),
-            },
+        .map(|column| {
+            if let Some(expression) = column.generated {
+                format!(
+                    "\"{}\" {} GENERATED ALWAYS AS ({expression}) VIRTUAL",
+                    column.name, column.pg_type
+                )
+            } else if let Some(identity) = column.identity {
+                let mode = match identity {
+                    Identity::ByDefault => "BY DEFAULT",
+                    Identity::Always => "ALWAYS",
+                };
+                format!(
+                    "\"{}\" {} GENERATED {mode} AS IDENTITY",
+                    column.name, column.pg_type
+                )
+            } else if let Some(default) = column.pg_default {
+                format!("\"{}\" {} DEFAULT {default}", column.name, column.pg_type)
+            } else {
+                format!("\"{}\" {}", column.name, column.pg_type)
+            }
         })
         .collect();
     let generated = meta.columns.iter().any(|column| column.generated.is_some());
+    let has_identity = meta.columns.iter().any(|column| column.identity.is_some());
     let type_definition: Vec<String> = meta
         .columns
         .iter()
@@ -316,10 +327,11 @@ async fn column_mismatches(
                 meta.table
             )
         } else {
-            let annotation = if generated {
-                "`pgdefault` or `pg_virtual`"
-            } else {
-                "`pgdefault`"
+            let annotation = match (generated, has_identity) {
+                (true, true) => "`pgdefault`, `pg_virtual` or `pg_identity`",
+                (true, false) => "`pgdefault` or `pg_virtual`",
+                (false, true) => "`pgdefault` or `pg_identity`",
+                (false, false) => "`pgdefault`",
             };
             format!(
                 "{}: {annotation} is not valid in a column definition: {error}",
@@ -334,6 +346,8 @@ async fn column_mismatches(
                 format_type(real.atttypid, real.atttypmod) AS real_type,
                 probe.attgenerated::text AS probe_generated,
                 COALESCE(real.attgenerated::text, '') AS real_generated,
+                probe.attidentity::text AS probe_identity,
+                COALESCE(real.attidentity::text, '') AS real_identity,
                 pg_get_expr(probe_default.adbin, probe_default.adrelid) AS probe_default,
                 pg_get_expr(real_default.adbin, real_default.adrelid) AS real_default
          FROM pg_attribute probe
@@ -375,6 +389,17 @@ async fn column_mismatches(
                 column.name,
                 generated_kind(&probe_column.real_generated),
                 generated_kind(&probe_column.probe_generated),
+            ));
+            continue;
+        }
+
+        if probe_column.probe_identity != probe_column.real_identity {
+            problems.push(format!(
+                "{}: column \"{}\" identity is {}, the model says {}",
+                meta.table,
+                column.name,
+                identity_kind(&probe_column.real_identity),
+                identity_kind(&probe_column.probe_identity),
             ));
             continue;
         }
@@ -1043,6 +1068,8 @@ struct ProbeColumn {
     real_type: Option<String>,
     probe_generated: String,
     real_generated: String,
+    probe_identity: String,
+    real_identity: String,
     probe_default: Option<String>,
     real_default: Option<String>,
 }
@@ -1051,6 +1078,14 @@ fn generated_kind(kind: &str) -> &'static str {
     match kind {
         "s" => "stored",
         "v" => "virtual",
+        _ => "none",
+    }
+}
+
+fn identity_kind(kind: &str) -> &'static str {
+    match kind {
+        "a" => "always",
+        "d" => "by default",
         _ => "none",
     }
 }

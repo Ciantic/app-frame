@@ -21,6 +21,7 @@ mod kw {
     syn::custom_keyword!(fragment);
     syn::custom_keyword!(flatten);
     syn::custom_keyword!(inherit);
+    syn::custom_keyword!(identity);
     syn::custom_keyword!(none);
     syn::custom_keyword!(on);
     syn::custom_keyword!(inverse);
@@ -42,6 +43,8 @@ enum DefaultSpec {
     Inherit,
     Expr(LitStr),
     Virtual(LitStr),
+    IdentityByDefault,
+    IdentityAlways,
 }
 
 struct ColumnDef {
@@ -301,6 +304,26 @@ impl Parse for ColumnDef {
                         return Err(inner.error("unexpected token after virtual expression"));
                     }
                     default = DefaultSpec::Virtual(expr);
+                } else if input.peek(kw::identity) {
+                    input.parse::<kw::identity>()?;
+                    let inner;
+                    parenthesized!(inner in input);
+                    let mode: Ident = inner.parse().map_err(|_| {
+                        inner.error("expected `by_default` or `always` inside `identity(...)`")
+                    })?;
+                    if !inner.is_empty() {
+                        return Err(inner.error("unexpected token after identity mode"));
+                    }
+                    if mode == "by_default" {
+                        default = DefaultSpec::IdentityByDefault;
+                    } else if mode == "always" {
+                        default = DefaultSpec::IdentityAlways;
+                    } else {
+                        return Err(syn::Error::new(
+                            mode.span(),
+                            "expected `by_default` or `always` inside `identity(...)`",
+                        ));
+                    }
                 } else {
                     default = DefaultSpec::Expr(input.parse::<LitStr>()?);
                 }
@@ -1155,6 +1178,12 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
                 DefaultSpec::Inherit => field_attrs.push(quote!(#[db(pgdefault = inherit)])),
                 DefaultSpec::Expr(expr) => field_attrs.push(quote!(#[db(pgdefault = #expr)])),
                 DefaultSpec::Virtual(expr) => field_attrs.push(quote!(#[db(pg_virtual = #expr)])),
+                DefaultSpec::IdentityByDefault => {
+                    field_attrs.push(quote!(#[db(pg_identity = by_default)]))
+                }
+                DefaultSpec::IdentityAlways => {
+                    field_attrs.push(quote!(#[db(pg_identity = always)]))
+                }
             }
 
             for filter in &model.filters {

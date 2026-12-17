@@ -77,8 +77,11 @@ pub struct UserPKV {
   `NULL`.
 - A defaulted column is optional even when it is not nullable: omitting it lets
   the database fill it in.
-- A `pg_virtual` or trigger-maintained column is omitted; PostgreSQL computes
-  it.
+- A `pg_virtual`, `pg_identity = always`, or trigger-maintained column is omitted;
+  PostgreSQL computes it.
+- A `pg_identity = by_default` column is optional (`Option<T>`): omitting it
+  (`None`) lets PostgreSQL generate the identity value, while `Some(v)` supplies
+  an explicit value.
 - A composite key is classified one column at a time. A defaulted key column is
   optional; one without a default is required.
 - `DbModel` also generates `{Model}PK`, holding exactly the primary key fields,

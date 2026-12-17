@@ -378,3 +378,55 @@ fn subquery_metadata_works() {
         .filters([c.order_count.gte(1)])
         .order_by([c.order_count.desc()]);
 }
+
+db_model! {
+    pub table MeasurementPoint("measurement_point") {
+        columns: {
+            id: i64 as "bigint" = identity(by_default),
+            seq: i64 as "bigint" = identity(always),
+            point_type: String as "text",
+            unit: Option<String> as "text",
+        }
+
+        primary_key: id,
+    }
+
+    pub table AlwaysPoint("always_point") {
+        columns: {
+            id: i64 as "bigint" = identity(always),
+            point_type: String as "text",
+        }
+
+        primary_key: id,
+    }
+}
+
+#[test]
+fn identity_columns_in_db_model_macro_work() {
+    let Meta::Table(mp) = MeasurementPoint::meta() else {
+        panic!("expected table meta");
+    };
+    assert_eq!(
+        mp.columns[0].identity,
+        Some(appframe::db::Identity::ByDefault)
+    );
+    assert_eq!(mp.columns[1].identity, Some(appframe::db::Identity::Always));
+    assert_eq!(mp.columns[2].identity, None);
+
+    let default_insert = MeasurementPointInsert::new("temp");
+    assert_eq!(default_insert.id, None);
+    let with_id = MeasurementPointInsert::new("temp").set_id(42).set_unit("C");
+    assert_eq!(with_id.id, Some(42));
+    let json = serde_json::to_value(&default_insert).unwrap();
+    assert!(json.get("id").is_none());
+    assert!(json.get("seq").is_none());
+
+    let patch = MeasurementPointPatch::new(1).set_point_type("pressure");
+    assert_eq!(patch.id, 1);
+
+    let always_insert = AlwaysPointInsert::new("temp");
+    let always_json = serde_json::to_value(&always_insert).unwrap();
+    assert!(always_json.get("id").is_none());
+    let always_patch = AlwaysPointPatch::new(7).set_point_type("humidity");
+    assert_eq!(always_patch.id, 7);
+}
