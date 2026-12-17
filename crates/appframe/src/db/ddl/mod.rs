@@ -18,10 +18,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// Whether a schema's SQL is generated from its models, maintained by hand, or combined from dependencies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum SchemaSource {
     Generated,
     Handwritten(&'static str),
+    Render(fn() -> Result<String, Vec<String>>),
     Combined,
 }
 
@@ -41,6 +42,7 @@ impl DdlSchema {
                 "schema \"{}\" is hand-written; switch it to `SchemaSource::Generated` first",
                 self.name,
             )]),
+            SchemaSource::Render(render) => render(),
             SchemaSource::Generated => self.generate_fragment(),
             SchemaSource::Combined => self.all_sql(),
         }
@@ -126,6 +128,7 @@ impl DdlSchema {
             dependency.collect_sql(visited, fragments)?;
         }
         match self.source {
+            SchemaSource::Render(render) => fragments.push((self.name, render()?)),
             SchemaSource::Handwritten(sql) => {
                 if !sql.is_empty() {
                     fragments.push((self.name, sql.to_owned()));
