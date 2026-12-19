@@ -1,15 +1,11 @@
 //! One field of a projected row, distinguishing "not selected" from "selected `NULL`".
 
+use crate::db::codec::DbCodec;
+use crate::db::codec::DbRow;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
-use sqlx::Column as _;
-use sqlx::Decode;
-use sqlx::Row;
-use sqlx::Type;
-use sqlx::postgres::PgRow;
-use sqlx::postgres::Postgres;
 
 /// One column of a projection: `Set` when selected, `Absent` when not; a selected `NULL` stays distinct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -76,32 +72,32 @@ pub trait SelectRow: Sized {
     fn is_empty(&self) -> bool;
 
     fn from_row_selected(
-        row: &PgRow,
+        row: &DbRow,
         selected: Option<&[&str]>,
         included: IncludedMap,
     ) -> Result<Self, sqlx::Error>;
 }
 
 /// One column of a row by name; a column absent from the result decodes to `Selected::Absent` instead of failing.
-pub fn selected<'r, T>(row: &'r PgRow, column: &str) -> Result<Selected<T>, sqlx::Error>
+pub fn selected<T>(row: &DbRow, column: &str) -> Result<Selected<T>, sqlx::Error>
 where
-    T: Decode<'r, Postgres> + Type<Postgres>,
+    T: DbCodec,
 {
-    if !row.columns().iter().any(|present| present.name() == column) {
+    if !row.has_column(column) {
         return Ok(Selected::Absent);
     }
 
-    row.try_get::<T, _>(column).map(Selected::Set)
+    T::decode_db(row, column).map(Selected::Set)
 }
 
 /// Like [`selected`], but returns `Selected::Absent` when `requested` is `Some` and omits `column`.
-pub fn selected_if<'r, T>(
-    row: &'r PgRow,
+pub fn selected_if<T>(
+    row: &DbRow,
     column: &str,
     requested: Option<&[&str]>,
 ) -> Result<Selected<T>, sqlx::Error>
 where
-    T: Decode<'r, Postgres> + Type<Postgres>,
+    T: DbCodec,
 {
     if let Some(cols) = requested
         && !cols.contains(&column)

@@ -3,11 +3,11 @@ use appframe::db::DbModel;
 use appframe::db::DbQuery;
 use appframe::db::Filter;
 use appframe::db::Query;
+use appframe::db::QueryLimits;
 use appframe::db::Selected;
 use chrono::DateTime;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
@@ -73,10 +73,7 @@ const SCHEMA: &str = r#"
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
 
     db
 }
@@ -94,10 +91,7 @@ async fn seeded() -> Db {
     ];
 
     for statement in statements {
-        sqlx::raw_sql(AssertSqlSafe(statement.to_owned()))
-            .execute(&db)
-            .await
-            .unwrap();
+        db.execute_raw(statement).await.unwrap();
     }
 
     db
@@ -106,8 +100,6 @@ async fn seeded() -> Db {
 /// Runs the query and returns the `total` of every row, in table order.
 async fn totals(db: &Db, query: &Query<OrderLive>) -> Vec<i64> {
     query
-        .build()
-        .unwrap()
         .fetch_all(db)
         .await
         .unwrap()
@@ -228,11 +220,10 @@ async fn every_scalar_type_binds() {
     let db = seeded().await;
 
     let id = Uuid::now_v7();
-    sqlx::raw_sql(AssertSqlSafe(format!(
+    db.execute_raw(&format!(
         r#"insert into "orders_live" ("id", "status", "total", "tags") values
             ('{id}', 'refunded', 700, '{{x}}')"#
-    )))
-    .execute(&db)
+    ))
     .await
     .unwrap();
 
@@ -276,12 +267,7 @@ async fn a_sparse_selection_returns_its_columns() {
          ASC"
     );
 
-    let row: OrderLiveSelect = query
-        .build_selected()
-        .unwrap()
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let row: OrderLiveSelect = query.fetch_one_selected(&db).await.unwrap();
 
     assert_eq!(row.status, Selected::Set("open".to_owned()));
     assert_eq!(row.total, Selected::Set(100));
@@ -300,12 +286,7 @@ async fn the_handles_build_a_projection_that_runs() {
         "SELECT \"status\" FROM \"orders_live\" WHERE \"total\" = $1 ORDER BY \"id\" ASC"
     );
 
-    let row: OrderLiveSelect = query
-        .build_selected()
-        .unwrap()
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let row: OrderLiveSelect = query.fetch_one_selected(&db).await.unwrap();
 
     assert_eq!(row.status, Selected::Set("open".to_owned()));
 }
@@ -316,9 +297,7 @@ async fn a_projected_row_reports_the_columns_it_lacks() {
 
     let row: OrderLiveSelect = OrderLive::query()
         .select([c().status.column(), c().total.column()])
-        .build_selected()
-        .unwrap()
-        .fetch_one(&db)
+        .fetch_one_selected(&db)
         .await
         .unwrap();
 
@@ -352,9 +331,7 @@ async fn build_returns_a_query_that_decodes_selected_rows() {
     let rows: Vec<OrderLiveSelect> = OrderLive::query()
         .select([c().status.column(), c().total.column()])
         .filters([c().status.eq("open")])
-        .build_selected()
-        .unwrap()
-        .fetch_all(&db)
+        .fetch_selected(&db)
         .await
         .unwrap();
 
@@ -372,8 +349,6 @@ async fn a_subquery_model_reads_the_rows_its_query_produces() {
 
     let mut rows: Vec<StatusTotal> = StatusTotal::query()
         .filters([columns.total.gte(400)])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -388,8 +363,6 @@ async fn a_subquery_model_reads_the_rows_its_query_produces() {
     assert_eq!(
         StatusTotal::query()
             .filters([columns.status.eq("open")])
-            .build()
-            .unwrap()
             .fetch_one(&db)
             .await
             .unwrap()
@@ -405,8 +378,6 @@ async fn ordering_sorts_the_rows_it_matches() {
     let rows: Vec<OrderLive> = OrderLive::query()
         .filters([c().deleted_at.is_null()])
         .order_by([c().total.desc(), c().status.asc()])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -421,8 +392,6 @@ async fn ordering_sorts_the_rows_it_matches() {
         .filters([c().deleted_at.is_null()])
         .order_by([c().total.asc()])
         .limit(2)
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -441,8 +410,6 @@ async fn a_subquery_model_orders_by_its_output_columns() {
 
     let rows: Vec<StatusTotal> = StatusTotal::query()
         .order_by([columns.total.desc(), columns.status.asc()])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -472,25 +439,18 @@ async fn a_subquery_model_projects_and_pages_like_a_table() {
          status) AS \"subquery\" WHERE \"total\" >= $1 LIMIT $2"
     );
 
-    let row: StatusTotalSelect = query
-        .build_selected()
-        .unwrap()
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let row: StatusTotalSelect = query.fetch_one_selected(&db).await.unwrap();
 
     assert!(row.status.is_set());
     assert!(row.total.is_absent(), "the projection left it out");
 }
 
 #[tokio::test]
-async fn build_decodes_the_whole_row_into_the_model() {
+async fn fetch_all_decodes_the_whole_row_into_the_model() {
     let db = seeded().await;
 
     let rows: Vec<OrderLive> = OrderLive::query()
         .filters([c().status.eq("open")])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -502,15 +462,16 @@ async fn build_decodes_the_whole_row_into_the_model() {
 }
 
 #[tokio::test]
-async fn build_selected_rejects_a_query_without_a_selection() {
-    let Err(error) = OrderLive::query().build_selected() else {
+async fn plan_selected_rejects_a_query_without_a_selection() {
+    let limits = QueryLimits::default();
+    let Err(error) = OrderLive::query().plan_selected(&limits) else {
         panic!("the query reads every column");
     };
 
     assert_eq!(
         error.to_string(),
-        "`build_selected` decodes a projection; the query has no `select`, so call `build` or \
-         name the columns"
+        "`fetch_selected`/`plan_selected` decodes a projection; the query has no `select`, so \
+         call `fetch_all`/`plan_models` or name the columns"
     );
 }
 
@@ -521,9 +482,7 @@ async fn a_selection_of_every_column_sets_every_field() {
     let rows: Vec<OrderLiveSelect> = OrderLive::query()
         .select(appframe::db::Columns::<OrderLiveColumn>::all())
         .limit(1)
-        .build_selected()
-        .unwrap()
-        .fetch_all(&db)
+        .fetch_selected(&db)
         .await
         .unwrap();
 
@@ -539,12 +498,9 @@ async fn the_query_can_be_held_before_it_runs() {
 
     let query = OrderLive::query()
         .select(c().total)
-        .filters([c().total.eq(250)])
-        .build_selected()
-        .unwrap();
+        .filters([c().total.eq(250)]);
 
-    // The value owns its SQL and arguments, so it outlives the builder.
-    let row: OrderLiveSelect = query.fetch_one(&db).await.unwrap();
+    let row: OrderLiveSelect = query.fetch_one_selected(&db).await.unwrap();
 
     assert_eq!(row.total, Selected::Set(250));
 }
@@ -556,22 +512,21 @@ async fn fetch_one_errors_and_fetch_optional_reports_none() {
     let missing = OrderLive::query()
         .select(c().total)
         .filters([c().total.eq(-1)])
-        .build_selected()
-        .unwrap()
-        .fetch_one(&db)
+        .fetch_one_selected(&db)
         .await;
 
     assert!(
-        matches!(missing, Err(sqlx::Error::RowNotFound)),
+        matches!(
+            missing,
+            Err(appframe::db::query::Error::Encode(sqlx::Error::RowNotFound))
+        ),
         "{missing:?}"
     );
 
     let optional: Option<OrderLiveSelect> = OrderLive::query()
         .select(c().total)
         .filters([c().total.eq(-1)])
-        .build_selected()
-        .unwrap()
-        .fetch_optional(&db)
+        .fetch_optional_selected(&db)
         .await
         .unwrap();
 
@@ -587,9 +542,7 @@ async fn the_query_runs_a_filter_and_paging() {
         .filters([c().status.any(["open", "paid"])])
         .limit(2)
         .offset(1)
-        .build_selected()
-        .unwrap()
-        .fetch_all(&db)
+        .fetch_selected(&db)
         .await
         .unwrap();
 
@@ -600,13 +553,11 @@ async fn the_query_runs_a_filter_and_paging() {
 }
 
 #[tokio::test]
-async fn build_surfaces_the_render_error_before_any_sql_runs() {
-    let db = seeded().await;
-
-    // `QueryAs` is not `Debug`, so the error is matched rather than unwrapped.
+async fn plan_selected_surfaces_the_render_error_before_any_sql_runs() {
+    let limits = QueryLimits::default();
     let Err(error) = OrderLive::query()
         .select(appframe::db::Columns::default())
-        .build_selected()
+        .plan_selected(&limits)
     else {
         panic!("the projection is empty");
     };
@@ -615,12 +566,10 @@ async fn build_surfaces_the_render_error_before_any_sql_runs() {
         error.to_string(),
         "a selection needs at least one column; omit `select` to read every column"
     );
-
-    let _ = db;
 }
 
 #[tokio::test]
-async fn the_query_takes_a_transaction_and_a_connection() {
+async fn the_query_takes_a_transaction() {
     let db = seeded().await;
 
     let in_transaction: Vec<OrderLiveSelect> = db
@@ -628,27 +577,13 @@ async fn the_query_takes_a_transaction_and_a_connection() {
             OrderLive::query()
                 .select(c().total)
                 .filters([c().total.eq(100)])
-                .build_selected()
-                .unwrap()
-                .fetch_all(&tx)
+                .fetch_selected(&tx)
                 .await
         })
         .await
         .unwrap();
 
     assert_eq!(in_transaction[0].total, Selected::Set(100));
-
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-    let on_connection: Vec<OrderLiveSelect> = OrderLive::query()
-        .select(c().total)
-        .filters([c().total.eq(250)])
-        .build_selected()
-        .unwrap()
-        .fetch_all(&mut *connection)
-        .await
-        .unwrap();
-
-    assert_eq!(on_connection[0].total, Selected::Set(250));
 }
 
 #[allow(dead_code)]
@@ -754,7 +689,7 @@ struct InvoiceDto {
 
 async fn seeded_relations() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(
+    db.execute_raw(
         r#"
         CREATE TABLE customers_live (
             id uuid NOT NULL,
@@ -790,7 +725,6 @@ async fn seeded_relations() -> Db {
             ('00000000-0000-0000-0000-000000001004', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000101', 'Setup', 50);
         "#,
     )
-    .execute(&db)
     .await
     .unwrap();
     db
@@ -898,4 +832,238 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
     assert_eq!(dtos[1].number, "INV-002");
     assert!(dtos[1].customer.is_none());
     assert_eq!(dtos[1].items.len(), 1);
+}
+
+#[tokio::test]
+async fn sqlite_queries_arrays_subquery_and_includes() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        CREATE TABLE orders_live (
+            id text primary key not null default (
+                lower(
+                    hex(randomblob(4)) || '-' ||
+                    hex(randomblob(2)) || '-7' ||
+                    substr(hex(randomblob(2)), 2) || '-' ||
+                    substr('89ab', abs(random()) % 4 + 1, 1) ||
+                    substr(hex(randomblob(2)), 2) || '-' ||
+                    hex(randomblob(6))
+                )
+            ),
+            status text not null,
+            total integer not null,
+            vip integer not null default 0,
+            tags text not null default '[]',
+            deleted_at text
+        );
+        INSERT INTO orders_live (id, status, total, vip, tags, deleted_at) VALUES
+            ('00000000-0000-7000-8000-000000000001', 'open', 100, 1, '["rust","sql"]', null),
+            ('00000000-0000-7000-8000-000000000002', 'open', 250, 0, '["rust"]', null),
+            ('00000000-0000-7000-8000-000000000003', 'paid', 500, 1, '["go"]', '2025-01-01T00:00:00.000000Z'),
+            ('00000000-0000-7000-8000-000000000004', 'void', 500, 0, '[]', null);
+        "#,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query()
+                .filters([c().status.any(["open", "paid"]), c().deleted_at.is_null()])
+        )
+        .await,
+        [100, 250]
+    );
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query().filters([c().status.not_any(["void", "paid"])])
+        )
+        .await,
+        [100, 250]
+    );
+    assert_eq!(
+        totals(&db, &OrderLive::query().filters([c().status.ilike("OP%")])).await,
+        [100, 250]
+    );
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query().filters([c().tags.contains("rust")])
+        )
+        .await,
+        [100, 250]
+    );
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query().filters([c().tags.overlaps(["sql", "go"])])
+        )
+        .await,
+        [100, 500]
+    );
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query().filters([c().tags.contains_all(["rust", "sql"])])
+        )
+        .await,
+        [100]
+    );
+    assert_eq!(
+        totals(
+            &db,
+            &OrderLive::query().filters([c().tags.not_contains("rust")])
+        )
+        .await,
+        [500, 500]
+    );
+    assert_eq!(
+        totals(&db, &OrderLive::query().filters([c().vip.eq(true)])).await,
+        [100, 500]
+    );
+
+    let selected = OrderLive::query()
+        .select([c().status.column(), c().total.column()])
+        .filters([c().status.eq("open")])
+        .fetch_selected(&db)
+        .await
+        .unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].total, Selected::Set(100));
+    assert!(selected[0].id.is_absent());
+
+    let missing = OrderLive::query()
+        .select(c().total)
+        .filters([c().total.eq(-1)])
+        .fetch_optional_selected(&db)
+        .await
+        .unwrap();
+    assert!(missing.is_none());
+
+    let sub_rows = StatusTotal::query()
+        .order_by([
+            StatusTotal::columns().total.desc(),
+            StatusTotal::columns().status.asc(),
+        ])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        sub_rows
+            .iter()
+            .map(|r| (r.status.as_str(), r.total))
+            .collect::<Vec<_>>(),
+        [("paid", 500), ("void", 500), ("open", 250)]
+    );
+
+    db.execute_raw(
+        r#"
+        CREATE TABLE customers_live (
+            id text primary key not null,
+            tenant_id text not null,
+            name text not null
+        );
+        CREATE TABLE invoices_live (
+            id text primary key not null,
+            tenant_id text not null,
+            customer_id text,
+            number text not null
+        );
+        CREATE TABLE invoice_items_live (
+            id text primary key not null,
+            tenant_id text not null,
+            invoice_id text not null,
+            description text not null,
+            amount integer not null
+        );
+        INSERT INTO customers_live (id, tenant_id, name) VALUES
+            ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000001', 'Acme');
+        INSERT INTO invoices_live (id, tenant_id, customer_id, number) VALUES
+            ('00000000-0000-0000-0000-000000000100', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000010', 'INV-001'),
+            ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000001', NULL, 'INV-002');
+        INSERT INTO invoice_items_live (id, tenant_id, invoice_id, description, amount) VALUES
+            ('00000000-0000-0000-0000-000000001001', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Consulting', 300),
+            ('00000000-0000-0000-0000-000000001002', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Hosting', 100),
+            ('00000000-0000-0000-0000-000000001003', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000100', 'Support', 200),
+            ('00000000-0000-0000-0000-000000001004', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000101', 'Setup', 50);
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let graph = appframe::db::QueryGraph::new()
+        .with_relation(INV_CUSTOMER)
+        .with_relation(INV_ITEMS)
+        .with_relation(CUST_INVOICES);
+    let limits = QueryLimits::default();
+    let ic = InvoiceLive::columns();
+    let cc = CustomerLive::columns();
+    let itc = InvoiceItemLive::columns();
+
+    let rows = InvoiceLive::query()
+        .select(ic.number)
+        .order_by([ic.number.asc()])
+        .include_ref(INV_CUSTOMER, Some(cc.name), [])
+        .include_many(
+            INV_ITEMS,
+            InvoiceItemLive::query()
+                .select([itc.description.column(), itc.amount.column()])
+                .order_by([itc.amount.desc()])
+                .limit(2),
+        )
+        .plan_projections_for(db.dialect(), &graph, &limits)
+        .unwrap()
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].included["customer"],
+        serde_json::json!({"name": "Acme"})
+    );
+    assert_eq!(
+        rows[0].included["items"],
+        serde_json::json!([
+            {"description": "Consulting", "amount": 300},
+            {"description": "Support", "amount": 200}
+        ])
+    );
+    assert_eq!(rows[1].included["customer"], serde_json::Value::Null);
+
+    let dtos = InvoiceLive::query()
+        .order_by([ic.number.asc()])
+        .include_many(
+            INV_ITEMS,
+            InvoiceItemLive::query()
+                .order_by([itc.amount.asc()])
+                .limit(2),
+        )
+        .plan_into_for::<InvoiceDto>(db.dialect(), &limits)
+        .unwrap()
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(dtos[0].customer.as_ref().unwrap().name, "Acme");
+    assert_eq!(dtos[0].items.len(), 2);
+    assert_eq!(dtos[0].items[0].description, "Hosting");
+    assert_eq!(dtos[0].items[1].description, "Support");
+
+    let glob_match = InvoiceItemLive::query()
+        .filters([itc.description.starts_with("Con")])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(glob_match.len(), 1);
+    assert_eq!(glob_match[0].description, "Consulting");
+    let glob_miss = InvoiceItemLive::query()
+        .filters([itc.description.starts_with("con")])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert!(
+        glob_miss.is_empty(),
+        "starts_with is case-sensitive on SQLite"
+    );
 }

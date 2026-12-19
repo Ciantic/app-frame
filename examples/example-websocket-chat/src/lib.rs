@@ -134,7 +134,6 @@ pub async fn history(#[dep] db: Db) -> ApiResult<impl Stream<Item = ChatMessage>
     let mut messages = ChatMessage::query()
         .order_by([columns.sent_at.desc(), columns.id.desc()])
         .limit(HISTORY_LIMIT)
-        .build()?
         .fetch_all(&db)
         .await?;
     messages.reverse();

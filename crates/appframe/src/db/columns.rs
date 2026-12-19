@@ -65,12 +65,13 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
         })
     }
 
-    /// Parses a JSON array into a bound array parameter and its element count.
+    /// Parses a JSON array into a bound list parameter and its element count.
     fn decode_json_list(
         self,
         _operator: FilterOperator,
         _value: &serde_json::Value,
-    ) -> Result<(std::sync::Arc<dyn crate::db::query::Bind>, usize), crate::db::query::Error> {
+    ) -> Result<(std::sync::Arc<dyn crate::db::query::BindList>, usize), crate::db::query::Error>
+    {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
             pg_type: self.pg_type().to_owned(),
@@ -141,7 +142,8 @@ impl<C: Column> ErasedColumn for C {
         &self,
         operator: FilterOperator,
         value: &serde_json::Value,
-    ) -> Result<(std::sync::Arc<dyn crate::db::query::Bind>, usize), crate::db::query::Error> {
+    ) -> Result<(std::sync::Arc<dyn crate::db::query::BindList>, usize), crate::db::query::Error>
+    {
         Column::decode_json_list(*self, operator, value)
     }
 

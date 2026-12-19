@@ -1,4 +1,5 @@
 pub mod annotations;
+pub mod codec;
 pub mod columns;
 pub mod db_type;
 pub mod delete;

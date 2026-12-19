@@ -88,5 +88,25 @@ db_model! {
                 "#,
             }
         }
+
+        sqlite_triggers: {
+            invoice_totals_update {
+                timing: after,
+                events: [update],
+                update_of: [number, customer_id, seller_id, language, issue_date, due_date, notes, deleted_at],
+                body: r#"
+                    update "invoice"
+                    set "net_amount" = printf('%.2f', coalesce((
+                            select sum(cast("net_amount" as real)) from "invoice_row"
+                            where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
+                        ), 0)),
+                        "tax_amount" = printf('%.2f', coalesce((
+                            select sum(cast("tax_amount" as real)) from "invoice_row"
+                            where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
+                        ), 0))
+                    where "id" = new."id" and "tenant_id" = new."tenant_id";
+                "#,
+            }
+        }
     }
 }

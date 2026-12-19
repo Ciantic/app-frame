@@ -47,12 +47,13 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
         })
     }
 
-    /// Parses a JSON array into a bound array parameter and its element count.
+    /// Parses a JSON array into a bound list parameter and its element count.
     fn decode_json_list(
         &self,
         _operator: FilterOperator,
         _value: &serde_json::Value,
-    ) -> Result<(std::sync::Arc<dyn crate::db::query::Bind>, usize), crate::db::query::Error> {
+    ) -> Result<(std::sync::Arc<dyn crate::db::query::BindList>, usize), crate::db::query::Error>
+    {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
             pg_type: self.pg_type().to_owned(),
@@ -226,6 +227,18 @@ pub struct Trigger {
     pub body: &'static str,
 }
 
+/// A full SQLite trigger definition, from `#[db(sqlite_trigger(...))]` or `sqlite_triggers:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqliteTrigger {
+    pub name: &'static str,
+    pub table: &'static str,
+    pub timing: TriggerTiming,
+    pub events: &'static [TriggerEvent],
+    pub update_of: &'static [&'static str],
+    pub condition: Option<&'static str>,
+    pub body: &'static str,
+}
+
 /// Whether a column is a PostgreSQL identity column, from `#[db(pg_identity = ...)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Identity {
@@ -284,6 +297,8 @@ pub struct TableMeta {
     pub triggers: &'static [TriggerRef],
     /// Full trigger definitions from `#[db(pg_trigger(...))]` with a `body`, in declaration order.
     pub trigger_definitions: &'static [Trigger],
+    /// Full SQLite trigger definitions from `#[db(sqlite_trigger(...))]`, in declaration order.
+    pub sqlite_trigger_definitions: &'static [SqliteTrigger],
 }
 
 /// A fragment's description: a group of columns another model splices in with `#[db(flatten)]`.
@@ -416,10 +431,7 @@ pub trait Queryable: Model + Sized + 'static {
     type Column: crate::db::Column<Model = Self>;
 
     /// The struct a projected row decodes into.
-    type Select: crate::db::SelectRow
-        + for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>
-        + Send
-        + Unpin;
+    type Select: crate::db::SelectRow + crate::db::FromDbRow + Send + Unpin;
 
     /// Type-erased column descriptors for query parsing, rendering, planning, and wire specs.
     fn query_columns() -> &'static [&'static dyn ErasedColumn];

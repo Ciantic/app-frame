@@ -318,7 +318,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_variables)]
             fn bind_single_identity(
                 &self,
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<(), ::sqlx::Error> {
                 #(#single_id_binds)*
@@ -328,7 +328,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_variables)]
             fn bind_single_version(
                 &self,
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<bool, ::sqlx::Error> {
                 #single_ver_bind
@@ -338,7 +338,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn bind_single_write_guard(
                 &self,
                 col_idx: usize,
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<bool, ::sqlx::Error> {
                 match col_idx {
@@ -351,7 +351,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn bind_identity_column(
                 entries: &[Self],
                 col_idx: usize,
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<(), ::sqlx::Error> {
                 match col_idx {
@@ -363,7 +363,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             #[allow(unused_variables)]
             fn bind_version_column(
                 entries: &[Self],
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<(), ::sqlx::Error> {
                 #batch_ver_bind
@@ -373,7 +373,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn bind_write_guard_column(
                 entries: &[Self],
                 col_idx: usize,
-                args: &mut ::sqlx::postgres::PgArguments,
+                args: &mut ::appframe::db::DbArguments,
                 values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
             ) -> ::core::result::Result<(), ::sqlx::Error> {
                 match col_idx {

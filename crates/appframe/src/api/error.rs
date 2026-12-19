@@ -91,11 +91,19 @@ impl From<Report> for ApiError {
 impl From<SqlxError> for ApiError {
     fn from(error: SqlxError) -> Self {
         match &error {
-            SqlxError::Database(database) => match database.code().as_deref() {
-                Some("23505") => Self::conflict("a unique constraint rejected the write"),
-                Some("23503") => Self::conflict("a foreign key constraint rejected the write"),
-                Some("23502") => Self::unprocessable("a not-null constraint rejected the write"),
-                Some("23514") => Self::unprocessable("a check constraint rejected the write"),
+            SqlxError::Database(database) => match database.kind() {
+                sqlx::error::ErrorKind::UniqueViolation => {
+                    Self::conflict("a unique constraint rejected the write")
+                }
+                sqlx::error::ErrorKind::ForeignKeyViolation => {
+                    Self::conflict("a foreign key constraint rejected the write")
+                }
+                sqlx::error::ErrorKind::NotNullViolation => {
+                    Self::unprocessable("a not-null constraint rejected the write")
+                }
+                sqlx::error::ErrorKind::CheckViolation => {
+                    Self::unprocessable("a check constraint rejected the write")
+                }
                 _ => Self::internal(error),
             },
             _ => Self::internal(error),

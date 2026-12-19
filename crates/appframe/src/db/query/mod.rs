@@ -2,14 +2,12 @@
 
 use crate::db::Column;
 use crate::db::Columns;
+use crate::db::Db;
 use crate::db::Queryable;
+use crate::db::codec::Dialect;
+use crate::db::codec::FromDbRow;
 use crate::schema::FilterOperator;
 use indexmap::IndexMap;
-use sqlx::AssertSqlSafe;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
-use sqlx::postgres::Postgres;
-use sqlx::query::QueryAs;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -50,6 +48,7 @@ pub use projection::QueryProjection;
 pub use relation::Relation;
 pub use render::Rendered;
 pub use value::Bind;
+pub use value::BindList;
 pub use value::JoinKeyVal;
 pub use value::decode_json_list;
 pub use value::decode_json_scalar;
@@ -118,9 +117,6 @@ pub struct RawQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
-
-/// The statement `build_selected` returns: SQL and arguments ready to run, decoding into the select type.
-pub type SelectedQuery<M> = QueryAs<'static, Postgres, <M as Queryable>::Select, PgArguments>;
 
 /// One query of one model `M`, backed by [`RawQuery`].
 pub struct Query<M: Queryable> {
@@ -288,9 +284,14 @@ impl<M: Queryable> Query<M> {
         serde::parse_with::<M>(json, graph, limits)
     }
 
-    /// The SQL and its parameters, or the first problem; `build` and `build_selected` take it straight to a query.
+    /// The SQL and its parameters rendered for the default compiled dialect.
     pub fn render(&self) -> Result<Rendered, Error> {
-        render::render_model::<M>(&self.raw, &QueryLimits::default(), &[], false)
+        self.render_for(Dialect::default_compiled())
+    }
+
+    /// The SQL and its parameters rendered for `dialect`.
+    pub fn render_for(&self, dialect: Dialect) -> Result<Rendered, Error> {
+        render::render_model::<M>(&self.raw, &QueryLimits::default(), &[], false, dialect)
     }
 
     /// Renders SQL with explicit limits, extra join columns, and optional default limit.
@@ -300,18 +301,72 @@ impl<M: Queryable> Query<M> {
         extra_select: &[&str],
         apply_default_limit: bool,
     ) -> Result<Rendered, Error> {
-        render::render_model::<M>(&self.raw, limits, extra_select, apply_default_limit)
+        self.render_with_for(
+            Dialect::default_compiled(),
+            limits,
+            extra_select,
+            apply_default_limit,
+        )
     }
 
-    /// Plans full `M` row decoding, rejecting partial `select` or `include`.
+    /// Renders SQL for `dialect` with explicit limits, extra join columns, and optional default limit.
+    pub fn render_with_for(
+        &self,
+        dialect: Dialect,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, Error> {
+        render::render_model::<M>(
+            &self.raw,
+            limits,
+            extra_select,
+            apply_default_limit,
+            dialect,
+        )
+    }
+
+    /// Plans full `M` row decoding for the default compiled dialect.
     pub fn plan_models(&self, limits: &QueryLimits) -> Result<QueryPlan<M>, Error>
     where
-        M: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
+        M: FromDbRow + Send + Unpin,
     {
-        plan::plan_models::<M>(self, limits)
+        plan::plan_models::<M>(self, limits, Dialect::default_compiled())
     }
 
-    /// Plans dynamic `M::Select` projection decoding, supporting `select` and batched split-query `include`s.
+    /// Plans full `M` row decoding for `dialect`, rejecting partial `select` or `include`.
+    pub fn plan_models_for(
+        &self,
+        dialect: Dialect,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<M>, Error>
+    where
+        M: FromDbRow + Send + Unpin,
+    {
+        plan::plan_models::<M>(self, limits, dialect)
+    }
+
+    /// Plans projected `M::Select` row decoding for the default compiled dialect.
+    pub fn plan_selected(&self, limits: &QueryLimits) -> Result<QueryPlan<M::Select>, Error>
+    where
+        M::Select: Send + Unpin,
+    {
+        plan::plan_selected::<M>(self, limits, Dialect::default_compiled())
+    }
+
+    /// Plans projected `M::Select` row decoding for `dialect`, requiring an explicit `select` and no `include`.
+    pub fn plan_selected_for(
+        &self,
+        dialect: Dialect,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<M::Select>, Error>
+    where
+        M::Select: Send + Unpin,
+    {
+        plan::plan_selected::<M>(self, limits, dialect)
+    }
+
+    /// Plans dynamic `M::Select` projection decoding for the default compiled dialect.
     pub fn plan_projections(
         &self,
         graph: &QueryGraph,
@@ -320,32 +375,52 @@ impl<M: Queryable> Query<M> {
     where
         M::Select: ::serde::Serialize + Send + Unpin,
     {
-        plan::plan_projections::<M>(self, graph, limits)
+        plan::plan_projections::<M>(self, graph, limits, Dialect::default_compiled())
     }
 
-    /// Plans static DTO projection (`#[derive(DbProjection)]`), loading nested relations in batched split-queries.
+    /// Plans dynamic `M::Select` projection decoding for `dialect` with split-query `include`s.
+    pub fn plan_projections_for(
+        &self,
+        dialect: Dialect,
+        graph: &QueryGraph,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<M::Select>, Error>
+    where
+        M::Select: ::serde::Serialize + Send + Unpin,
+    {
+        plan::plan_projections::<M>(self, graph, limits, dialect)
+    }
+
+    /// Plans static DTO projection (`#[derive(DbProjection)]`) for the default compiled dialect.
     pub fn plan_into<Dto: QueryProjection<M>>(
         &self,
         limits: &QueryLimits,
     ) -> Result<QueryPlan<Dto>, Error> {
-        projection::plan_into::<M, Dto>(self, limits)
+        projection::plan_into::<M, Dto>(self, limits, Dialect::default_compiled())
     }
 
-    /// The statement as a `QueryAs` decoding into the model; it must read every column and `M: FromRow`.
-    pub fn build(&self) -> Result<QueryAs<'static, Postgres, M, PgArguments>, Error>
+    /// Plans static DTO projection (`#[derive(DbProjection)]`) for `dialect`.
+    pub fn plan_into_for<Dto: QueryProjection<M>>(
+        &self,
+        dialect: Dialect,
+        limits: &QueryLimits,
+    ) -> Result<QueryPlan<Dto>, Error> {
+        projection::plan_into::<M, Dto>(self, limits, dialect)
+    }
+
+    /// Executes the query on `db` and decodes all matching rows into `M`.
+    pub async fn fetch_all(&self, db: &Db) -> Result<Vec<M>, Error>
     where
-        M: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin,
+        M: FromDbRow + Send + Unpin,
     {
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
-                message: "`build` does not support `include`; use `plan_projections` or \
-                          `plan_into`"
+                message: "`fetch_all` does not support `include`; use `plan_projections_for` or \
+                          `plan_into_for`"
                     .to_owned(),
             });
         }
-
-        let rendered = self.render()?;
-
+        let rendered = self.render_for(db.dialect())?;
         if let Some(select) = &self.raw.select
             && !M::Column::all()
                 .iter()
@@ -353,33 +428,96 @@ impl<M: Queryable> Query<M> {
         {
             return Err(Error::ProjectedModel);
         }
-
-        let Rendered { sql, arguments, .. } = rendered;
-
-        Ok(sqlx::query_as_with::<_, M, _>(
-            AssertSqlSafe(sql),
-            arguments,
-        ))
+        let rows = db.fetch_all_raw(rendered.sql, rendered.arguments).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(M::from_db_row(&row)?);
+        }
+        Ok(out)
     }
 
-    /// The statement decoding into `{Model}Select`; it needs an explicit `select`, else `Error::MissingSelection`.
-    pub fn build_selected(&self) -> Result<SelectedQuery<M>, Error> {
+    /// Executes the query on `db` and decodes exactly one matching row into `M`.
+    pub async fn fetch_one(&self, db: &Db) -> Result<M, Error>
+    where
+        M: FromDbRow + Send + Unpin,
+    {
+        self.fetch_optional(db)
+            .await?
+            .ok_or_else(|| Error::Encode(sqlx::Error::RowNotFound))
+    }
+
+    /// Executes the query on `db` and decodes at most one matching row into `M`.
+    pub async fn fetch_optional(&self, db: &Db) -> Result<Option<M>, Error>
+    where
+        M: FromDbRow + Send + Unpin,
+    {
+        if !self.raw.includes.is_empty() {
+            return Err(Error::UnsupportedQueryOp {
+                message: "`fetch_optional` does not support `include`; use `plan_projections_for` \
+                          or `plan_into_for`"
+                    .to_owned(),
+            });
+        }
+        let rendered = self.render_for(db.dialect())?;
+        if let Some(select) = &self.raw.select
+            && !M::Column::all()
+                .iter()
+                .all(|column| select.iter().any(|s| s == column.name()))
+        {
+            return Err(Error::ProjectedModel);
+        }
+        let row = db
+            .fetch_optional_raw(rendered.sql, rendered.arguments)
+            .await?;
+        row.map(|row| M::from_db_row(&row).map_err(Error::from))
+            .transpose()
+    }
+
+    /// Executes a projected query on `db` and decodes rows into `{Model}Select`.
+    pub async fn fetch_selected(&self, db: &Db) -> Result<Vec<M::Select>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
         }
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
-                message: "`build_selected` does not support `include`; use `plan_projections`"
+                message: "`fetch_selected` does not support `include`; use `plan_projections_for`"
                     .to_owned(),
             });
         }
+        let rendered = self.render_for(db.dialect())?;
+        let rows = db.fetch_all_raw(rendered.sql, rendered.arguments).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(M::Select::from_db_row(&row)?);
+        }
+        Ok(out)
+    }
 
-        let Rendered { sql, arguments, .. } = self.render()?;
+    /// Executes a projected query on `db` and decodes exactly one row into `{Model}Select`.
+    pub async fn fetch_one_selected(&self, db: &Db) -> Result<M::Select, Error> {
+        self.fetch_optional_selected(db)
+            .await?
+            .ok_or_else(|| Error::Encode(sqlx::Error::RowNotFound))
+    }
 
-        Ok(sqlx::query_as_with::<_, M::Select, _>(
-            AssertSqlSafe(sql),
-            arguments,
-        ))
+    /// Executes a projected query on `db` and decodes at most one row into `{Model}Select`.
+    pub async fn fetch_optional_selected(&self, db: &Db) -> Result<Option<M::Select>, Error> {
+        if self.raw.select.is_none() {
+            return Err(Error::MissingSelection);
+        }
+        if !self.raw.includes.is_empty() {
+            return Err(Error::UnsupportedQueryOp {
+                message: "`fetch_optional_selected` does not support `include`; use \
+                          `plan_projections_for`"
+                    .to_owned(),
+            });
+        }
+        let rendered = self.render_for(db.dialect())?;
+        let row = db
+            .fetch_optional_raw(rendered.sql, rendered.arguments)
+            .await?;
+        row.map(|row| M::Select::from_db_row(&row).map_err(Error::from))
+            .transpose()
     }
 }
 
@@ -520,9 +658,9 @@ pub enum Error {
     },
     /// A selection with no columns, which is neither `SELECT *` nor valid SQL.
     EmptySelection,
-    /// A `select` that leaves a column out, which [`Query::build`] cannot decode into the model.
+    /// A `select` that omits a column required by [`Query::plan_models`] and [`Query::fetch_all`].
     ProjectedModel,
-    /// [`Query::build_selected`] on a query with no `select`, which [`Query::build`] decodes instead.
+    /// [`Query::plan_selected`] or [`Query::fetch_selected`] on a query with no `select`.
     MissingSelection,
     /// Unknown or non-includable relation on a model.
     UnknownRelation {
@@ -705,12 +843,12 @@ impl fmt::Display for Error {
                 "a selection needs at least one column; omit `select` to read every column",
             ),
             Error::ProjectedModel => formatter.write_str(
-                "`build` decodes every column; the query selects a subset, so call \
-                 `build_selected` or omit `select`",
+                "`fetch_all`/`plan_models` decodes every column; the query selects a subset, so \
+                 call `fetch_selected`/`plan_selected` or omit `select`",
             ),
             Error::MissingSelection => formatter.write_str(
-                "`build_selected` decodes a projection; the query has no `select`, so call \
-                 `build` or name the columns",
+                "`fetch_selected`/`plan_selected` decodes a projection; the query has no \
+                 `select`, so call `fetch_all`/`plan_models` or name the columns",
             ),
             Error::UnknownRelation { relation, table } => write!(
                 formatter,

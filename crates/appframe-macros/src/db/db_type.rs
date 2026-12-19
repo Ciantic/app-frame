@@ -11,6 +11,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let pg_type = &annotations.pg_type;
     let pg_default = optional(annotations.pg_default.as_deref());
     let schema_impl = expand_type_schema(input, &annotations);
+    let codec_impl = super::codec::expand(input).unwrap_or_else(|_| quote!());
 
     Ok(syn::parse_quote! {
         #[automatically_derived]
@@ -19,6 +20,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const PG_DEFAULT: ::core::option::Option<&'static str> = #pg_default;
         }
 
+        #codec_impl
         #schema_impl
     })
 }

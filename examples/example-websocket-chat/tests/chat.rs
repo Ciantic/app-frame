@@ -13,8 +13,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-async fn spawn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn spawn_server_with(db: Db) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     SCHEMA.apply(&db).await.unwrap();
     let router = build_router();
     let state = ChatState::new(db);
@@ -33,6 +32,14 @@ async fn spawn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     (addr, server)
 }
 
+async fn spawn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    spawn_server_with(Db::from(PgtestServer::start().await.database().await)).await
+}
+
+async fn spawn_sqlite_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    spawn_server_with(Db::connect_sqlite_memory().await.unwrap()).await
+}
+
 async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> Value {
     loop {
         let msg = ws.next().await.unwrap().unwrap();
@@ -48,9 +55,10 @@ async fn send_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream
         .unwrap();
 }
 
-#[tokio::test]
-async fn broadcast_chat_and_replay_history() {
-    let (addr, server) = spawn_server().await;
+async fn check_broadcast_and_history(
+    addr: std::net::SocketAddr,
+    server: tokio::task::JoinHandle<()>,
+) {
     let (mut alice, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
     let (mut bob, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
 
@@ -141,6 +149,51 @@ async fn broadcast_chat_and_replay_history() {
 #[tokio::test]
 async fn invalid_chat_message_reports_stream_error() {
     let (addr, server) = spawn_server().await;
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+
+    send_json(
+        &mut ws,
+        json!({ "kind": "subscribe", "id": "chat", "operationId": "chat" }),
+    )
+    .await;
+    assert_eq!(
+        recv_json(&mut ws).await,
+        json!({ "kind": "subscribed", "id": "chat" })
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "kind": "stream_message",
+            "id": "chat",
+            "body": { "user": "", "text": "hello" }
+        }),
+    )
+    .await;
+
+    let error = recv_json(&mut ws).await;
+    assert_eq!(error["kind"], "stream_error");
+    assert_eq!(error["id"], "chat");
+    assert_eq!(error["status"], 400);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn broadcast_chat_and_replay_history() {
+    let (addr, server) = spawn_server().await;
+    check_broadcast_and_history(addr, server).await;
+}
+
+#[tokio::test]
+async fn sqlite_broadcast_chat_and_replay_history() {
+    let (addr, server) = spawn_sqlite_server().await;
+    check_broadcast_and_history(addr, server).await;
+}
+
+#[tokio::test]
+async fn sqlite_invalid_chat_message_reports_stream_error() {
+    let (addr, server) = spawn_sqlite_server().await;
     let (mut ws, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
 
     send_json(

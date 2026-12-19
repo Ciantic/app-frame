@@ -1,4 +1,6 @@
 use appframe::db::Db;
+use appframe::db::DbArguments;
+use appframe::db::DbCodec;
 use appframe::db::DbDelete;
 use appframe::db::DbModel;
 use appframe::db::DeleteError;
@@ -6,7 +8,6 @@ use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbDelete, sqlx::FromRow)]
@@ -72,59 +73,85 @@ fn old_time() -> DateTime<Utc> {
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
 
     db
 }
 
 async fn seeded() -> Db {
     let db = database().await;
+    let ph = |n| {
+        if db.dialect().is_sqlite() {
+            "?".to_owned()
+        } else {
+            format!("${n}")
+        }
+    };
 
     for (number, name, note) in [
-        (1, "one", None),
+        (1, "one", None::<&str>),
         (2, "two", Some("keep")),
-        (3, "three", None),
+        (3, "three", None::<&str>),
     ] {
-        sqlx::query(
-            r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
-               values ($1, $2, $3, $4, 0)"#,
+        let mut args = DbArguments::for_dialect(db.dialect());
+        id(number).bind_db(&mut args).unwrap();
+        name.to_owned().bind_db(&mut args).unwrap();
+        note.map(str::to_owned).bind_db(&mut args).unwrap();
+        old_time().bind_db(&mut args).unwrap();
+        db.execute_with(
+            format!(
+                r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
+                   values ({}, {}, {}, {}, 0)"#,
+                ph(1),
+                ph(2),
+                ph(3),
+                ph(4)
+            ),
+            args,
         )
-        .bind(id(number))
-        .bind(name)
-        .bind(note)
-        .bind(old_time())
-        .execute(&db)
         .await
         .unwrap();
     }
 
     for (number, body) in [(1, "first"), (2, "second")] {
-        sqlx::query(r#"insert into "note_live" ("id", "body") values ($1, $2)"#)
-            .bind(id(number))
-            .bind(body)
-            .execute(&db)
-            .await
-            .unwrap();
+        let mut args = DbArguments::for_dialect(db.dialect());
+        id(number).bind_db(&mut args).unwrap();
+        body.to_owned().bind_db(&mut args).unwrap();
+        db.execute_with(
+            format!(
+                r#"insert into "note_live" ("id", "body") values ({}, {})"#,
+                ph(1),
+                ph(2)
+            ),
+            args,
+        )
+        .await
+        .unwrap();
     }
 
     db
 }
 
 async fn count(db: &Db) -> i64 {
-    sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-        .fetch_one(db)
+    let row = db
+        .fetch_one_raw(
+            r#"select count(*) as "count" from "widget_live""#.to_owned(),
+            DbArguments::for_dialect(db.dialect()),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    i64::decode_db(&row, "count").unwrap()
 }
 
 async fn note_count(db: &Db) -> i64 {
-    sqlx::query_scalar(r#"select count(*) from "note_live""#)
-        .fetch_one(db)
+    let row = db
+        .fetch_one_raw(
+            r#"select count(*) as "count" from "note_live""#.to_owned(),
+            DbArguments::for_dialect(db.dialect()),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    i64::decode_db(&row, "count").unwrap()
 }
 
 #[tokio::test]
@@ -263,10 +290,7 @@ async fn a_nested_batch_uses_a_savepoint() {
                 "{error}"
             );
 
-            let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-                .fetch_one(&tx)
-                .await
-                .unwrap();
+            let within = count(&tx).await;
             assert_eq!(
                 within, 2,
                 "the first delete survived the savepoint rollback"
@@ -323,4 +347,112 @@ async fn execute_returning_returns_deleted_rows_in_input_order() {
     assert_eq!(deleted[0].id, id(2));
     assert_eq!(deleted[1].id, id(1));
     assert_eq!(count(&db).await, 1);
+}
+
+async fn sqlite_seeded() -> Db {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "widget_live" (
+            "id" text primary key not null,
+            "name" text not null,
+            "note" text,
+            "updated_at" text not null,
+            "version" integer not null default 0
+        );
+        create table "note_live" (
+            "id" text primary key not null,
+            "body" text not null
+        );
+        "#,
+    )
+    .await
+    .unwrap();
+    for (number, name, note) in [
+        (1, "one", None::<&str>),
+        (2, "two", Some("keep")),
+        (3, "three", None::<&str>),
+    ] {
+        let mut args = DbArguments::for_dialect(db.dialect());
+        id(number).bind_db(&mut args).unwrap();
+        name.to_owned().bind_db(&mut args).unwrap();
+        note.map(str::to_owned).bind_db(&mut args).unwrap();
+        old_time().bind_db(&mut args).unwrap();
+        db.execute_with(
+            r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
+               values (?, ?, ?, ?, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+    for (number, body) in [(1, "first"), (2, "second")] {
+        let mut args = DbArguments::for_dialect(db.dialect());
+        id(number).bind_db(&mut args).unwrap();
+        body.to_owned().bind_db(&mut args).unwrap();
+        db.execute_with(
+            r#"insert into "note_live" ("id", "body") values (?, ?)"#.to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+    db
+}
+
+#[tokio::test]
+async fn sqlite_delete_conflict_not_found_rollback_and_order() {
+    let db = sqlite_seeded().await;
+
+    let conflict = WidgetLive::delete([
+        WidgetLiveDelete {
+            id: id(1),
+            version: 0,
+        },
+        WidgetLiveDelete {
+            id: id(2),
+            version: 99,
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(conflict, DeleteError::VersionConflict { .. }),
+        "{conflict}"
+    );
+    assert_eq!(count(&db).await, 3);
+
+    let missing = WidgetLive::delete([WidgetLiveDelete {
+        id: id(999),
+        version: 0,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(missing, DeleteError::NotFound { .. }), "{missing}");
+
+    let deleted = WidgetLive::delete([
+        WidgetLiveDelete {
+            id: id(2),
+            version: 0,
+        },
+        WidgetLiveDelete {
+            id: id(1),
+            version: 0,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(deleted[0].id, id(2));
+    assert_eq!(deleted[1].id, id(1));
+    assert_eq!(count(&db).await, 1);
+
+    NoteLive::delete([NoteLiveDelete { id: id(1) }])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(note_count(&db).await, 1);
 }

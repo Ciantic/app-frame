@@ -1,9 +1,12 @@
-//! Rendering a [`RawQuery`] to SQL and bound parameters.
+//! Rendering a [`RawQuery`] to SQL and bound parameters for PostgreSQL or SQLite.
 
 use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
+use crate::db::codec::DbArguments;
+use crate::db::codec::Dialect;
 use crate::db::query::Bind;
+use crate::db::query::BindList;
 use crate::db::query::Combinator;
 use crate::db::query::Error;
 use crate::db::query::Operand;
@@ -14,16 +17,42 @@ use crate::db::query::RawLeaf;
 use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
 use crate::db::query::value::is_array;
+use crate::db::query::value::is_numeric;
 use crate::db::query::value::is_text;
 use crate::schema::FilterOperator;
-use sqlx::postgres::PgArguments;
+use std::any::Any;
 use std::sync::Arc;
+
+/// Wraps a [`BindList`] so `Rendered.values` keeps a uniform `Vec<Arc<dyn Bind>>` slice.
+#[derive(Debug)]
+struct ListBind(Arc<dyn BindList>);
+
+impl Bind for ListBind {
+    fn bind(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error> {
+        self.0.bind_list(arguments)
+    }
+
+    fn as_json(&self) -> serde_json::Value {
+        self.0.as_json()
+    }
+
+    fn eq_dyn(&self, other: &dyn Bind) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<ListBind>()
+            .is_some_and(|rhs| self.0.eq_dyn(&*rhs.0))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
 
 /// The statement `sqlx` executes and the values behind it, as `Query::render` returns them.
 pub struct Rendered {
     pub sql: String,
-    /// Assembled ahead of the query, which `query_as_with` then takes.
-    pub arguments: PgArguments,
+    /// Assembled ahead of the query, ready for execution.
+    pub arguments: DbArguments,
     /// The bound values in placeholder order, for assertions and logs.
     pub values: Vec<Arc<dyn Bind>>,
 }
@@ -49,7 +78,6 @@ impl Rendered {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arity {
     One,
-    /// One array value.
     List,
     Two,
     None,
@@ -107,6 +135,45 @@ pub(crate) fn escape_like_pattern(value: &str) -> String {
     out
 }
 
+/// Escapes `*`, `?`, and `[` for use in SQLite case-sensitive `GLOB`.
+fn push_glob_literal_char(out: &mut String, ch: char) {
+    match ch {
+        '*' => out.push_str("[*]"),
+        '?' => out.push_str("[?]"),
+        '[' => out.push_str("[[]"),
+        other => out.push(other),
+    }
+}
+
+fn escape_glob_pattern(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        push_glob_literal_char(&mut out, ch);
+    }
+    out
+}
+
+/// Converts a SQL `LIKE` pattern (`%`, `_`, `\`) into an equivalent SQLite `GLOB` pattern.
+fn like_to_glob(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    push_glob_literal_char(&mut out, escaped);
+                } else {
+                    out.push('\\');
+                }
+            }
+            '%' => out.push('*'),
+            '_' => out.push('?'),
+            other => push_glob_literal_char(&mut out, other),
+        }
+    }
+    out
+}
+
 /// The alias a `#[db(subquery = "...")]` model's derived table is given; PostgreSQL requires one.
 const SUBQUERY_ALIAS: &str = "subquery";
 
@@ -115,6 +182,7 @@ pub(crate) fn render_model<M: Queryable>(
     limits: &QueryLimits,
     extra_select: &[&str],
     apply_default_limit: bool,
+    dialect: Dialect,
 ) -> Result<Rendered, Error> {
     render_select(
         M::meta(),
@@ -123,6 +191,7 @@ pub(crate) fn render_model<M: Queryable>(
         limits,
         extra_select,
         apply_default_limit,
+        dialect,
     )
 }
 
@@ -133,8 +202,9 @@ pub(crate) fn render_select(
     limits: &QueryLimits,
     extra_select: &[&str],
     apply_default_limit: bool,
+    dialect: Dialect,
 ) -> Result<Rendered, Error> {
-    let mut renderer = Renderer::new(limits);
+    let mut renderer = Renderer::new(limits, dialect);
 
     renderer.sql.push_str("SELECT ");
     push_select_list(
@@ -152,7 +222,14 @@ pub(crate) fn render_select(
         renderer.level(columns, &raw.filters, Combinator::And, 0)?;
     }
 
-    push_order_by(meta, columns, &raw.order, limits, &mut renderer.sql)?;
+    push_order_by(
+        meta,
+        columns,
+        &raw.order,
+        limits,
+        dialect,
+        &mut renderer.sql,
+    )?;
 
     let effective_limit = if apply_default_limit {
         Some(raw.limit.unwrap_or(limits.default_limit))
@@ -240,6 +317,7 @@ pub(crate) fn push_order_by(
     columns: &[&'static dyn ErasedColumn],
     order: &[RawOrderTerm],
     limits: &QueryLimits,
+    dialect: Dialect,
     sql: &mut String,
 ) -> Result<(), Error> {
     if order.len() > limits.max_order_terms {
@@ -278,7 +356,15 @@ pub(crate) fn push_order_by(
         if index > 0 {
             sql.push_str(", ");
         }
-        push_identifier(sql, &term.column);
+        let numeric_cast = dialect.is_sqlite()
+            && find_col(columns, &term.column).is_some_and(|c| is_numeric(c.pg_type()));
+        if numeric_cast {
+            sql.push_str("CAST(");
+            push_identifier(sql, &term.column);
+            sql.push_str(" AS REAL)");
+        } else {
+            push_identifier(sql, &term.column);
+        }
         sql.push(' ');
         sql.push_str(match term.direction {
             OrderDirection::Asc => "ASC",
@@ -298,22 +384,34 @@ pub(crate) fn find_col(
 
 pub(crate) struct Renderer<'a> {
     pub(crate) sql: String,
-    pub(crate) arguments: PgArguments,
+    pub(crate) arguments: DbArguments,
     pub(crate) values: Vec<Arc<dyn Bind>>,
     pub(crate) placeholders: usize,
     pub(crate) nodes: usize,
     pub(crate) limits: &'a QueryLimits,
+    pub(crate) dialect: Dialect,
 }
 
 impl<'a> Renderer<'a> {
-    pub(crate) fn new(limits: &'a QueryLimits) -> Self {
+    pub(crate) fn new(limits: &'a QueryLimits, dialect: Dialect) -> Self {
         Self {
             sql: String::new(),
-            arguments: PgArguments::default(),
+            arguments: DbArguments::for_dialect(dialect),
             values: Vec::new(),
             placeholders: 0,
             nodes: 0,
             limits,
+            dialect,
+        }
+    }
+
+    pub(crate) fn next_placeholder(&mut self) {
+        self.placeholders += 1;
+        if self.dialect.is_sqlite() {
+            self.sql.push('?');
+        } else {
+            self.sql.push('$');
+            self.sql.push_str(&self.placeholders.to_string());
         }
     }
 
@@ -371,6 +469,15 @@ impl<'a> Renderer<'a> {
         }
     }
 
+    fn push_placeholders_list(&mut self, len: usize) {
+        for i in 0..len {
+            if i > 0 {
+                self.sql.push_str(", ");
+            }
+            self.next_placeholder();
+        }
+    }
+
     fn leaf(&mut self, columns: &[&'static dyn ErasedColumn], leaf: &RawLeaf) -> Result<(), Error> {
         let Some(col) = find_col(columns, &leaf.column) else {
             return Err(Error::UnknownColumn {
@@ -381,6 +488,8 @@ impl<'a> Renderer<'a> {
 
         let operator = leaf.operator;
         let column = col.name();
+        let sqlite = self.dialect.is_sqlite();
+        let numeric = is_numeric(col.pg_type());
 
         self.check(col, leaf)?;
 
@@ -400,10 +509,26 @@ impl<'a> Renderer<'a> {
             }
             (Operand::One(value), FilterOperator::Contains) => {
                 if is_array(col.pg_type()) {
-                    self.push(Arc::clone(value))?;
-                    self.sql.push_str(" = ANY(");
+                    if sqlite {
+                        self.sql.push_str("EXISTS (SELECT 1 FROM json_each(");
+                        self.column(column);
+                        self.sql.push_str(") WHERE value = ");
+                        self.push(Arc::clone(value))?;
+                        self.sql.push(')');
+                    } else {
+                        self.push(Arc::clone(value))?;
+                        self.sql.push_str(" = ANY(");
+                        self.column(column);
+                        self.sql.push(')');
+                    }
+                } else if sqlite {
+                    let pattern = format!(
+                        "*{}*",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
                     self.column(column);
-                    self.sql.push(')');
+                    self.sql.push_str(" GLOB ");
+                    self.push(Arc::new(pattern))?;
                 } else {
                     let pattern = format!(
                         "%{}%",
@@ -417,11 +542,27 @@ impl<'a> Renderer<'a> {
             }
             (Operand::One(value), FilterOperator::NotContains) => {
                 if is_array(col.pg_type()) {
-                    self.sql.push_str("NOT (");
-                    self.push(Arc::clone(value))?;
-                    self.sql.push_str(" = ANY(");
+                    if sqlite {
+                        self.sql.push_str("NOT EXISTS (SELECT 1 FROM json_each(");
+                        self.column(column);
+                        self.sql.push_str(") WHERE value = ");
+                        self.push(Arc::clone(value))?;
+                        self.sql.push(')');
+                    } else {
+                        self.sql.push_str("NOT (");
+                        self.push(Arc::clone(value))?;
+                        self.sql.push_str(" = ANY(");
+                        self.column(column);
+                        self.sql.push_str("))");
+                    }
+                } else if sqlite {
+                    let pattern = format!(
+                        "*{}*",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
                     self.column(column);
-                    self.sql.push_str("))");
+                    self.sql.push_str(" NOT GLOB ");
+                    self.push(Arc::new(pattern))?;
                 } else {
                     let pattern = format!(
                         "%{}%",
@@ -434,101 +575,256 @@ impl<'a> Renderer<'a> {
                 }
             }
             (Operand::One(value), FilterOperator::StartsWith) => {
-                let pattern = format!(
-                    "{}%",
-                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
-                );
-                self.column(column);
-                self.sql.push_str(" LIKE ");
-                self.push(Arc::new(pattern))?;
-                self.sql.push_str(" ESCAPE '\\'");
+                if sqlite {
+                    let pattern = format!(
+                        "{}*",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" GLOB ");
+                    self.push(Arc::new(pattern))?;
+                } else {
+                    let pattern = format!(
+                        "{}%",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
             }
             (Operand::One(value), FilterOperator::NotStartsWith) => {
-                let pattern = format!(
-                    "{}%",
-                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
-                );
-                self.column(column);
-                self.sql.push_str(" NOT LIKE ");
-                self.push(Arc::new(pattern))?;
-                self.sql.push_str(" ESCAPE '\\'");
+                if sqlite {
+                    let pattern = format!(
+                        "{}*",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" NOT GLOB ");
+                    self.push(Arc::new(pattern))?;
+                } else {
+                    let pattern = format!(
+                        "{}%",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" NOT LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
             }
             (Operand::One(value), FilterOperator::EndsWith) => {
-                let pattern = format!(
-                    "%{}",
-                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
-                );
-                self.column(column);
-                self.sql.push_str(" LIKE ");
-                self.push(Arc::new(pattern))?;
-                self.sql.push_str(" ESCAPE '\\'");
+                if sqlite {
+                    let pattern = format!(
+                        "*{}",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" GLOB ");
+                    self.push(Arc::new(pattern))?;
+                } else {
+                    let pattern = format!(
+                        "%{}",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
             }
             (Operand::One(value), FilterOperator::NotEndsWith) => {
-                let pattern = format!(
-                    "%{}",
-                    escape_like_pattern(&extract_text(value, column, col.pg_type())?)
-                );
+                if sqlite {
+                    let pattern = format!(
+                        "*{}",
+                        escape_glob_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" NOT GLOB ");
+                    self.push(Arc::new(pattern))?;
+                } else {
+                    let pattern = format!(
+                        "%{}",
+                        escape_like_pattern(&extract_text(value, column, col.pg_type())?)
+                    );
+                    self.column(column);
+                    self.sql.push_str(" NOT LIKE ");
+                    self.push(Arc::new(pattern))?;
+                    self.sql.push_str(" ESCAPE '\\'");
+                }
+            }
+            (Operand::One(value), FilterOperator::ILike) if sqlite => {
+                self.sql.push_str("LOWER(");
                 self.column(column);
-                self.sql.push_str(" NOT LIKE ");
+                self.sql.push_str(") LIKE LOWER(");
+                self.push(Arc::clone(value))?;
+                self.sql.push_str(") ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::NotILike) if sqlite => {
+                self.sql.push_str("LOWER(");
+                self.column(column);
+                self.sql.push_str(") NOT LIKE LOWER(");
+                self.push(Arc::clone(value))?;
+                self.sql.push_str(") ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::Like) if sqlite => {
+                let pattern = like_to_glob(&extract_text(value, column, col.pg_type())?);
+                self.column(column);
+                self.sql.push_str(" GLOB ");
                 self.push(Arc::new(pattern))?;
-                self.sql.push_str(" ESCAPE '\\'");
+            }
+            (Operand::One(value), FilterOperator::NotLike) if sqlite => {
+                let pattern = like_to_glob(&extract_text(value, column, col.pg_type())?);
+                self.column(column);
+                self.sql.push_str(" NOT GLOB ");
+                self.push(Arc::new(pattern))?;
             }
             (Operand::One(value), operator) => {
-                self.column(column);
-                self.sql.push(' ');
-                self.sql.push_str(symbol(operator));
-                self.sql.push(' ');
-                self.push(Arc::clone(value))?;
+                let cast = sqlite
+                    && numeric
+                    && matches!(
+                        operator,
+                        FilterOperator::Gt
+                            | FilterOperator::Gte
+                            | FilterOperator::Lt
+                            | FilterOperator::Lte
+                    );
+                if cast {
+                    self.sql.push_str("CAST(");
+                    self.column(column);
+                    self.sql.push_str(" AS REAL) ");
+                    self.sql.push_str(symbol(operator));
+                    self.sql.push_str(" CAST(");
+                    self.push(Arc::clone(value))?;
+                    self.sql.push_str(" AS REAL)");
+                } else {
+                    self.column(column);
+                    self.sql.push(' ');
+                    self.sql.push_str(symbol(operator));
+                    self.sql.push(' ');
+                    self.push(Arc::clone(value))?;
+                }
             }
             (Operand::Two(low, high), FilterOperator::NotBetween) => {
-                self.column(column);
-                self.sql.push_str(" NOT BETWEEN ");
-                self.push(Arc::clone(low))?;
-                self.sql.push_str(" AND ");
-                self.push(Arc::clone(high))?;
+                if sqlite && numeric {
+                    self.sql.push_str("CAST(");
+                    self.column(column);
+                    self.sql.push_str(" AS REAL) NOT BETWEEN CAST(");
+                    self.push(Arc::clone(low))?;
+                    self.sql.push_str(" AS REAL) AND CAST(");
+                    self.push(Arc::clone(high))?;
+                    self.sql.push_str(" AS REAL)");
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" NOT BETWEEN ");
+                    self.push(Arc::clone(low))?;
+                    self.sql.push_str(" AND ");
+                    self.push(Arc::clone(high))?;
+                }
             }
             (Operand::Two(low, high), _) => {
-                self.column(column);
-                self.sql.push_str(" BETWEEN ");
-                self.push(Arc::clone(low))?;
-                self.sql.push_str(" AND ");
-                self.push(Arc::clone(high))?;
+                if sqlite && numeric {
+                    self.sql.push_str("CAST(");
+                    self.column(column);
+                    self.sql.push_str(" AS REAL) BETWEEN CAST(");
+                    self.push(Arc::clone(low))?;
+                    self.sql.push_str(" AS REAL) AND CAST(");
+                    self.push(Arc::clone(high))?;
+                    self.sql.push_str(" AS REAL)");
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" BETWEEN ");
+                    self.push(Arc::clone(low))?;
+                    self.sql.push_str(" AND ");
+                    self.push(Arc::clone(high))?;
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::Any) => {
-                self.column(column);
-                self.sql.push_str(" = ANY(");
-                self.push(Arc::clone(values))?;
-                self.sql.push(')');
+            (Operand::List { values, len }, FilterOperator::Any) => {
+                if sqlite {
+                    self.column(column);
+                    self.sql.push_str(" IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push(')');
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" = ANY(");
+                    self.push_list(Arc::clone(values), 1)?;
+                    self.sql.push(')');
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::NotAny) => {
-                self.column(column);
-                self.sql.push_str(" <> ALL(");
-                self.push(Arc::clone(values))?;
-                self.sql.push(')');
+            (Operand::List { values, len }, FilterOperator::NotAny) => {
+                if sqlite {
+                    self.column(column);
+                    self.sql.push_str(" NOT IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push(')');
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" <> ALL(");
+                    self.push_list(Arc::clone(values), 1)?;
+                    self.sql.push(')');
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::Overlaps) => {
-                self.column(column);
-                self.sql.push_str(" && ");
-                self.push(Arc::clone(values))?;
+            (Operand::List { values, len }, FilterOperator::Overlaps) => {
+                if sqlite {
+                    self.sql.push_str("EXISTS (SELECT 1 FROM json_each(");
+                    self.column(column);
+                    self.sql.push_str(") WHERE value IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push_str("))");
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" && ");
+                    self.push_list(Arc::clone(values), 1)?;
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::NotOverlaps) => {
-                self.sql.push_str("NOT (");
-                self.column(column);
-                self.sql.push_str(" && ");
-                self.push(Arc::clone(values))?;
-                self.sql.push(')');
+            (Operand::List { values, len }, FilterOperator::NotOverlaps) => {
+                if sqlite {
+                    self.sql.push_str("NOT EXISTS (SELECT 1 FROM json_each(");
+                    self.column(column);
+                    self.sql.push_str(") WHERE value IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push_str("))");
+                } else {
+                    self.sql.push_str("NOT (");
+                    self.column(column);
+                    self.sql.push_str(" && ");
+                    self.push_list(Arc::clone(values), 1)?;
+                    self.sql.push(')');
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::ContainsAll) => {
-                self.column(column);
-                self.sql.push_str(" @> ");
-                self.push(Arc::clone(values))?;
+            (Operand::List { values, len }, FilterOperator::ContainsAll) => {
+                if sqlite {
+                    self.sql
+                        .push_str("(SELECT COUNT(DISTINCT value) FROM json_each(");
+                    self.column(column);
+                    self.sql.push_str(") WHERE value IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push_str(")) = ");
+                    self.push(Arc::new(*len as i64))?;
+                } else {
+                    self.column(column);
+                    self.sql.push_str(" @> ");
+                    self.push_list(Arc::clone(values), 1)?;
+                }
             }
-            (Operand::List { values, .. }, FilterOperator::NotContainsAll) => {
-                self.sql.push_str("NOT (");
-                self.column(column);
-                self.sql.push_str(" @> ");
-                self.push(Arc::clone(values))?;
-                self.sql.push(')');
+            (Operand::List { values, len }, FilterOperator::NotContainsAll) => {
+                if sqlite {
+                    self.sql
+                        .push_str("(SELECT COUNT(DISTINCT value) FROM json_each(");
+                    self.column(column);
+                    self.sql.push_str(") WHERE value IN (");
+                    self.push_list(Arc::clone(values), *len)?;
+                    self.sql.push_str(")) <> ");
+                    self.push(Arc::new(*len as i64))?;
+                } else {
+                    self.sql.push_str("NOT (");
+                    self.column(column);
+                    self.sql.push_str(" @> ");
+                    self.push_list(Arc::clone(values), 1)?;
+                    self.sql.push(')');
+                }
             }
             (operand, operator) => {
                 return Err(Error::WrongShape {
@@ -617,11 +913,25 @@ impl<'a> Renderer<'a> {
     }
 
     pub(crate) fn push(&mut self, value: Arc<dyn Bind>) -> Result<(), Error> {
-        self.placeholders += 1;
-        self.sql.push('$');
-        self.sql.push_str(&self.placeholders.to_string());
+        self.next_placeholder();
         value.bind(&mut self.arguments)?;
         self.values.push(value);
+
+        Ok(())
+    }
+
+    pub(crate) fn push_list(
+        &mut self,
+        values: Arc<dyn BindList>,
+        placeholder_count: usize,
+    ) -> Result<(), Error> {
+        if self.dialect.is_sqlite() {
+            self.push_placeholders_list(placeholder_count);
+        } else {
+            self.next_placeholder();
+        }
+        values.bind_list(&mut self.arguments)?;
+        self.values.push(Arc::new(ListBind(values)));
 
         Ok(())
     }

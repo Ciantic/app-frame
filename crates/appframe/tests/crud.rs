@@ -41,17 +41,34 @@ use appframe::state::WithCtx;
 use pgtest_server::PgtestServer;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, garde::Validate,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    appframe::db::DbCodec,
 )]
 #[sqlx(transparent)]
 pub struct WidgetId(#[garde(skip)] pub Uuid);
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, garde::Validate,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    appframe::db::DbCodec,
 )]
 #[sqlx(transparent)]
 pub struct TenantId(#[garde(skip)] pub Uuid);
@@ -317,16 +334,14 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
 #[tokio::test]
 async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
     let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(AssertSqlSafe(
+    db.execute_raw(
         r#"create table "widget" (
             "id" uuid primary key,
             "tenant_id" uuid not null,
             "name" text not null,
             "version" bigint not null default 0
-        )"#
-        .to_owned(),
-    ))
-    .execute(&db)
+        )"#,
+    )
     .await
     .unwrap();
 
@@ -448,16 +463,14 @@ async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
 #[tokio::test]
 async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
     let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(AssertSqlSafe(
+    db.execute_raw(
         r#"create table "widget" (
             "id" uuid primary key,
             "tenant_id" uuid not null,
             "name" text not null,
             "version" bigint not null default 0
-        )"#
-        .to_owned(),
-    ))
-    .execute(&db)
+        )"#,
+    )
     .await
     .unwrap();
 
@@ -654,16 +667,14 @@ fn custom_authorizers_work_without_has_session_and_control_route_meta() {
 #[tokio::test]
 async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait() {
     let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(AssertSqlSafe(
+    db.execute_raw(
         r#"create table "widget" (
             "id" uuid primary key,
             "tenant_id" uuid not null,
             "name" text not null,
             "version" bigint not null default 0
-        )"#
-        .to_owned(),
-    ))
-    .execute(&db)
+        )"#,
+    )
     .await
     .unwrap();
 
@@ -737,4 +748,139 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&scoped_query.body).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "A");
+}
+
+#[tokio::test]
+async fn sqlite_live_crud_routes_handle_merge_patch_delete_and_conflicts() {
+    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"create table "widget" (
+            "id" text primary key not null,
+            "tenant_id" text not null,
+            "name" text not null,
+            "version" integer not null default 0
+        )"#,
+    )
+    .await
+    .unwrap();
+
+    let state = TestState { db };
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+        .add_route(query_route::<Widget>("/widgets"))
+        .add_route(insert_route::<Widget>("/widgets"))
+        .add_route(patch_route::<Widget>("/widgets"))
+        .add_route(merge_route::<Widget>("/widgets"))
+        .add_route(delete_route::<Widget>("/widgets"))
+        .with_middleware(authenticate(HeaderAuth));
+    let router = CompiledRouter::from_router(&raw_router);
+    let tenant = Uuid::from_u128(10);
+    let widget_id = Uuid::from_u128(1);
+
+    let inserted = router
+        .call(
+            &state,
+            Request::post("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "name": "alpha" }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(inserted.status, StatusCode::CREATED);
+
+    let patched = router
+        .call(
+            &state,
+            Request::patch("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "name": "beta", "version": 0 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+
+    let conflict = router
+        .call(
+            &state,
+            Request::patch("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "name": "stale", "version": 0 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+
+    let queried = router
+        .call(
+            &state,
+            Request::get("/widgets").with_header(header::AUTHORIZATION, "allow"),
+        )
+        .await;
+    assert_eq!(queried.status, StatusCode::OK);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&queried.body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "beta");
+    assert_eq!(rows[0]["version"], 1);
+
+    let merged = router
+        .call(
+            &state,
+            Request::put("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "name": "gamma", "version": 1 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(merged.status, StatusCode::OK);
+
+    let deleted = router
+        .call(
+            &state,
+            Request::delete("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "version": 2 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+
+    let missing = router
+        .call(
+            &state,
+            Request::delete("/widgets")
+                .with_header(header::AUTHORIZATION, "allow")
+                .with_header(header::CONTENT_TYPE, "application/json")
+                .with_body(
+                    serde_json::to_vec(&serde_json::json!([
+                        { "id": widget_id, "tenant_id": tenant, "version": 2 }
+                    ]))
+                    .unwrap(),
+                ),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }

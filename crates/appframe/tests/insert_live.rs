@@ -1,13 +1,15 @@
 use appframe::db::Db;
+use appframe::db::DbArguments;
+use appframe::db::DbCodec;
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbType;
+use appframe::db::FromDbRow;
 use appframe::db::InsertError;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(
@@ -128,27 +130,32 @@ fn old_time() -> DateTime<Utc> {
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
 
     db
 }
 
 async fn count(db: &Db) -> i64 {
-    sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-        .fetch_one(db)
+    let row = db
+        .fetch_one_raw(
+            r#"select count(*) as "count" from "widget_live""#.to_owned(),
+            DbArguments::for_dialect(db.dialect()),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    i64::decode_db(&row, "count").unwrap()
 }
 
 async fn row(db: &Db, id: WidgetLiveId) -> WidgetLive {
-    sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .unwrap()
+    let mut args = DbArguments::for_dialect(db.dialect());
+    id.bind_db(&mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"select * from "widget_live" where "id" = ?"#
+    } else {
+        r#"select * from "widget_live" where "id" = $1"#
+    };
+    let row = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
+    WidgetLive::from_db_row(&row).unwrap()
 }
 
 #[tokio::test]
@@ -265,10 +272,7 @@ async fn a_nested_batch_uses_a_savepoint() {
                 .unwrap_err();
             assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
 
-            let within: i64 = sqlx::query_scalar(r#"select count(*) from "widget_live""#)
-                .fetch_one(&tx)
-                .await
-                .unwrap();
+            let within = count(&tx).await;
             assert_eq!(
                 within, 1,
                 "the first insert survived the savepoint rollback"
@@ -294,13 +298,16 @@ async fn a_composite_key_inserts_and_returns_its_key() {
     assert_eq!(keys[0].lang, "en");
     assert_eq!(keys[0].key, "greeting");
 
-    let inserted: TranslationLive =
-        sqlx::query_as(r#"select * from "translation_live" where "lang" = $1 and "key" = $2"#)
-            .bind(&keys[0].lang)
-            .bind(&keys[0].key)
-            .fetch_one(&db)
-            .await
-            .unwrap();
+    let mut args = DbArguments::for_dialect(db.dialect());
+    keys[0].lang.bind_db(&mut args).unwrap();
+    keys[0].key.bind_db(&mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"select * from "translation_live" where "lang" = ? and "key" = ?"#
+    } else {
+        r#"select * from "translation_live" where "lang" = $1 and "key" = $2"#
+    };
+    let fetched = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
+    let inserted = TranslationLive::from_db_row(&fetched).unwrap();
     assert_eq!(inserted.lang, "en");
     assert_eq!(inserted.key, "greeting");
     assert_eq!(inserted.value, "hi");
@@ -346,11 +353,7 @@ async fn insert_accepts_model_and_insert_input() {
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].id, model.id);
 
-    let loaded: WidgetLive = sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
-        .bind(model.id)
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let loaded = row(&db, model.id).await;
     assert_eq!(loaded.name, "two");
     assert_eq!(loaded.note.as_deref(), Some("copied"));
     assert_eq!(loaded.version, 0);
@@ -379,6 +382,85 @@ async fn identity_columns_insert_and_return_generated_pks() {
     .await
     .unwrap();
     assert_eq!(always.len(), 2);
+    assert_eq!(always[0].id, 1);
+    assert_eq!(always[1].id, 2);
+}
+
+async fn sqlite_database() -> Db {
+    use appframe::db::Model as _;
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    let models = vec![
+        WidgetLive::meta().into_table(),
+        TranslationLive::meta().into_table(),
+        MeasurementPointLive::meta().into_table(),
+        AlwaysPointLive::meta().into_table(),
+    ];
+    let sql =
+        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &models, &models).unwrap();
+    db.execute_raw(&sql).await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn sqlite_defaults_composite_keys_identities_and_rollback() {
+    let db = sqlite_database().await;
+
+    let keys = WidgetLive::insert([WidgetLiveInsert::new("one")])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].id.0.get_version(), Some(uuid::Version::SortRand));
+
+    let inserted = row(&db, keys[0].id).await;
+    assert_eq!(inserted.name, "one");
+    assert!(inserted.note.is_none());
+    assert_eq!(inserted.version, 0);
+    assert!(inserted.created_at <= Utc::now());
+
+    let outcome: Result<(), InsertError> = db
+        .transaction(|tx| async move {
+            let fixed = id(55);
+            WidgetLive::insert([WidgetLiveInsert::new("a").set_id(fixed)])
+                .execute(&tx)
+                .await
+                .unwrap();
+            let err = WidgetLive::insert([WidgetLiveInsert::new("b").set_id(fixed)])
+                .execute(&tx)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, InsertError::Sqlx(_)), "{err}");
+            assert_eq!(count(&tx).await, 2);
+            Err(InsertError::NotATable)
+        })
+        .await;
+    assert!(matches!(outcome, Err(InsertError::NotATable)));
+    assert_eq!(count(&db).await, 1);
+
+    let comp = TranslationLive::insert([TranslationLiveInsert::new("en", "hi", "hello")])
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(comp[0].lang, "en");
+    assert_eq!(comp[0].key, "hi");
+
+    let by_default = MeasurementPointLive::insert([
+        MeasurementPointLiveInsert::new("temp"),
+        MeasurementPointLiveInsert::new("pressure").set_id(100),
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(by_default[0].id, 1);
+    assert_eq!(by_default[1].id, 100);
+
+    let always = AlwaysPointLive::insert([
+        AlwaysPointLiveInsert::new("humidity"),
+        AlwaysPointLiveInsert::new("co2"),
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
     assert_eq!(always[0].id, 1);
     assert_eq!(always[1].id, 2);
 }

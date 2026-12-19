@@ -11,26 +11,32 @@ use pgtest_server::PgtestServer;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database_with(db: Db) -> Db {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn ensure_tenant(db: &Db, id: TenantId) {
-    sqlx::query(
-        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
-    )
-    .bind(id)
-    .bind("test")
-    .execute(db)
-    .await
-    .unwrap();
+async fn database() -> Db {
+    database_with(Db::from(PgtestServer::start().await.database().await)).await
 }
 
-#[tokio::test]
-async fn a_seller_takes_database_defaults_and_keeps_optionals() {
-    let db = database().await;
+async fn sqlite_database() -> Db {
+    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+}
+
+async fn ensure_tenant(db: &Db, id: TenantId) {
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"insert into "tenant" ("id", "name") values (?, ?) on conflict ("id") do nothing"#
+    } else {
+        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#
+    };
+    db.execute_with(sql.to_owned(), args).await.unwrap();
+}
+
+async fn check_seller_defaults(db: Db) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 
@@ -43,8 +49,6 @@ async fn a_seller_takes_database_defaults_and_keeps_optionals() {
 
     let seller = Seller::query()
         .filters([Seller::columns().id.eq(keys[0].id)])
-        .build()
-        .unwrap()
         .fetch_one(&db)
         .await
         .unwrap();
@@ -61,9 +65,7 @@ async fn a_seller_takes_database_defaults_and_keeps_optionals() {
     assert!(seller.created_at <= chrono::Utc::now());
 }
 
-#[tokio::test]
-async fn an_invoice_cannot_reference_another_tenants_seller() {
-    let db = database().await;
+async fn check_cross_tenant_seller_fk(db: Db) {
     let tenant_a = TenantId(Uuid::from_u128(60));
     let tenant_b = TenantId(Uuid::from_u128(61));
     ensure_tenant(&db, tenant_a).await;
@@ -85,4 +87,24 @@ async fn an_invoice_cannot_reference_another_tenants_seller() {
         .await
         .unwrap_err();
     assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
+}
+
+#[tokio::test]
+async fn a_seller_takes_database_defaults_and_keeps_optionals() {
+    check_seller_defaults(database().await).await;
+}
+
+#[tokio::test]
+async fn an_invoice_cannot_reference_another_tenants_seller() {
+    check_cross_tenant_seller_fk(database().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_a_seller_takes_database_defaults_and_keeps_optionals() {
+    check_seller_defaults(sqlite_database().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_an_invoice_cannot_reference_another_tenants_seller() {
+    check_cross_tenant_seller_fk(sqlite_database().await).await;
 }

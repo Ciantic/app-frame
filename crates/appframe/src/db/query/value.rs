@@ -1,5 +1,8 @@
-//! Filter values: one boxed value per operand, per-column JSON decoding, and join-key codecs.
+//! Filter values: boxed operands, per-column JSON decoding, and join-key codecs.
 
+use crate::db::codec::DbArguments;
+use crate::db::codec::DbCodec;
+use crate::db::codec::DbRow;
 use crate::db::query::Error;
 use crate::schema::FilterOperator;
 use chrono::DateTime;
@@ -8,24 +11,17 @@ use chrono::Utc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::Arguments;
-use sqlx::Encode;
-use sqlx::Row;
-use sqlx::Type;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
-use sqlx::postgres::Postgres;
 use std::any::Any;
 use std::fmt::Debug;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// One bound value, object-safe over sqlx's `Type` and `Encode`; a transparent sqlx newtype needs no extra impl.
+/// One bound scalar value, object-safe over [`DbCodec`].
 pub trait Bind: Debug + Send + Sync + 'static {
     /// Appends the value to the arguments of the statement being built.
-    fn bind(&self, arguments: &mut PgArguments) -> Result<(), sqlx::Error>;
+    fn bind(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error>;
 
-    /// The value as JSON, for a readable assertion and for serializing the query back to the payload it came from.
+    /// The value as JSON, for assertions and serializing the query back to JSON.
     fn as_json(&self) -> serde_json::Value;
 
     /// Type-exact comparison: `100i64` does not equal `100i32`.
@@ -37,17 +33,10 @@ pub trait Bind: Debug + Send + Sync + 'static {
 
 impl<T> Bind for T
 where
-    T: Debug
-        + PartialEq
-        + Serialize
-        + Send
-        + Sync
-        + 'static
-        + Type<Postgres>
-        + for<'q> Encode<'q, Postgres>,
+    T: Debug + PartialEq + Serialize + Send + Sync + 'static + DbCodec,
 {
-    fn bind(&self, arguments: &mut PgArguments) -> Result<(), sqlx::Error> {
-        arguments.add(self).map_err(sqlx::Error::Encode)
+    fn bind(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error> {
+        self.bind_db(arguments)
     }
 
     fn as_json(&self) -> serde_json::Value {
@@ -56,6 +45,53 @@ where
 
     fn eq_dyn(&self, other: &dyn Bind) -> bool {
         other.as_any().downcast_ref::<T>() == Some(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// One bound list operand: a single array param on PostgreSQL, or N scalar params on SQLite.
+pub trait BindList: Debug + Send + Sync + 'static {
+    /// Number of elements in the list.
+    fn len(&self) -> usize;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Appends the list to `arguments` (single PG array parameter, or N SQLite scalar parameters).
+    fn bind_list(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error>;
+
+    /// The list as a JSON array.
+    fn as_json(&self) -> serde_json::Value;
+
+    /// Type-exact comparison.
+    fn eq_dyn(&self, other: &dyn BindList) -> bool;
+
+    #[doc(hidden)]
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<T> BindList for Vec<T>
+where
+    T: Debug + PartialEq + Serialize + Send + Sync + 'static + DbCodec,
+{
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+
+    fn bind_list(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error> {
+        T::bind_list_refs(self.iter(), arguments)
+    }
+
+    fn as_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).expect("a filter list serializes")
+    }
+
+    fn eq_dyn(&self, other: &dyn BindList) -> bool {
+        other.as_any().downcast_ref::<Vec<T>>() == Some(self)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -87,12 +123,21 @@ pub(crate) fn base_name(pg_type: &str) -> &str {
     }
 }
 
-/// Whether a PostgreSQL type is a text type (for `contains`/`starts_with`/`ends_with` rendering).
+/// Whether a column type is a text type (for `contains`/`starts_with`/`ends_with` rendering).
 pub(crate) fn is_text(pg_type: &str) -> bool {
     !is_array(pg_type)
         && matches!(
             base_name(pg_type).to_ascii_lowercase().as_str(),
             "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext"
+        )
+}
+
+/// Whether a column type is fixed-point decimal (stored as `TEXT` on SQLite and needing numeric casts).
+pub(crate) fn is_numeric(pg_type: &str) -> bool {
+    !is_array(pg_type)
+        && matches!(
+            base_name(pg_type).to_ascii_lowercase().as_str(),
+            "numeric" | "decimal"
         )
 }
 
@@ -177,15 +222,15 @@ pub fn decode_json_scalar<T: DeserializeOwned + Bind>(
     }
 }
 
-/// Parses a JSON array into `Vec<E>` as one bound array parameter, returning its element count.
+/// Parses a JSON array into `Vec<E>` as a [`BindList`], returning its element count.
 pub fn decode_json_list<E: DeserializeOwned + Bind>(
     column: &'static str,
     pg_type: &'static str,
     operator: FilterOperator,
     value: &Value,
-) -> Result<(Arc<dyn Bind>, usize), Error>
+) -> Result<(Arc<dyn BindList>, usize), Error>
 where
-    Vec<E>: Bind,
+    Vec<E>: BindList,
 {
     let Some(items) = value.as_array() else {
         return Err(Error::WrongShape {
@@ -228,7 +273,7 @@ fn without_position(error: &serde_json::Error) -> String {
     }
 }
 
-/// Hashable join-key value extracted from a PostgreSQL row for batched split-query matching.
+/// Hashable join-key value extracted from a row for batched split-query matching.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum JoinKeyVal {
     Uuid(Uuid),
@@ -244,28 +289,25 @@ pub enum JoinKeyVal {
 /// Extracts a join-key column from `row`, returning `None` if the value is SQL `NULL`.
 pub(crate) fn extract_join_key(
     pg_type: &str,
-    row: &PgRow,
+    row: &DbRow,
     column: &str,
 ) -> Result<Option<JoinKeyVal>, Error> {
+    if row.is_null(column)? {
+        return Ok(None);
+    }
     let val = match base_name(pg_type).to_ascii_lowercase().as_str() {
-        "uuid" => row
-            .try_get::<Option<Uuid>, _>(column)?
-            .map(JoinKeyVal::Uuid),
-        "int2" | "smallint" => row.try_get::<Option<i16>, _>(column)?.map(JoinKeyVal::I16),
-        "int4" | "int" | "integer" => row.try_get::<Option<i32>, _>(column)?.map(JoinKeyVal::I32),
-        "int8" | "bigint" => row.try_get::<Option<i64>, _>(column)?.map(JoinKeyVal::I64),
-        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => row
-            .try_get::<Option<String>, _>(column)?
-            .map(JoinKeyVal::String),
-        "bool" | "boolean" => row
-            .try_get::<Option<bool>, _>(column)?
-            .map(JoinKeyVal::Bool),
-        "date" => row
-            .try_get::<Option<NaiveDate>, _>(column)?
-            .map(JoinKeyVal::Date),
-        "timestamptz" | "timestamp with time zone" => row
-            .try_get::<Option<DateTime<Utc>>, _>(column)?
-            .map(JoinKeyVal::DateTime),
+        "uuid" => JoinKeyVal::Uuid(Uuid::decode_db(row, column)?),
+        "int2" | "smallint" => JoinKeyVal::I16(i16::decode_db(row, column)?),
+        "int4" | "int" | "integer" => JoinKeyVal::I32(i32::decode_db(row, column)?),
+        "int8" | "bigint" => JoinKeyVal::I64(i64::decode_db(row, column)?),
+        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => {
+            JoinKeyVal::String(String::decode_db(row, column)?)
+        }
+        "bool" | "boolean" => JoinKeyVal::Bool(bool::decode_db(row, column)?),
+        "date" => JoinKeyVal::Date(NaiveDate::decode_db(row, column)?),
+        "timestamptz" | "timestamp with time zone" => {
+            JoinKeyVal::DateTime(DateTime::<Utc>::decode_db(row, column)?)
+        }
         other => {
             return Err(Error::UnsupportedType {
                 column: Box::leak(column.to_owned().into_boxed_str()),
@@ -273,14 +315,32 @@ pub(crate) fn extract_join_key(
             });
         }
     };
-    Ok(val)
+    Ok(Some(val))
+}
+
+/// Binds a single `JoinKeyVal` scalar parameter (used for SQLite split-query `IN` / `VALUES` expansion).
+pub(crate) fn bind_join_key_scalar(
+    key: &JoinKeyVal,
+    arguments: &mut DbArguments,
+) -> Result<(), Error> {
+    match key {
+        JoinKeyVal::Uuid(v) => v.bind_db(arguments)?,
+        JoinKeyVal::I16(v) => v.bind_db(arguments)?,
+        JoinKeyVal::I32(v) => v.bind_db(arguments)?,
+        JoinKeyVal::I64(v) => v.bind_db(arguments)?,
+        JoinKeyVal::String(v) => v.bind_db(arguments)?,
+        JoinKeyVal::Bool(v) => v.bind_db(arguments)?,
+        JoinKeyVal::Date(v) => v.bind_db(arguments)?,
+        JoinKeyVal::DateTime(v) => v.bind_db(arguments)?,
+    }
+    Ok(())
 }
 
 /// Binds a slice of `JoinKeyVal`s as a single PostgreSQL array parameter matching `pg_type`.
 pub(crate) fn bind_join_key_array(
     pg_type: &str,
     keys: &[JoinKeyVal],
-    arguments: &mut PgArguments,
+    arguments: &mut DbArguments,
 ) -> Result<(), Error> {
     match base_name(pg_type).to_ascii_lowercase().as_str() {
         "uuid" => {
@@ -291,7 +351,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            Uuid::bind_list_refs(vals.iter(), arguments)?;
         }
         "int2" | "smallint" => {
             let vals: Vec<i16> = keys
@@ -301,7 +361,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            i16::bind_list_refs(vals.iter(), arguments)?;
         }
         "int4" | "int" | "integer" => {
             let vals: Vec<i32> = keys
@@ -311,7 +371,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            i32::bind_list_refs(vals.iter(), arguments)?;
         }
         "int8" | "bigint" => {
             let vals: Vec<i64> = keys
@@ -321,7 +381,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            i64::bind_list_refs(vals.iter(), arguments)?;
         }
         "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => {
             let vals: Vec<String> = keys
@@ -331,7 +391,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            String::bind_list_refs(vals.iter(), arguments)?;
         }
         "bool" | "boolean" => {
             let vals: Vec<bool> = keys
@@ -341,7 +401,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            bool::bind_list_refs(vals.iter(), arguments)?;
         }
         "date" => {
             let vals: Vec<NaiveDate> = keys
@@ -351,7 +411,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            NaiveDate::bind_list_refs(vals.iter(), arguments)?;
         }
         "timestamptz" | "timestamp with time zone" => {
             let vals: Vec<DateTime<Utc>> = keys
@@ -361,7 +421,7 @@ pub(crate) fn bind_join_key_array(
                     _ => None,
                 })
                 .collect();
-            arguments.add(vals).map_err(sqlx::Error::Encode)?;
+            DateTime::<Utc>::bind_list_refs(vals.iter(), arguments)?;
         }
         other => {
             return Err(Error::UnsupportedType {

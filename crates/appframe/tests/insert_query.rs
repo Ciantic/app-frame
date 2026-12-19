@@ -28,7 +28,15 @@ fn id() -> WidgetId {
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, garde::Validate,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]

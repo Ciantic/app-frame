@@ -1,5 +1,7 @@
 use appframe::db::Cardinality;
 use appframe::db::Db;
+use appframe::db::DbArguments;
+use appframe::db::DbCodec;
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbProjection;
@@ -7,7 +9,6 @@ use appframe::db::DbQuery;
 use appframe::db::QueryLimits;
 use appframe::db::query::Relation;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(
@@ -94,18 +95,19 @@ impl From<appframe::db::query::Error> for TestErr {
 
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
     db
 }
 
 async fn parent_count(db: &Db) -> i64 {
-    sqlx::query_scalar(r#"select count(*) from "db_parent""#)
-        .fetch_one(db)
+    let row = db
+        .fetch_one_raw(
+            r#"select count(*) as "count" from "db_parent""#.to_owned(),
+            DbArguments::for_dialect(db.dialect()),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    i64::decode_db(&row, "count").unwrap()
 }
 
 #[tokio::test]
@@ -281,11 +283,109 @@ async fn smuggled_tx_handle_errors_after_transaction_finishes() {
 
     assert!(smuggled.in_transaction());
 
-    let query_err = sqlx::query("select 1").execute(&smuggled).await;
+    let query_err = smuggled.execute_raw("select 1").await;
     assert!(query_err.is_err());
 
     let tx_err = smuggled
         .transaction(|_| async { Ok::<(), TestErr>(()) })
         .await;
     assert!(tx_err.is_err());
+}
+
+async fn sqlite_database() -> Db {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "db_parent" (
+            "id" text primary key not null,
+            "name" text not null
+        );
+        create table "db_child" (
+            "id" text primary key not null,
+            "parent_id" text not null references "db_parent"("id"),
+            "label" text not null
+        );
+        "#,
+    )
+    .await
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn sqlite_transactions_savepoints_and_fk_enforcement() {
+    let db = sqlite_database().await;
+    assert!(!db.in_transaction());
+
+    db.transaction(|tx| async move {
+        assert!(tx.in_transaction());
+        DbParent::insert([DbParent {
+            id: Uuid::from_u128(1),
+            name: "outer".to_owned(),
+        }])
+        .execute(&tx)
+        .await?;
+
+        let inner_err = tx
+            .transaction(|inner| async move {
+                DbParent::insert([DbParent {
+                    id: Uuid::from_u128(2),
+                    name: "inner-rolled-back".to_owned(),
+                }])
+                .execute(&inner)
+                .await?;
+                Err::<(), TestErr>(TestErr)
+            })
+            .await;
+        assert!(inner_err.is_err());
+        assert_eq!(parent_count(&tx).await, 1);
+
+        DbChild::insert([DbChild {
+            id: Uuid::from_u128(10),
+            parent_id: Uuid::from_u128(1),
+            label: "child".to_owned(),
+        }])
+        .execute(&tx)
+        .await?;
+
+        let fk_err = DbChild::insert([DbChild {
+            id: Uuid::from_u128(11),
+            parent_id: Uuid::from_u128(999),
+            label: "orphan".to_owned(),
+        }])
+        .execute(&tx)
+        .await;
+        assert!(fk_err.is_err(), "foreign_keys pragma must be enabled");
+
+        Ok::<_, TestErr>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(parent_count(&db).await, 1);
+
+    let err = db
+        .transaction(|tx| async move {
+            DbParent::insert([DbParent {
+                id: Uuid::from_u128(3),
+                name: "rolled-back".to_owned(),
+            }])
+            .execute(&tx)
+            .await?;
+            Err::<(), TestErr>(TestErr)
+        })
+        .await;
+    assert!(err.is_err());
+    assert_eq!(parent_count(&db).await, 1);
+
+    let smuggled = db
+        .transaction(|tx| async move { Ok::<Db, TestErr>(tx) })
+        .await
+        .unwrap();
+    assert!(smuggled.execute_raw("select 1").await.is_err());
+    assert!(
+        smuggled
+            .transaction(|_| async { Ok::<(), TestErr>(()) })
+            .await
+            .is_err()
+    );
 }

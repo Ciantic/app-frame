@@ -85,7 +85,7 @@ fn key_struct(
         let literal = syn::LitStr::new(field.to_string().trim_start_matches("r#"), field.span());
 
         definitions.push(quote!(pub #field: #ty));
-        decoders.push(quote!(#field: row.try_get(#literal)?));
+        decoders.push(quote!(#field: <#ty as ::appframe::db::DbCodec>::decode_db(row, #literal)?));
         schema_fields.push(quote! {
             fields.push(::appframe::schema::SchemaField::new(
                 #literal,
@@ -122,12 +122,11 @@ fn key_struct(
             }
         }
 
-        impl<'r> ::sqlx::FromRow<'r, ::sqlx::postgres::PgRow> for #name {
-            fn from_row(
-                row: &'r ::sqlx::postgres::PgRow,
+        #[automatically_derived]
+        impl ::appframe::db::FromDbRow for #name {
+            fn from_db_row(
+                row: &::appframe::db::DbRow,
             ) -> ::core::result::Result<Self, ::sqlx::Error> {
-                use ::sqlx::Row as _;
-
                 ::core::result::Result::Ok(Self {
                     #(#decoders),*
                 })

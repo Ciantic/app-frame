@@ -4,12 +4,11 @@ use crate::db::Db;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
+use crate::db::codec::DbArguments;
+use crate::db::codec::Dialect;
+use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
 use crate::db::query::render::push_identifier;
-use sqlx::AssertSqlSafe;
-use sqlx::FromRow;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
 use std::fmt;
 
 /// One written column of an insert. `None` means SQL `NULL`.
@@ -24,7 +23,7 @@ pub trait InsertRow: crate::db::WriteGuardRow {
     type Model: Model;
 
     /// The row an insert returns: the model's primary key.
-    type Key: for<'r> FromRow<'r, PgRow> + Send + Unpin;
+    type Key: FromDbRow + Send + Unpin;
 
     /// Provided columns in declaration order. An absent optional column is not listed; `value: None` writes SQL `NULL`.
     fn columns(&self) -> Vec<Assignment<'_>>;
@@ -39,7 +38,7 @@ pub struct InsertQuery<P: InsertRow> {
 #[derive(Debug)]
 pub struct RenderedInsert {
     pub sql: String,
-    pub arguments: PgArguments,
+    pub arguments: DbArguments,
     /// The bound values as JSON, for assertions and logs.
     pub values: Vec<serde_json::Value>,
 }
@@ -51,8 +50,13 @@ impl<P: InsertRow> InsertQuery<P> {
         }
     }
 
-    /// One statement per entry, in entry order.
+    /// One statement per entry, in entry order, rendered for the default compiled dialect.
     pub fn render(&self) -> Result<Vec<RenderedInsert>, InsertError> {
+        self.render_for(Dialect::default_compiled())
+    }
+
+    /// One statement per entry, in entry order, rendered for `dialect`.
+    pub fn render_for(&self, dialect: Dialect) -> Result<Vec<RenderedInsert>, InsertError> {
         let meta = match P::Model::meta() {
             Meta::Table(meta) => meta,
             Meta::SubQuery(_) | Meta::Fragment(_) => return Err(InsertError::NotATable),
@@ -60,7 +64,7 @@ impl<P: InsertRow> InsertQuery<P> {
 
         self.entries
             .iter()
-            .map(|entry| render_entry(meta, entry))
+            .map(|entry| render_entry(meta, entry, dialect))
             .collect()
     }
 
@@ -70,20 +74,13 @@ impl<P: InsertRow> InsertQuery<P> {
             return Ok(Vec::new());
         }
 
-        let statements = self.render()?;
+        let statements = self.render_for(db.dialect())?;
         db.transaction(|tx| async move {
             let mut rows = Vec::with_capacity(statements.len());
 
             for (index, statement) in statements.into_iter().enumerate() {
-                let row = sqlx::query_as_with::<_, P::Key, _>(
-                    AssertSqlSafe(statement.sql),
-                    statement.arguments,
-                )
-                .fetch_one(&tx)
-                .await;
-
-                match row {
-                    Ok(row) => rows.push(row),
+                match tx.fetch_one_raw(statement.sql, statement.arguments).await {
+                    Ok(row) => rows.push(P::Key::from_db_row(&row)?),
                     Err(sqlx::Error::RowNotFound) => {
                         return Err(InsertError::NotInserted { index });
                     }
@@ -136,11 +133,15 @@ impl From<sqlx::Error> for InsertError {
     }
 }
 
-fn render_entry<P: InsertRow>(meta: &TableMeta, entry: &P) -> Result<RenderedInsert, InsertError> {
+fn render_entry<P: InsertRow>(
+    meta: &TableMeta,
+    entry: &P,
+    dialect: Dialect,
+) -> Result<RenderedInsert, InsertError> {
     let mut provided = entry.columns();
     add_updated_at(meta, &mut provided);
 
-    let mut renderer = InsertRenderer::default();
+    let mut renderer = InsertRenderer::new(dialect);
 
     renderer.sql.push_str("INSERT INTO ");
     push_identifier(&mut renderer.sql, meta.table);
@@ -240,19 +241,33 @@ fn add_updated_at(meta: &TableMeta, assignments: &mut Vec<Assignment<'_>>) {
     });
 }
 
-#[derive(Default)]
 struct InsertRenderer {
     sql: String,
-    arguments: PgArguments,
+    arguments: DbArguments,
     values: Vec<serde_json::Value>,
     placeholders: usize,
+    dialect: Dialect,
 }
 
 impl InsertRenderer {
+    fn new(dialect: Dialect) -> Self {
+        Self {
+            sql: String::new(),
+            arguments: DbArguments::for_dialect(dialect),
+            values: Vec::new(),
+            placeholders: 0,
+            dialect,
+        }
+    }
+
     fn push(&mut self, value: &dyn Bind) -> Result<(), InsertError> {
         self.placeholders += 1;
-        self.sql.push('$');
-        self.sql.push_str(&self.placeholders.to_string());
+        if self.dialect.is_sqlite() {
+            self.sql.push('?');
+        } else {
+            self.sql.push('$');
+            self.sql.push_str(&self.placeholders.to_string());
+        }
         value.bind(&mut self.arguments)?;
         self.values.push(value.as_json());
 

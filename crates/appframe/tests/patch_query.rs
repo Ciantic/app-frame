@@ -5,7 +5,16 @@ use appframe::db::PatchError;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    sqlx::Type,
+    appframe::db::DbCodec,
+)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);

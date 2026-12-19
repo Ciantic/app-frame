@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 libc = "0.2"
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["postgres", "tls-rustls"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]

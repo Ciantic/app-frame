@@ -24,21 +24,29 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database_with(db: Db) -> Db {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
+async fn database() -> Db {
+    database_with(Db::from(PgtestServer::start().await.database().await)).await
+}
+
+async fn sqlite_database() -> Db {
+    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+}
+
 async fn ensure_tenant(db: &Db, id: TenantId) {
-    sqlx::query(
-        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
-    )
-    .bind(id)
-    .bind("test")
-    .execute(db)
-    .await
-    .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"insert into "tenant" ("id", "name") values (?, ?) on conflict ("id") do nothing"#
+    } else {
+        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#
+    };
+    db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
 async fn add_customer(db: &Db, tenant: TenantId, name: &str) -> CustomerId {
@@ -89,10 +97,16 @@ async fn add_row(
     InvoiceRow::insert([insert]).execute(db).await.unwrap();
 }
 
-/// Seeds customer A with two live invoices and one deleted invoice, customer B with one invoice,
-/// and a live invoice without a customer.
+/// Seeds customer A (2 live, 1 deleted), customer B (1 live), and 1 live invoice without a customer.
 async fn seeded() -> (Db, TenantId, CustomerId, CustomerId) {
-    let db = database().await;
+    seeded_with(database().await).await
+}
+
+async fn sqlite_seeded() -> (Db, TenantId, CustomerId, CustomerId) {
+    seeded_with(sqlite_database().await).await
+}
+
+async fn seeded_with(db: Db) -> (Db, TenantId, CustomerId, CustomerId) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 
@@ -121,8 +135,6 @@ async fn summaries(db: &Db, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
     let columns = CustomerInvoiceSummary::columns();
     let mut rows: Vec<CustomerInvoiceSummary> = CustomerInvoiceSummary::query()
         .filters([columns.tenant_id.eq(tenant)])
-        .build()
-        .unwrap()
         .fetch_all(db)
         .await
         .unwrap();
@@ -143,9 +155,12 @@ fn summary_declares_its_order_and_permissions() {
     );
 }
 
-#[tokio::test]
-async fn summary_aggregates_live_invoices_per_customer() {
-    let (db, tenant, customer_a, customer_b) = seeded().await;
+async fn check_summary_aggregates(
+    db: Db,
+    tenant: TenantId,
+    customer_a: CustomerId,
+    customer_b: CustomerId,
+) {
     let rows = summaries(&db, tenant).await;
 
     assert_eq!(
@@ -176,34 +191,31 @@ async fn summary_aggregates_live_invoices_per_customer() {
         .filters([CustomerInvoiceSummary::columns()
             .total_amount
             .between(money(660, 2), money(3136, 2))])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
     assert_eq!(matching.len(), 2, "filters apply to the aggregated columns");
 }
 
-#[tokio::test]
-async fn summary_orders_by_aggregates_with_the_declared_tiebreaker() {
-    let (db, _, _, _) = seeded().await;
-
+async fn check_summary_orders(db: Db) {
     let columns = CustomerInvoiceSummary::columns();
     let query = CustomerInvoiceSummary::query().order_by([columns.total_amount.desc()]);
-    let sql = query.render().unwrap().sql;
+    let sql = query.render_for(db.dialect()).unwrap().sql;
     assert!(
-        sql.ends_with("ORDER BY \"total_amount\" DESC, \"tenant_id\" ASC, \"customer_id\" ASC"),
+        sql.ends_with("ORDER BY \"total_amount\" DESC, \"tenant_id\" ASC, \"customer_id\" ASC")
+            || sql.ends_with(
+                "ORDER BY CAST(\"total_amount\" AS REAL) DESC, \"tenant_id\" ASC, \"customer_id\" \
+                 ASC"
+            ),
         "{sql}"
     );
 
-    let rows: Vec<CustomerInvoiceSummary> = query.build().unwrap().fetch_all(&db).await.unwrap();
+    let rows: Vec<CustomerInvoiceSummary> = query.fetch_all(&db).await.unwrap();
     let totals: Vec<Money> = rows.iter().map(|row| row.total_amount).collect();
     assert_eq!(totals, [money(3136, 2), money(660, 2)]);
 }
 
-#[tokio::test]
-async fn summary_relates_to_its_customer_both_ways() {
-    let (db, tenant, _, _) = seeded().await;
+async fn check_summary_relations(db: Db, tenant: TenantId) {
     let graph = appframe::db::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
     let limits = QueryLimits::default();
 
@@ -217,7 +229,7 @@ async fn summary_relates_to_its_customer_both_ways() {
             Some(customer_columns.name),
             [],
         )
-        .plan_projections(&graph, &limits)
+        .plan_projections_for(db.dialect(), &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -239,7 +251,7 @@ async fn summary_relates_to_its_customer_both_ways() {
             Some(summary_columns.invoice_count),
             [],
         )
-        .plan_projections(&graph, &limits)
+        .plan_projections_for(db.dialect(), &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -254,4 +266,40 @@ async fn summary_relates_to_its_customer_both_ways() {
         .collect();
     assert_eq!(counts.len(), 2);
     assert!(counts.contains(&1) && counts.contains(&2), "{counts:?}");
+}
+
+#[tokio::test]
+async fn summary_aggregates_live_invoices_per_customer() {
+    let (db, tenant, customer_a, customer_b) = seeded().await;
+    check_summary_aggregates(db, tenant, customer_a, customer_b).await;
+}
+
+#[tokio::test]
+async fn summary_orders_by_aggregates_with_the_declared_tiebreaker() {
+    let (db, _, _, _) = seeded().await;
+    check_summary_orders(db).await;
+}
+
+#[tokio::test]
+async fn summary_relates_to_its_customer_both_ways() {
+    let (db, tenant, _, _) = seeded().await;
+    check_summary_relations(db, tenant).await;
+}
+
+#[tokio::test]
+async fn sqlite_summary_aggregates_live_invoices_per_customer() {
+    let (db, tenant, customer_a, customer_b) = sqlite_seeded().await;
+    check_summary_aggregates(db, tenant, customer_a, customer_b).await;
+}
+
+#[tokio::test]
+async fn sqlite_summary_orders_by_aggregates_with_the_declared_tiebreaker() {
+    let (db, _, _, _) = sqlite_seeded().await;
+    check_summary_orders(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_summary_relates_to_its_customer_both_ways() {
+    let (db, tenant, _, _) = sqlite_seeded().await;
+    check_summary_relations(db, tenant).await;
 }

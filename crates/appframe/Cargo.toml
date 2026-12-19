@@ -4,7 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 
 [features]
-default = []
+default = ["postgres", "sqlite"]
+postgres = ["sqlx/postgres", "sqlx/tls-rustls"]
+sqlite = ["sqlx/sqlite"]
 ws = ["dep:tokio-tungstenite", "dep:futures-util"]
 
 [dependencies]

@@ -7,14 +7,31 @@ use garde::Validate;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    sqlx::Type,
+    appframe::db::DbCodec,
+)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
 /// A newtype that carries a rule, so its patch field dives into it.
 #[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, garde::Validate,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]

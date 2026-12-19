@@ -22,8 +22,6 @@ use crate::db::RawFilter;
 use garde::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::FromRow;
-use sqlx::postgres::PgRow;
 
 /// The largest page a query endpoint returns when the request names no `limit`.
 pub const DEFAULT_LIMIT: u32 = 1000;
@@ -126,9 +124,9 @@ pub fn parse_query_with_graph<M: Queryable>(
 
 pub async fn query<M>(db: &Db, query: Query<M>) -> ApiResult<Vec<M>>
 where
-    M: Queryable + Serialize + Send + Unpin + for<'r> FromRow<'r, PgRow>,
+    M: Queryable + Serialize + Send + Unpin + crate::db::FromDbRow,
 {
-    let rows = query.build()?.fetch_all(db).await?;
+    let rows = query.fetch_all(db).await?;
 
     Ok(rows)
 }
@@ -143,7 +141,10 @@ where
     M: Queryable,
     M::Select: Serialize + Send + Unpin,
 {
-    let rows = query.plan_projections(graph, limits)?.execute(db).await?;
+    let rows = query
+        .plan_projections_for(db.dialect(), graph, limits)?
+        .execute(db)
+        .await?;
 
     Ok(rows)
 }

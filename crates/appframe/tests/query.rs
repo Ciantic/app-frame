@@ -167,10 +167,11 @@ fn a_subquery_model_supports_both_query_faces() {
         .limit(3);
 
     assert_eq!(parsed, rust);
-    let _ = VipOrder::query().build().unwrap();
+    let limits = appframe::db::QueryLimits::default();
+    let _ = VipOrder::query().plan_models(&limits).unwrap();
     let _ = VipOrder::query()
         .select(vip().status)
-        .build_selected()
+        .plan_selected(&limits)
         .unwrap();
 }
 
@@ -1137,26 +1138,37 @@ fn the_limit_cap_is_a_build_error() {
 }
 
 #[test]
-fn build_takes_every_column_but_not_a_subset() {
+fn plan_models_takes_every_column_but_not_a_subset() {
+    let limits = appframe::db::QueryLimits::default();
     // A full selection in any order renders the same columns as `SELECT *`.
     let every_column: Columns<OrderColumn> = OrderColumn::all().iter().rev().copied().collect();
-    let _ = Order::query().select(every_column).build().unwrap();
+    let _ = Order::query()
+        .select(every_column)
+        .plan_models(&limits)
+        .unwrap();
 
-    let Err(error) = Order::query().select([c().total.column()]).build() else {
+    let Err(error) = Order::query()
+        .select([c().total.column()])
+        .plan_models(&limits)
+    else {
         panic!("the projection leaves columns out");
     };
 
     assert_eq!(
         error.to_string(),
-        "`build` decodes every column; the query selects a subset, so call `build_selected` or \
-         omit `select`"
+        "`fetch_all`/`plan_models` decodes every column; the query selects a subset, so call \
+         `fetch_selected`/`plan_selected` or omit `select`"
     );
 }
 
 #[test]
-fn build_reports_an_empty_selection_as_such() {
+fn plan_models_reports_an_empty_selection_as_such() {
+    let limits = appframe::db::QueryLimits::default();
     // The render check comes first, so an empty selection is not reported as a subset of the columns.
-    let Err(error) = Order::query().select(Columns::default()).build() else {
+    let Err(error) = Order::query()
+        .select(Columns::default())
+        .plan_models(&limits)
+    else {
         panic!("the projection is empty");
     };
 
@@ -1167,18 +1179,22 @@ fn build_reports_an_empty_selection_as_such() {
 }
 
 #[test]
-fn build_selected_needs_an_explicit_selection() {
-    let Err(error) = Order::query().build_selected() else {
+fn plan_selected_needs_an_explicit_selection() {
+    let limits = appframe::db::QueryLimits::default();
+    let Err(error) = Order::query().plan_selected(&limits) else {
         panic!("the query reads every column");
     };
 
     assert_eq!(
         error.to_string(),
-        "`build_selected` decodes a projection; the query has no `select`, so call `build` or \
-         name the columns"
+        "`fetch_selected`/`plan_selected` decodes a projection; the query has no `select`, so \
+         call `fetch_all`/`plan_models` or name the columns"
     );
 
-    let _ = Order::query().select(c().total).build_selected().unwrap();
+    let _ = Order::query()
+        .select(c().total)
+        .plan_selected(&limits)
+        .unwrap();
 }
 
 #[test]
@@ -1230,7 +1246,7 @@ fn a_leaf_checks_the_operator_against_query_ops() {
     let query = Order::query().filters([Filter::leaf(
         OrderColumn::Total,
         FilterOperator::ILike,
-        Operand::one("5%"),
+        Operand::one("5%".to_owned()),
     )]);
 
     assert_eq!(
@@ -1627,4 +1643,37 @@ fn add_model_registers_cyclic_relations_and_respects_includable_false() {
         dup,
         Err(appframe::db::query::Error::InvalidRelation { .. })
     ));
+}
+
+#[test]
+fn sqlite_rendering_uses_dialect_specific_sql() {
+    let q = Order::query().filters([
+        c().status.any(["open", "paid"]),
+        c().status.ilike("OP%"),
+        c().tags.contains("rust"),
+        c().total.gte(100),
+    ]);
+    let rendered = q.render_for(appframe::db::Dialect::Sqlite).unwrap();
+    assert!(rendered.sql.contains("IN (?, ?)"), "{}", rendered.sql);
+    assert!(
+        rendered
+            .sql
+            .contains("LOWER(\"status\") LIKE LOWER(?) ESCAPE '\\'"),
+        "{}",
+        rendered.sql
+    );
+    assert!(
+        rendered.sql.contains("json_each(\"tags\")"),
+        "{}",
+        rendered.sql
+    );
+    assert!(rendered.sql.contains("\"total\" >= ?"), "{}", rendered.sql);
+
+    let like_q = Order::query().filters([appframe::db::Filter::leaf(
+        OrderColumn::Status,
+        appframe::db::FilterOperator::Like,
+        appframe::db::Operand::one("op%".to_owned()),
+    )]);
+    let like_err = like_q.render_for(appframe::db::Dialect::Sqlite);
+    assert!(like_err.is_err());
 }

@@ -5,11 +5,11 @@ use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SelectRow;
+use crate::db::codec::DbRow;
 use crate::db::query::Error;
 use crate::db::query::Relation;
 use indexmap::IndexMap;
 use serde_json::Value;
-use sqlx::postgres::PgRow;
 
 /// Type-erased metadata for a `Queryable` model registered in a [`QueryGraph`].
 #[derive(Clone, Copy)]
@@ -20,7 +20,7 @@ pub struct GraphTable {
     pub query_permissions: &'static [&'static str],
     pub columns: &'static [&'static dyn ErasedColumn],
     pub(crate) decode_projection_json:
-        fn(&PgRow, Option<&[&str]>, IndexMap<String, Value>) -> Result<Value, Error>,
+        fn(&DbRow, Option<&[&str]>, IndexMap<String, Value>) -> Result<Value, Error>,
 }
 
 impl GraphTable {

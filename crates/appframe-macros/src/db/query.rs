@@ -36,7 +36,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 });
                 emptiness.push(quote! { ::appframe::db::SelectRow::is_empty(&self.#field) });
                 decoders.push(quote! {
-                    #field: <#nested as ::sqlx::FromRow<'r, ::sqlx::postgres::PgRow>>::from_row(row)?
+                    #field: <#nested as ::appframe::db::FromDbRow>::from_db_row(row)?
                 });
                 selected_decoders.push(quote! {
                     #field: <#nested as ::appframe::db::SelectRow>::from_row_selected(
@@ -118,7 +118,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn from_row_selected(
-                row: &::sqlx::postgres::PgRow,
+                row: &::appframe::db::DbRow,
                 selected: ::core::option::Option<&[&str]>,
                 included: ::appframe::db::IncludedMap,
             ) -> ::core::result::Result<Self, ::sqlx::Error> {
@@ -129,9 +129,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
-        impl<'r> ::sqlx::FromRow<'r, ::sqlx::postgres::PgRow> for #select {
-            fn from_row(
-                row: &'r ::sqlx::postgres::PgRow,
+        #[automatically_derived]
+        impl ::appframe::db::FromDbRow for #select {
+            fn from_db_row(
+                row: &::appframe::db::DbRow,
             ) -> ::core::result::Result<Self, ::sqlx::Error> {
                 ::core::result::Result::Ok(Self {
                     #(#decoders,)*

@@ -7,7 +7,6 @@ use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbPatch, sqlx::FromRow)]
@@ -54,27 +53,38 @@ fn old_time() -> DateTime<Utc> {
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
 
     db
 }
 
 async fn seeded() -> Db {
     let db = database().await;
+    let ph = |n| {
+        if db.dialect().is_sqlite() {
+            "?".to_owned()
+        } else {
+            format!("${n}")
+        }
+    };
 
-    for (number, name, note) in [(1, "one", None), (2, "two", Some("keep"))] {
-        sqlx::query(
-            r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
-               values ($1, $2, $3, $4, 0)"#,
+    for (number, name, note) in [(1, "one", None::<&str>), (2, "two", Some("keep"))] {
+        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        appframe::db::DbCodec::bind_db(&id(number), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&note.map(str::to_owned), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&old_time(), &mut args).unwrap();
+        db.execute_with(
+            format!(
+                r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
+                   values ({}, {}, {}, {}, 0)"#,
+                ph(1),
+                ph(2),
+                ph(3),
+                ph(4)
+            ),
+            args,
         )
-        .bind(id(number))
-        .bind(name)
-        .bind(note)
-        .bind(old_time())
-        .execute(&db)
         .await
         .unwrap();
     }
@@ -82,12 +92,16 @@ async fn seeded() -> Db {
     db
 }
 
-async fn row(db: &mut sqlx::PgConnection, id: Uuid) -> WidgetLive {
-    sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .unwrap()
+async fn row(db: &Db, id: Uuid) -> WidgetLive {
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"select * from "widget_live" where "id" = ?"#
+    } else {
+        r#"select * from "widget_live" where "id" = $1"#
+    };
+    let row = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
+    appframe::db::FromDbRow::from_db_row(&row).unwrap()
 }
 
 #[tokio::test]
@@ -119,9 +133,8 @@ async fn a_batch_updates_every_row() {
     assert_eq!(results[1].id, id(2));
     assert_eq!(results[1].version, 1);
 
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-    let first = row(&mut connection, id(1)).await;
-    let second = row(&mut connection, id(2)).await;
+    let first = row(&db, id(1)).await;
+    let second = row(&db, id(2)).await;
 
     assert_eq!(first.name, "one updated");
     assert_eq!(first.note, None);
@@ -162,9 +175,8 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
         "{error}"
     );
 
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-    let first = row(&mut connection, id(1)).await;
-    let second = row(&mut connection, id(2)).await;
+    let first = row(&db, id(1)).await;
+    let second = row(&db, id(2)).await;
 
     assert_eq!(first.name, "one");
     assert_eq!(first.version, 0);
@@ -201,12 +213,7 @@ async fn a_nested_batch_uses_a_savepoint() {
                 "{error}"
             );
 
-            let within: WidgetLive =
-                sqlx::query_as(r#"select * from "widget_live" where "id" = $1"#)
-                    .bind(id(1))
-                    .fetch_one(&tx)
-                    .await
-                    .unwrap();
+            let within = row(&tx, id(1)).await;
             assert_eq!(within.name, "one updated");
             assert_eq!(within.version, 1);
 
@@ -215,8 +222,7 @@ async fn a_nested_batch_uses_a_savepoint() {
         .await;
     assert!(matches!(outcome, Err(PatchError::NotATable)));
 
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-    let after = row(&mut connection, id(1)).await;
+    let after = row(&db, id(1)).await;
     assert_eq!(after.name, "one");
     assert_eq!(after.version, 0);
 }
@@ -225,11 +231,14 @@ async fn a_nested_batch_uses_a_savepoint() {
 async fn a_deleted_row_is_not_updated() {
     let db = seeded().await;
 
-    sqlx::query(r#"delete from "widget_live" where "id" = $1"#)
-        .bind(id(2))
-        .execute(&db)
-        .await
-        .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&id(2), &mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"delete from "widget_live" where "id" = ?"#
+    } else {
+        r#"delete from "widget_live" where "id" = $1"#
+    };
+    db.execute_with(sql.to_owned(), args).await.unwrap();
 
     let patch = WidgetLivePatch {
         id: id(2),
@@ -255,9 +264,8 @@ async fn an_empty_batch_is_rejected() {
 #[tokio::test]
 async fn empty_patch_and_execute_returning_preserve_input_order() {
     let db = seeded().await;
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-    let row1 = row(&mut connection, id(1)).await;
-    let row2 = row(&mut connection, id(2)).await;
+    let row1 = row(&db, id(1)).await;
+    let row2 = row(&db, id(2)).await;
 
     let mut p2 = row2.empty_patch();
     p2.name = Patch::Set("two returning".to_owned());
@@ -275,4 +283,94 @@ async fn empty_patch_and_execute_returning_preserve_input_order() {
     assert_eq!(returned[1].id, id(1));
     assert_eq!(returned[1].note.as_deref(), Some("added"));
     assert_eq!(returned[1].version, 1);
+}
+
+async fn sqlite_seeded() -> Db {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "widget_live" (
+            "id" text primary key not null,
+            "name" text not null,
+            "note" text,
+            "updated_at" text not null,
+            "version" integer not null default 0
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+    for (number, name, note) in [(1, "one", None::<&str>), (2, "two", Some("keep"))] {
+        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        appframe::db::DbCodec::bind_db(&id(number), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&note.map(str::to_owned), &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&old_time(), &mut args).unwrap();
+        db.execute_with(
+            r#"insert into "widget_live" ("id", "name", "note", "updated_at", "version")
+               values (?, ?, ?, ?, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+    db
+}
+
+#[tokio::test]
+async fn sqlite_batch_patch_conflict_savepoint_not_found_and_order() {
+    let db = sqlite_seeded().await;
+
+    let first = WidgetLivePatch {
+        id: id(1),
+        name: Patch::Set("one updated".to_owned()),
+        note: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: 0,
+    };
+    let stale = WidgetLivePatch {
+        id: id(2),
+        name: Patch::Set("stale".to_owned()),
+        note: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: 99,
+    };
+    let err = WidgetLive::patch([first, stale])
+        .execute(&db)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PatchError::VersionConflict { .. }), "{err}");
+    assert_eq!(row(&db, id(1)).await.name, "one");
+
+    let missing = WidgetLive::patch([WidgetLivePatch {
+        id: id(999),
+        name: Patch::Set("missing".to_owned()),
+        note: Patch::Absent,
+        updated_at: Patch::Absent,
+        version: 0,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(missing, PatchError::NotFound { .. }), "{missing}");
+
+    let row1 = row(&db, id(1)).await;
+    let row2 = row(&db, id(2)).await;
+    let mut p2 = row2.empty_patch();
+    p2.note = Patch::Null;
+    let mut p1 = row1.empty_patch();
+    p1.name = Patch::Set("one updated".to_owned());
+
+    let returned = WidgetLive::patch([p2, p1])
+        .execute_returning(&db)
+        .await
+        .unwrap();
+    assert_eq!(returned[0].id, id(2));
+    assert_eq!(returned[0].note, None);
+    assert_eq!(returned[0].version, 1);
+    assert_eq!(returned[1].id, id(1));
+    assert_eq!(returned[1].name, "one updated");
+    assert_eq!(returned[1].version, 1);
+    assert!(returned[1].updated_at > old_time());
 }

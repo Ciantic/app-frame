@@ -1,18 +1,19 @@
+use appframe::db::Db;
+use appframe::db::DbArguments;
+use appframe::db::DbCodec;
+use appframe::db::DbRow;
+use appframe::db::Dialect;
+use appframe::db::FromDbRow;
 use appframe::db::Model;
 use email_service::db::models::MODELS;
 use email_service::db::models::email::Email;
 use email_service::db::models::email::EmailId;
 use email_service::db::schema::SCHEMA;
 use pgtest_server::PgtestServer;
-use sqlx::FromRow;
-use sqlx::Postgres;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
-use sqlx::query::Query;
 use uuid::Uuid;
 
-type Decode = fn(&PgRow) -> Result<(), String>;
-type Insert = fn() -> Query<'static, Postgres, PgArguments>;
+type Decode = fn(&DbRow) -> Result<(), String>;
+type Insert = fn(Dialect) -> (String, DbArguments);
 
 struct Fixture {
     meta: fn() -> appframe::db::Meta,
@@ -22,7 +23,7 @@ struct Fixture {
 
 const FIXTURES: &[Fixture] = &[Fixture {
     meta: Email::meta,
-    insert: || {
+    insert: |dialect| {
         let email = Email {
             id: EmailId(Uuid::from_u128(1)),
             from: "sender@example.com".to_owned(),
@@ -35,23 +36,30 @@ const FIXTURES: &[Fixture] = &[Fixture {
             version: 0,
         };
 
-        sqlx::query::<Postgres>(
+        let mut args = DbArguments::for_dialect(dialect);
+        email.id.bind_db(&mut args).unwrap();
+        email.from.bind_db(&mut args).unwrap();
+        email.to.bind_db(&mut args).unwrap();
+        email.subject.bind_db(&mut args).unwrap();
+        email.body.bind_db(&mut args).unwrap();
+        email.sent_at.bind_db(&mut args).unwrap();
+        email.created_at.bind_db(&mut args).unwrap();
+        email.updated_at.bind_db(&mut args).unwrap();
+        email.version.bind_db(&mut args).unwrap();
+
+        let sql = if dialect.is_sqlite() {
             r#"INSERT INTO "email"
                (id, "from", "to", subject, body, sent_at, created_at, updated_at, version)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
-        )
-        .bind(email.id)
-        .bind(email.from)
-        .bind(email.to)
-        .bind(email.subject)
-        .bind(email.body)
-        .bind(email.sent_at)
-        .bind(email.created_at)
-        .bind(email.updated_at)
-        .bind(email.version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#
+        } else {
+            r#"INSERT INTO "email"
+               (id, "from", "to", subject, body, sent_at, created_at, updated_at, version)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#
+        };
+        (sql.to_owned(), args)
     },
     decode: |row| {
-        Email::from_row(row)
+        Email::from_db_row(row)
             .map(drop)
             .map_err(|error| error.to_string())
     },
@@ -70,14 +78,9 @@ fn every_model_has_an_insert_fixture() {
     }
 }
 
-#[tokio::test]
-async fn models_and_schema_share_columns() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_and_schema(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-
-    let problems = SCHEMA.check(&mut connection).await.unwrap();
-
+    let problems = SCHEMA.check_db(&db).await.unwrap();
     assert!(
         problems.is_empty(),
         "model/schema mismatch:\n{}",
@@ -85,44 +88,72 @@ async fn models_and_schema_share_columns() {
     );
 }
 
-#[tokio::test]
-async fn models_insert() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_insert(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let row = (fixture.insert)()
-            .fetch_one(&db)
+        let (sql, args) = (fixture.insert)(db.dialect());
+        let row = db
+            .fetch_one_raw(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
-
         (fixture.decode)(&row).unwrap_or_else(|error| {
             panic!("{}: inserted row does not decode: {error}", meta.table)
         });
     }
 }
 
-#[tokio::test]
-async fn models_select() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_select(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        (fixture.insert)()
-            .execute(&db)
+        let (sql, args) = (fixture.insert)(db.dialect());
+        db.execute_with(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
-
         let sql = format!("SELECT * FROM \"{}\"", meta.table);
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .fetch_one(&db)
+        let row = db
+            .fetch_one_raw(sql, DbArguments::for_dialect(db.dialect()))
             .await
             .unwrap_or_else(|error| panic!("{}: select failed: {error}", meta.table));
-
         (fixture.decode)(&row).unwrap_or_else(|error| {
             panic!("{}: selected row does not decode: {error}", meta.table)
         });
     }
+}
+
+#[tokio::test]
+async fn models_and_schema_share_columns() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_and_schema(db).await;
+}
+
+#[tokio::test]
+async fn models_insert() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_insert(db).await;
+}
+
+#[tokio::test]
+async fn models_select() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_select(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_and_schema_share_columns() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_and_schema(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_insert() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_insert(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_select() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_select(db).await;
 }

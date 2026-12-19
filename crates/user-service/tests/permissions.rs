@@ -35,7 +35,9 @@ use user_service::permissions::tenant_scope;
 use user_service::tenant_permission;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
+)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 

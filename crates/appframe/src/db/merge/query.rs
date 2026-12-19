@@ -1,23 +1,23 @@
-//! Full-record upsert via PostgreSQL 17+ `MERGE ... USING unnest(...) ... RETURNING merge_action(), ...`.
+//! Full-record upsert: PG17+ `MERGE ... USING unnest(...)` or SQLite transactional `UPDATE`/`INSERT`.
 
 use crate::db::Db;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
-use crate::db::batch::PgConstraintError;
-use crate::db::batch::classify_pg_error;
+use crate::db::batch::DbConstraintError;
+use crate::db::batch::classify_db_error;
 use crate::db::batch::is_array_pg_type;
 use crate::db::batch::key_string;
+use crate::db::codec::DbArguments;
+use crate::db::codec::DbCodec;
+use crate::db::codec::DbRow;
+use crate::db::codec::Dialect;
+use crate::db::codec::FromDbRow;
+use crate::db::codec::SQLITE_NOW_EXPR;
 use crate::db::query::render::push_identifier;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::Arguments;
-use sqlx::AssertSqlSafe;
-use sqlx::FromRow;
-use sqlx::Row;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -25,7 +25,7 @@ use std::fmt;
 /// Synthetic column alias used for `merge_action()` in `MERGE ... RETURNING`.
 pub const MERGE_ACTION_COL: &str = "_merge_action";
 
-/// Action reported by PostgreSQL `merge_action()` for each merged row.
+/// Action reported by `MERGE` / upsert for each merged row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MergeAction {
@@ -80,8 +80,8 @@ pub struct MergeColumnSpec {
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
 pub trait MergeRow: crate::db::WriteGuardRow + Sized {
     type Model: Model;
-    type Key: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
-    type Result: Serialize + for<'r> FromRow<'r, PgRow> + Send + Unpin;
+    type Key: Serialize + FromDbRow + Send + Unpin;
+    type Result: Serialize + FromDbRow + Send + Unpin;
 
     fn merge_columns() -> Vec<MergeColumnSpec>;
 
@@ -101,48 +101,76 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized {
 
     fn has_invalid_null(&self) -> Option<&'static str>;
 
+    fn has_version(&self) -> bool;
+
+    fn bind_single_pk(
+        &self,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_single_write_guard(
+        &self,
+        col_idx: usize,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_single_version(
+        &self,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
+    fn bind_single_merge_cell(
+        &self,
+        col_idx: usize,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<bool, sqlx::Error>;
+
     fn bind_single_identity(
         &self,
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
     fn bind_identity_column(
         entries: &[Self],
         col_idx: usize,
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
     fn bind_pk_column(
         entries: &[Self],
         col_idx: usize,
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
     fn bind_write_guard_column(
         entries: &[Self],
         col_idx: usize,
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
     fn bind_version_column(
         entries: &[Self],
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
     fn bind_merge_column(
         entries: &[Self],
         col_idx: usize,
-        args: &mut PgArguments,
+        args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 }
 
-/// A batch of full-record upserts executed atomically in one `MERGE` statement.
+/// A batch of full-record upserts executed atomically.
 pub struct MergeQuery<P: MergeRow> {
     entries: Vec<P>,
     limits: MergeLimits,
@@ -152,7 +180,7 @@ pub struct MergeQuery<P: MergeRow> {
 #[derive(Debug)]
 pub struct RenderedMerge {
     pub sql: String,
-    pub arguments: PgArguments,
+    pub arguments: DbArguments,
     /// The bound values as JSON, for assertions and logs.
     pub values: Vec<serde_json::Value>,
 }
@@ -190,17 +218,28 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
     pub async fn execute(self, db: &Db) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
         let meta = table_meta::<P>()?;
-        let rendered = self.render()?;
+        let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
+        if let Some(version) = meta.version {
+            returning.push(version);
+        }
+        if db.dialect().is_sqlite() {
+            check_batch_preconditions(&self.entries, self.limits)?;
+            return execute_sqlite_plan(db, meta, &self.entries, &returning, |row| {
+                P::Result::from_db_row(row)
+            })
+            .await;
+        }
+        let rendered = render_merge(&self.entries, &returning, self.limits)?;
         let expected_keys: Vec<String> = self
             .entries
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
-            let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
+        execute_pg_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
             let action = MergeAction::from_sql_str(&raw_action)
                 .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-            let res = P::Result::from_row(row)?;
+            let res = P::Result::from_db_row(row)?;
             let key = key_string(&P::key_from_result(&res));
             Ok((key, MergeOutcome { action, value: res }))
         })
@@ -218,20 +257,28 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Executes the merge batch and returns `MergeOutcome<P::Model>` in input order.
     pub async fn execute_returning(self, db: &Db) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
     where
-        P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+        P::Model: FromDbRow + Send + Unpin,
     {
         let meta = table_meta::<P>()?;
-        let rendered = self.render_returning()?;
+        let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
+        if db.dialect().is_sqlite() {
+            check_batch_preconditions(&self.entries, self.limits)?;
+            return execute_sqlite_plan(db, meta, &self.entries, &returning, |row| {
+                P::Model::from_db_row(row)
+            })
+            .await;
+        }
+        let rendered = render_merge(&self.entries, &returning, self.limits)?;
         let expected_keys: Vec<String> = self
             .entries
             .iter()
             .map(|e| key_string(&e.extract_key()))
             .collect();
-        execute_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
-            let raw_action: String = row.try_get(MERGE_ACTION_COL)?;
+        execute_pg_plan(db, meta, &self.entries, rendered, &expected_keys, |row| {
+            let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
             let action = MergeAction::from_sql_str(&raw_action)
                 .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-            let model = P::Model::from_row(row)?;
+            let model = P::Model::from_db_row(row)?;
             let key = key_string(&P::key_from_model(&model));
             Ok((
                 key,
@@ -247,7 +294,7 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.
     pub async fn execute_one_returning(self, db: &Db) -> Result<MergeOutcome<P::Model>, MergeError>
     where
-        P::Model: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+        P::Model: FromDbRow + Send + Unpin,
     {
         let mut rows = self.execute_returning(db).await?;
         rows.pop()
@@ -262,35 +309,280 @@ fn table_meta<P: MergeRow>() -> Result<&'static TableMeta, MergeError> {
     }
 }
 
-async fn execute_plan<P, R>(
+fn map_constraint_error(error: sqlx::Error) -> MergeError {
+    match classify_db_error(&error) {
+        Some(DbConstraintError::UniqueViolation(msg)) => MergeError::Conflict { detail: msg },
+        Some(DbConstraintError::ForeignKeyViolation(msg)) => {
+            MergeError::ForeignKeyViolation { detail: msg }
+        }
+        None => MergeError::Sqlx(error),
+    }
+}
+
+fn build_sqlite_insert<P: MergeRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning_cols: &[&str],
+    dialect: Dialect,
+) -> Result<(String, DbArguments), MergeError> {
+    let pk_cols = P::pk_columns();
+    let wg_cols = P::separate_write_guard_columns();
+    let merge_cols = P::merge_columns();
+    let presences = entry.cell_presences();
+
+    let mut args = DbArguments::for_dialect(dialect);
+    let mut dummy = Vec::new();
+    let mut col_names = Vec::new();
+    let mut val_exprs = Vec::new();
+
+    entry.bind_single_pk(&mut args, &mut dummy)?;
+    for (col, _) in &pk_cols {
+        col_names.push(quoted(col));
+        val_exprs.push("?".to_owned());
+    }
+    for (idx, (wg_col, _)) in wg_cols.iter().enumerate() {
+        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
+        col_names.push(quoted(wg_col));
+        val_exprs.push("?".to_owned());
+    }
+    for (col_idx, spec) in merge_cols.iter().enumerate() {
+        if !presences[col_idx] {
+            continue;
+        }
+        col_names.push(quoted(spec.name));
+        if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
+            val_exprs.push("?".to_owned());
+        } else {
+            val_exprs.push("NULL".to_owned());
+        }
+    }
+
+    let conflict_cols: String = pk_cols
+        .iter()
+        .map(|(c, _)| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret_cols: String = returning_cols
+        .iter()
+        .map(|c| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT({}) DO NOTHING RETURNING {ret_cols}",
+        quoted(meta.table),
+        col_names.join(", "),
+        val_exprs.join(", "),
+        conflict_cols
+    );
+    Ok((sql, args))
+}
+
+fn build_sqlite_update<P: MergeRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning_cols: &[&str],
+    dialect: Dialect,
+) -> Result<(String, DbArguments), MergeError> {
+    let pk_cols = P::pk_columns();
+    let wg_cols = P::separate_write_guard_columns();
+    let merge_cols = P::merge_columns();
+    let presences = entry.cell_presences();
+
+    let mut args = DbArguments::for_dialect(dialect);
+    let mut dummy = Vec::new();
+    let mut set_clauses = Vec::new();
+
+    if let Some(version_col) = meta.version {
+        set_clauses.push(format!(
+            "{} = {} + 1",
+            quoted(version_col),
+            quoted(version_col)
+        ));
+    }
+    for (col_idx, spec) in merge_cols.iter().enumerate() {
+        if spec.is_created_at {
+            continue;
+        }
+        if presences[col_idx] {
+            if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
+                set_clauses.push(format!("{} = ?", quoted(spec.name)));
+            } else {
+                set_clauses.push(format!("{} = NULL", quoted(spec.name)));
+            }
+        } else if spec.is_updated_at {
+            let def_sql = match spec.default_sql {
+                None | Some("now()") => SQLITE_NOW_EXPR,
+                Some(other) => other,
+            };
+            set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
+        }
+    }
+    if set_clauses.is_empty() {
+        let (pk_col, _) = pk_cols[0];
+        set_clauses.push(format!("{} = {}", quoted(pk_col), quoted(pk_col)));
+    }
+
+    let mut where_clauses = Vec::new();
+    entry.bind_single_pk(&mut args, &mut dummy)?;
+    for (col, _) in &pk_cols {
+        where_clauses.push(format!("{} = ?", quoted(col)));
+    }
+    for (idx, (wg_col, _)) in wg_cols.iter().enumerate() {
+        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
+        where_clauses.push(format!("{} = ?", quoted(wg_col)));
+    }
+    if let Some(version_col) = meta.version {
+        if !entry.bind_single_version(&mut args, &mut dummy)? {
+            return Err(MergeError::SqlError(
+                "missing expected version for SQLite update".to_owned(),
+            ));
+        }
+        where_clauses.push(format!("{} = ?", quoted(version_col)));
+    }
+
+    let ret_cols: String = returning_cols
+        .iter()
+        .map(|c| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "UPDATE {} SET {} WHERE {} RETURNING {ret_cols}",
+        quoted(meta.table),
+        set_clauses.join(", "),
+        where_clauses.join(" AND ")
+    );
+    Ok((sql, args))
+}
+
+async fn execute_sqlite_plan<P, R>(
+    db: &Db,
+    meta: &'static TableMeta,
+    entries: &[P],
+    returning_cols: &[&str],
+    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error>,
+) -> Result<Vec<MergeOutcome<R>>, MergeError>
+where
+    P: MergeRow,
+{
+    let id_cols = P::identity_columns();
+    let dialect = db.dialect();
+
+    db.transaction(|tx| async move {
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if meta.version.is_some() {
+                if !entry.has_version() {
+                    let (sql, args) = build_sqlite_insert(meta, entry, returning_cols, dialect)?;
+                    let row = tx
+                        .fetch_optional_raw(sql, args)
+                        .await
+                        .map_err(map_constraint_error)?;
+                    if let Some(row) = row {
+                        out.push(MergeOutcome {
+                            action: MergeAction::Inserted,
+                            value: decode_row(&row)?,
+                        });
+                        continue;
+                    }
+                } else {
+                    let (sql, args) = build_sqlite_update(meta, entry, returning_cols, dialect)?;
+                    let row = tx
+                        .fetch_optional_raw(sql, args)
+                        .await
+                        .map_err(map_constraint_error)?;
+                    if let Some(row) = row {
+                        out.push(MergeOutcome {
+                            action: MergeAction::Updated,
+                            value: decode_row(&row)?,
+                        });
+                        continue;
+                    }
+                }
+
+                let detail = key_string(&entry.extract_key());
+                if !meta.primary_key.is_empty() && !id_cols.is_empty() {
+                    let mut select_sql = String::new();
+                    for (idx, col) in meta.primary_key.iter().enumerate() {
+                        if idx > 0 {
+                            select_sql.push_str(", ");
+                        }
+                        push_identifier(&mut select_sql, col);
+                    }
+                    let mut args = DbArguments::for_dialect(dialect);
+                    let mut dummy = Vec::new();
+                    entry.bind_single_identity(&mut args, &mut dummy)?;
+                    let mut where_sql = String::new();
+                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            where_sql.push_str(" AND ");
+                        }
+                        push_identifier(&mut where_sql, col);
+                        where_sql.push_str(" = ?");
+                    }
+                    let diag_sql = format!(
+                        "SELECT {select_sql} FROM {} WHERE {where_sql}",
+                        quoted(meta.table)
+                    );
+                    if tx.fetch_optional_raw(diag_sql, args).await?.is_some() {
+                        return Err(MergeError::VersionConflict { detail });
+                    }
+                }
+                return Err(MergeError::NotFound { detail });
+            }
+
+            let (update_sql, update_args) =
+                build_sqlite_update(meta, entry, returning_cols, dialect)?;
+            let updated = tx
+                .fetch_optional_raw(update_sql, update_args)
+                .await
+                .map_err(map_constraint_error)?;
+            if let Some(row) = updated {
+                out.push(MergeOutcome {
+                    action: MergeAction::Updated,
+                    value: decode_row(&row)?,
+                });
+                continue;
+            }
+
+            let (insert_sql, insert_args) =
+                build_sqlite_insert(meta, entry, returning_cols, dialect)?;
+            let inserted = tx
+                .fetch_optional_raw(insert_sql, insert_args)
+                .await
+                .map_err(map_constraint_error)?;
+            if let Some(row) = inserted {
+                out.push(MergeOutcome {
+                    action: MergeAction::Inserted,
+                    value: decode_row(&row)?,
+                });
+                continue;
+            }
+
+            return Err(MergeError::NotFound {
+                detail: key_string(&entry.extract_key()),
+            });
+        }
+        Ok(out)
+    })
+    .await
+}
+
+async fn execute_pg_plan<P, R>(
     db: &Db,
     meta: &'static TableMeta,
     entries: &[P],
     rendered: RenderedMerge,
     expected_keys: &[String],
-    decode_row: impl Fn(&PgRow) -> Result<(String, MergeOutcome<R>), sqlx::Error>,
+    decode_row: impl Fn(&DbRow) -> Result<(String, MergeOutcome<R>), sqlx::Error>,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
     P: MergeRow,
 {
     db.transaction(|tx| async move {
-        let rows = match sqlx::query_with(AssertSqlSafe(rendered.sql), rendered.arguments)
-            .fetch_all(&tx)
+        let rows = tx
+            .fetch_all_raw(rendered.sql, rendered.arguments)
             .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                return Err(match classify_pg_error(&error) {
-                    Some(PgConstraintError::UniqueViolation(msg)) => {
-                        MergeError::Conflict { detail: msg }
-                    }
-                    Some(PgConstraintError::ForeignKeyViolation(msg)) => {
-                        MergeError::ForeignKeyViolation { detail: msg }
-                    }
-                    None => MergeError::Sqlx(error),
-                });
-            }
-        };
+            .map_err(map_constraint_error)?;
 
         let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
         for row in &rows {
@@ -334,7 +626,7 @@ where
                 let mut table_sql = String::new();
                 push_identifier(&mut table_sql, meta.table);
 
-                let mut args = PgArguments::default();
+                let mut args = DbArguments::for_dialect(tx.dialect());
                 let mut dummy = Vec::new();
                 let diag_sql = if missing_indices.len() == 1 {
                     entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
@@ -373,13 +665,11 @@ where
                     )
                 };
 
-                let existing = sqlx::query_with(AssertSqlSafe(diag_sql), args)
-                    .fetch_all(&tx)
-                    .await?;
+                let existing = tx.fetch_all_raw(diag_sql, args).await?;
                 let existing_keys: HashSet<String> = existing
                     .iter()
                     .map(|row| {
-                        let pk = P::Key::from_row(row)?;
+                        let pk = P::Key::from_db_row(row)?;
                         Ok(key_string(&pk))
                     })
                     .collect::<Result<_, sqlx::Error>>()?;
@@ -468,7 +758,7 @@ pub fn render_merge<P: MergeRow>(
         })
         .collect();
 
-    let mut arguments = PgArguments::default();
+    let mut arguments = DbArguments::for_dialect(Dialect::default_compiled());
     let mut values = Vec::new();
     let mut placeholders = 0usize;
 
@@ -553,7 +843,7 @@ pub fn render_merge<P: MergeRow>(
                 let v_alias = format!("v_{col_idx}");
                 let mask: Vec<bool> = row_presences.iter().map(|r| r[col_idx]).collect();
                 values.push(serde_json::to_value(&mask).expect("bool slice serializes"));
-                arguments.add(mask).map_err(sqlx::Error::Encode)?;
+                bool::bind_list_refs(mask.iter(), &mut arguments)?;
                 placeholders += 1;
                 unnest_args.push(format!("${placeholders}::boolean[]"));
                 values_cols.push(quoted(&m_alias));

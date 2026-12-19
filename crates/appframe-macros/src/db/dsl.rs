@@ -109,6 +109,82 @@ struct TriggerDef {
     body: Option<LitStr>,
 }
 
+struct SqliteTriggerDef {
+    name: LitStr,
+    on: Option<LitStr>,
+    timing: Ident,
+    events: Vec<Ident>,
+    update_of: Vec<Ident>,
+    condition: Option<LitStr>,
+    body: LitStr,
+}
+
+impl Parse for SqliteTriggerDef {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let name = parse_ident_or_litstr(input)?;
+        let content;
+        braced!(content in input);
+
+        let mut on = None;
+        let mut timing = None;
+        let mut events = None;
+        let mut update_of = Vec::new();
+        let mut condition = None;
+        let mut body = None;
+
+        while !content.is_empty() {
+            let key: Ident = content.parse()?;
+            content.parse::<Token![:]>()?;
+            match key.to_string().as_str() {
+                "on" => on = Some(parse_ident_or_litstr(&content)?),
+                "timing" => timing = Some(content.parse()?),
+                "events" => events = Some(parse_ident_list_brackets(&content)?),
+                "update_of" => update_of = parse_ident_list_brackets(&content)?,
+                "condition" => condition = Some(content.parse()?),
+                "body" => body = Some(content.parse()?),
+                other => {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        format!("unknown sqlite trigger option `{other}`"),
+                    ));
+                }
+            }
+            if content.peek(Token![,]) {
+                content.parse::<Token![,]>()?;
+            }
+        }
+
+        let Some(timing) = timing else {
+            return Err(syn::Error::new(
+                name.span(),
+                "missing `timing:` in sqlite trigger",
+            ));
+        };
+        let Some(events) = events else {
+            return Err(syn::Error::new(
+                name.span(),
+                "missing `events:` in sqlite trigger",
+            ));
+        };
+        let Some(body) = body else {
+            return Err(syn::Error::new(
+                name.span(),
+                "missing `body:` in sqlite trigger",
+            ));
+        };
+
+        Ok(Self {
+            name,
+            on,
+            timing,
+            events,
+            update_of,
+            condition,
+            body,
+        })
+    }
+}
+
 struct ModelDef {
     attrs: Vec<Attribute>,
     vis: Visibility,
@@ -132,6 +208,7 @@ struct ModelDef {
     filters: Vec<FilterDef>,
     order: Vec<Ident>,
     triggers: Vec<TriggerDef>,
+    sqlite_triggers: Vec<SqliteTriggerDef>,
 }
 
 struct TypeDef {
@@ -660,6 +737,7 @@ impl ModelDef {
         let mut filters = None;
         let mut order = None;
         let mut triggers = None;
+        let mut sqlite_triggers = None;
 
         while !body.is_empty() {
             let section: Ident = body.parse()?;
@@ -779,6 +857,15 @@ impl ModelDef {
                     }
                     triggers = Some(parse_braced_list::<TriggerDef>(&body)?);
                 }
+                "sqlite_triggers" => {
+                    if sqlite_triggers.is_some() {
+                        return Err(syn::Error::new(
+                            section.span(),
+                            "duplicate `sqlite_triggers`",
+                        ));
+                    }
+                    sqlite_triggers = Some(parse_braced_list::<SqliteTriggerDef>(&body)?);
+                }
                 other => {
                     return Err(syn::Error::new(
                         section.span(),
@@ -822,6 +909,7 @@ impl ModelDef {
             filters: filters.unwrap_or_default(),
             order: order.unwrap_or_default(),
             triggers: triggers.unwrap_or_default(),
+            sqlite_triggers: sqlite_triggers.unwrap_or_default(),
         })
     }
 }
@@ -1106,6 +1194,32 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         } else if trig.columns.is_empty() {
             struct_db_attrs.push(trigger_ref_attr(name, trig.on.as_ref()));
         }
+    }
+
+    for trig in &model.sqlite_triggers {
+        let name = &trig.name;
+        let on_part = trig.on.as_ref().map(|t| quote!(on = #t,));
+        let timing = &trig.timing;
+        let events = &trig.events;
+        let update_of_part = if trig.update_of.is_empty() {
+            quote!()
+        } else {
+            let cols = &trig.update_of;
+            quote!(update_of = [#(#cols),*],)
+        };
+        let cond_part = trig.condition.as_ref().map(|c| quote!(condition = #c,));
+        let body = &trig.body;
+        struct_db_attrs.push(quote! {
+            #[db(sqlite_trigger(
+                name = #name,
+                #on_part
+                timing = #timing,
+                events(#(#events),*),
+                #update_of_part
+                #cond_part
+                body = #body
+            ))]
+        });
     }
 
     // Resolve role column names, auto-inferring created_at/updated_at/version on tables.

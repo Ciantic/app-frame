@@ -218,3 +218,46 @@ fn generates_identity_columns() {
         "{sql}"
     );
 }
+
+#[derive(DbModel)]
+#[db(table = "sqlite_identity_pk")]
+#[expect(dead_code, reason = "fields exist only to derive table metadata")]
+struct SqliteIdentityPk {
+    #[db(primary_key)]
+    #[db(pgtype = "bigint")]
+    #[db(pg_identity = by_default)]
+    id: i64,
+
+    #[db(pgtype = "text")]
+    label: String,
+}
+
+#[test]
+fn generates_sqlite_ddl_for_keys_virtual_and_identity() {
+    let bad_models = vec![IdentityItem::meta().into_table()];
+    let bad_err =
+        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &bad_models, &bad_models)
+            .unwrap_err();
+    assert!(
+        bad_err.iter().any(|p| p.contains("pg_identity")),
+        "{bad_err:?}"
+    );
+
+    let pk_models = vec![SqliteIdentityPk::meta().into_table()];
+    let sql =
+        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &pk_models, &pk_models)
+            .unwrap();
+    assert!(sql.contains("\"id\" integer primary key"), "{sql}");
+    assert!(sql.contains("\"label\" text not null"), "{sql}");
+
+    let parent_sql = PARENT.generate_for(appframe::db::Dialect::Sqlite).unwrap();
+    assert!(
+        parent_sql.contains("create table \"parent\""),
+        "{parent_sql}"
+    );
+    assert!(parent_sql.contains("hex(randomblob(2))"), "{parent_sql}");
+    assert!(
+        parent_sql.contains("create index \"parent_name_idx\" on \"parent\" (\"name\");"),
+        "{parent_sql}"
+    );
+}

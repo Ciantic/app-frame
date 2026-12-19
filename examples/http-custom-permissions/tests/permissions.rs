@@ -29,7 +29,14 @@ fn id(value: u128) -> Uuid {
 }
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, Fixture) {
-    let db = Db::from(PgtestServer::start().await.database().await);
+    setup_with(Db::from(PgtestServer::start().await.database().await)).await
+}
+
+async fn setup_sqlite() -> (CompiledRouter<AppState>, AppState, Fixture) {
+    setup_with(Db::connect_sqlite_memory().await.unwrap()).await
+}
+
+async fn setup_with(db: Db) -> (CompiledRouter<AppState>, AppState, Fixture) {
     SCHEMA.apply(&db).await.unwrap();
 
     let fixture = Fixture {
@@ -42,50 +49,94 @@ async fn setup() -> (CompiledRouter<AppState>, AppState, Fixture) {
         building_b: BuildingId(id(200)),
     };
 
+    let ph = |n| {
+        if db.dialect().is_sqlite() {
+            "?".to_owned()
+        } else {
+            format!("${n}")
+        }
+    };
+
     for (estate, name) in [
         (fixture.estate_a, "Estate A"),
         (fixture.estate_b, "Estate B"),
         (fixture.estate_c, "Estate C"),
     ] {
-        sqlx::query(r#"insert into "estate" ("id", "name") values ($1, $2)"#)
-            .bind(estate.0)
-            .bind(name)
-            .execute(&db)
-            .await
-            .unwrap();
+        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        appframe::db::DbCodec::bind_db(&estate.0, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        db.execute_with(
+            format!(
+                r#"insert into "estate" ("id", "name") values ({}, {})"#,
+                ph(1),
+                ph(2)
+            ),
+            args,
+        )
+        .await
+        .unwrap();
     }
 
     for (building, estate, name) in [
         (fixture.building_a, fixture.estate_a, "Building A"),
         (fixture.building_b, fixture.estate_b, "Building B"),
     ] {
-        sqlx::query(r#"insert into "building" ("id", "estate_id", "name") values ($1, $2, $3)"#)
-            .bind(building.0)
-            .bind(estate.0)
-            .bind(name)
-            .execute(&db)
-            .await
-            .unwrap();
+        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        appframe::db::DbCodec::bind_db(&building.0, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&estate.0, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        db.execute_with(
+            format!(
+                r#"insert into "building" ("id", "estate_id", "name") values ({}, {}, {})"#,
+                ph(1),
+                ph(2),
+                ph(3)
+            ),
+            args,
+        )
+        .await
+        .unwrap();
     }
 
-    sqlx::query(r#"insert into "estate_member" ("user_id", "estate_id") values ($1, $2)"#)
-        .bind(fixture.user_a)
-        .bind(fixture.estate_a.0)
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query(r#"insert into "estate_member" ("user_id", "estate_id") values ($1, $2)"#)
-        .bind(fixture.user_a)
-        .bind(fixture.estate_c.0)
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query(r#"insert into "building_member" ("user_id", "building_id") values ($1, $2)"#)
-        .bind(fixture.user_b)
-        .bind(fixture.building_b.0)
-        .execute(&db)
-        .await
-        .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&fixture.user_a, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&fixture.estate_a.0, &mut args).unwrap();
+    db.execute_with(
+        format!(
+            r#"insert into "estate_member" ("user_id", "estate_id") values ({}, {})"#,
+            ph(1),
+            ph(2)
+        ),
+        args,
+    )
+    .await
+    .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&fixture.user_a, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&fixture.estate_c.0, &mut args).unwrap();
+    db.execute_with(
+        format!(
+            r#"insert into "estate_member" ("user_id", "estate_id") values ({}, {})"#,
+            ph(1),
+            ph(2)
+        ),
+        args,
+    )
+    .await
+    .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&fixture.user_b, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&fixture.building_b.0, &mut args).unwrap();
+    db.execute_with(
+        format!(
+            r#"insert into "building_member" ("user_id", "building_id") values ({}, {})"#,
+            ph(1),
+            ph(2)
+        ),
+        args,
+    )
+    .await
+    .unwrap();
 
     let raw_router = build_router();
     let router = CompiledRouter::from_router(&raw_router);
@@ -396,7 +447,14 @@ async fn building_patch_requires_building_or_estate_membership() {
 #[tokio::test]
 async fn building_delete_requires_building_or_estate_membership() {
     let (router, state, fixture) = setup().await;
+    check_building_delete(router, state, fixture).await;
+}
 
+async fn check_building_delete(
+    router: CompiledRouter<AppState>,
+    state: AppState,
+    fixture: Fixture,
+) {
     let forbidden = router
         .call(
             &state,
@@ -422,4 +480,99 @@ async fn building_delete_requires_building_or_estate_membership() {
         )
         .await;
     assert_eq!(allowed.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sqlite_custom_permissions_end_to_end() {
+    let (router, state, fixture) = setup_sqlite().await;
+
+    let unauth = router.call(&state, Request::get("/api/estates")).await;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+
+    let estates_a = router
+        .call(
+            &state,
+            with_user(Request::get("/api/estates"), fixture.user_a),
+        )
+        .await;
+    assert_eq!(estates_a.status, StatusCode::OK);
+    let rows_a: Vec<Value> = serde_json::from_slice(&estates_a.body).unwrap();
+    assert_eq!(rows_a.len(), 2);
+
+    let forbidden = router
+        .call(
+            &state,
+            with_user(
+                Request::get("/api/estates")
+                    .with_query(query_with_filter("id", fixture.estate_b.0)),
+                fixture.user_a,
+            ),
+        )
+        .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let buildings_b = router
+        .call(
+            &state,
+            with_user(Request::get("/api/buildings"), fixture.user_b),
+        )
+        .await;
+    assert_eq!(buildings_b.status, StatusCode::OK);
+    let rows_b: Vec<Value> = serde_json::from_slice(&buildings_b.body).unwrap();
+    assert_eq!(rows_b.len(), 1);
+    assert_eq!(rows_b[0]["name"], "Building B");
+
+    let created = router
+        .call(
+            &state,
+            with_user(
+                Request::post("/api/estates").with_json(&serde_json::json!([
+                    { "id": id(13), "name": "Estate D" }
+                ])),
+                fixture.user_a,
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let forbidden_insert = router
+        .call(
+            &state,
+            with_user(
+                Request::post("/api/buildings").with_json(&serde_json::json!([
+                    { "id": id(201), "estate_id": fixture.estate_b.0, "name": "Forbidden" }
+                ])),
+                fixture.user_a,
+            ),
+        )
+        .await;
+    assert_eq!(forbidden_insert.status, StatusCode::FORBIDDEN);
+
+    let patched = router
+        .call(
+            &state,
+            with_user(
+                Request::patch("/api/buildings").with_json(&serde_json::json!([
+                    { "id": fixture.building_b.0, "name": "Building B Renamed" }
+                ])),
+                fixture.user_b,
+            ),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+
+    let forbidden_move = router
+        .call(
+            &state,
+            with_user(
+                Request::patch("/api/buildings").with_json(&serde_json::json!([
+                    { "id": fixture.building_b.0, "estate_id": fixture.estate_a.0 }
+                ])),
+                fixture.user_b,
+            ),
+        )
+        .await;
+    assert_eq!(forbidden_move.status, StatusCode::FORBIDDEN);
+
+    check_building_delete(router, state, fixture).await;
 }

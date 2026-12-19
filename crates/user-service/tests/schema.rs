@@ -1,11 +1,12 @@
+use appframe::db::Db;
+use appframe::db::DbArguments;
+use appframe::db::DbCodec;
+use appframe::db::DbRow;
+use appframe::db::Dialect;
+use appframe::db::FromDbRow;
 use appframe::db::Model;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::FromRow;
-use sqlx::Postgres;
-use sqlx::postgres::PgArguments;
-use sqlx::postgres::PgRow;
-use sqlx::query::Query;
 use user_service::db::models::MODELS;
 use user_service::db::models::tenant::Tenant;
 use user_service::db::models::tenant::TenantId;
@@ -21,8 +22,8 @@ use uuid::Uuid;
 // Fixed ids, so the session can reference the user without a round trip.
 const USER_ID: Uuid = Uuid::from_u128(1);
 
-type Decode = fn(&PgRow) -> Result<(), String>;
-type Insert = fn() -> Query<'static, Postgres, PgArguments>;
+type Decode = fn(&DbRow) -> Result<(), String>;
+type Insert = fn(Dialect) -> (String, DbArguments);
 
 struct Fixture {
     meta: fn() -> appframe::db::Meta,
@@ -33,27 +34,30 @@ struct Fixture {
 const FIXTURES: &[Fixture] = &[
     Fixture {
         meta: Tenant::meta,
-        insert: || {
+        insert: |dialect| {
             let tenant = Tenant {
                 id: TenantId(Uuid::from_u128(3)),
                 name: "sample".to_owned(),
             };
-
-            sqlx::query::<Postgres>(
-                r#"INSERT INTO "tenant" (id, name) VALUES ($1, $2) RETURNING *"#,
-            )
-            .bind(tenant.id)
-            .bind(tenant.name)
+            let mut args = DbArguments::for_dialect(dialect);
+            tenant.id.bind_db(&mut args).unwrap();
+            tenant.name.bind_db(&mut args).unwrap();
+            let sql = if dialect.is_sqlite() {
+                r#"INSERT INTO "tenant" (id, name) VALUES (?, ?) RETURNING *"#
+            } else {
+                r#"INSERT INTO "tenant" (id, name) VALUES ($1, $2) RETURNING *"#
+            };
+            (sql.to_owned(), args)
         },
         decode: |row| {
-            Tenant::from_row(row)
+            Tenant::from_db_row(row)
                 .map(drop)
                 .map_err(|error| error.to_string())
         },
     },
     Fixture {
         meta: User::meta,
-        insert: || {
+        insert: |dialect| {
             let user = User {
                 id: UserId(USER_ID),
                 email: Email("sample@example.com".to_owned()),
@@ -63,29 +67,34 @@ const FIXTURES: &[Fixture] = &[
                 deleted_at: None,
                 version: 0,
             };
-
-            sqlx::query::<Postgres>(
+            let mut args = DbArguments::for_dialect(dialect);
+            user.id.bind_db(&mut args).unwrap();
+            user.email.bind_db(&mut args).unwrap();
+            user.email_verified_at.bind_db(&mut args).unwrap();
+            user.created_at.bind_db(&mut args).unwrap();
+            user.updated_at.bind_db(&mut args).unwrap();
+            user.deleted_at.bind_db(&mut args).unwrap();
+            user.version.bind_db(&mut args).unwrap();
+            let sql = if dialect.is_sqlite() {
                 r#"INSERT INTO "user"
                    (id, email, email_verified_at, created_at, updated_at, deleted_at, version)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
-            )
-            .bind(user.id)
-            .bind(user.email)
-            .bind(user.email_verified_at)
-            .bind(user.created_at)
-            .bind(user.updated_at)
-            .bind(user.deleted_at)
-            .bind(user.version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *"#
+            } else {
+                r#"INSERT INTO "user"
+                   (id, email, email_verified_at, created_at, updated_at, deleted_at, version)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#
+            };
+            (sql.to_owned(), args)
         },
         decode: |row| {
-            User::from_row(row)
+            User::from_db_row(row)
                 .map(drop)
                 .map_err(|error| error.to_string())
         },
     },
     Fixture {
         meta: UserSession::meta,
-        insert: || {
+        insert: |dialect| {
             let session = UserSession {
                 id: UserSessionId(Uuid::from_u128(2)),
                 user_id: UserId(USER_ID),
@@ -96,23 +105,28 @@ const FIXTURES: &[Fixture] = &[
                 updated_at: Utc::now(),
                 version: 0,
             };
-
-            sqlx::query::<Postgres>(
+            let mut args = DbArguments::for_dialect(dialect);
+            session.id.bind_db(&mut args).unwrap();
+            session.user_id.bind_db(&mut args).unwrap();
+            session.token_hash.bind_db(&mut args).unwrap();
+            session.expires_at.bind_db(&mut args).unwrap();
+            session.revoked_at.bind_db(&mut args).unwrap();
+            session.created_at.bind_db(&mut args).unwrap();
+            session.updated_at.bind_db(&mut args).unwrap();
+            session.version.bind_db(&mut args).unwrap();
+            let sql = if dialect.is_sqlite() {
                 r#"INSERT INTO "user_session"
                    (id, user_id, token_hash, expires_at, revoked_at, created_at, updated_at, version)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#,
-            )
-            .bind(session.id)
-            .bind(session.user_id)
-            .bind(session.token_hash)
-            .bind(session.expires_at)
-            .bind(session.revoked_at)
-            .bind(session.created_at)
-            .bind(session.updated_at)
-            .bind(session.version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#
+            } else {
+                r#"INSERT INTO "user_session"
+                   (id, user_id, token_hash, expires_at, revoked_at, created_at, updated_at, version)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
+            };
+            (sql.to_owned(), args)
         },
         decode: |row| {
-            UserSession::from_row(row)
+            UserSession::from_db_row(row)
                 .map(drop)
                 .map_err(|error| error.to_string())
         },
@@ -132,14 +146,9 @@ fn every_model_has_an_insert_fixture() {
     }
 }
 
-#[tokio::test]
-async fn models_and_schema_share_columns() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_and_schema(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
-
-    let problems = SCHEMA.check(&mut connection).await.unwrap();
-
+    let problems = SCHEMA.check_db(&db).await.unwrap();
     assert!(
         problems.is_empty(),
         "model/schema mismatch:\n{}",
@@ -147,44 +156,72 @@ async fn models_and_schema_share_columns() {
     );
 }
 
-#[tokio::test]
-async fn models_insert() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_insert(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let row = (fixture.insert)()
-            .fetch_one(&db)
+        let (sql, args) = (fixture.insert)(db.dialect());
+        let row = db
+            .fetch_one_raw(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
-
         (fixture.decode)(&row).unwrap_or_else(|error| {
             panic!("{}: inserted row does not decode: {error}", meta.table)
         });
     }
 }
 
-#[tokio::test]
-async fn models_select() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+async fn check_models_select(db: Db) {
     SCHEMA.apply(&db).await.unwrap();
-
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        (fixture.insert)()
-            .execute(&db)
+        let (sql, args) = (fixture.insert)(db.dialect());
+        db.execute_with(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
-
         let sql = format!("SELECT * FROM \"{}\"", meta.table);
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .fetch_one(&db)
+        let row = db
+            .fetch_one_raw(sql, DbArguments::for_dialect(db.dialect()))
             .await
             .unwrap_or_else(|error| panic!("{}: select failed: {error}", meta.table));
-
         (fixture.decode)(&row).unwrap_or_else(|error| {
             panic!("{}: selected row does not decode: {error}", meta.table)
         });
     }
+}
+
+#[tokio::test]
+async fn models_and_schema_share_columns() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_and_schema(db).await;
+}
+
+#[tokio::test]
+async fn models_insert() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_insert(db).await;
+}
+
+#[tokio::test]
+async fn models_select() {
+    let db = Db::from(PgtestServer::start().await.database().await);
+    check_models_select(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_and_schema_share_columns() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_and_schema(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_insert() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_insert(db).await;
+}
+
+#[tokio::test]
+async fn sqlite_models_select() {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    check_models_select(db).await;
 }

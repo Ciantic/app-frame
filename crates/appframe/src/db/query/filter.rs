@@ -4,6 +4,7 @@ use crate::db::Column;
 use crate::db::Columns;
 use crate::db::Queryable;
 use crate::db::query::Bind;
+use crate::db::query::BindList;
 use crate::db::query::capability::ContainsArg;
 use crate::db::query::capability::HasAny;
 use crate::db::query::capability::HasBetween;
@@ -175,8 +176,11 @@ pub enum Operand {
     One(Arc<dyn Bind>),
     /// Two values, for `between`.
     Two(Arc<dyn Bind>, Arc<dyn Bind>),
-    /// One array value, bound as one parameter, and its element count.
-    List { values: Arc<dyn Bind>, len: usize },
+    /// One list operand (single array param on PostgreSQL, or N scalar params on SQLite), and its element count.
+    List {
+        values: Arc<dyn BindList>,
+        len: usize,
+    },
     /// No value, for `is_null`, `is_not_null` and `neq` with `null`.
     None,
 }
@@ -192,7 +196,7 @@ impl Operand {
 
     pub fn list<T: Bind>(values: Vec<T>) -> Self
     where
-        Vec<T>: Bind,
+        Vec<T>: BindList,
     {
         Operand::List {
             len: values.len(),
@@ -423,7 +427,7 @@ where
     where
         I: IntoIterator,
         I::Item: Into<T>,
-        Vec<T>: Bind,
+        Vec<T>: BindList,
     {
         let values: Vec<T> = values.into_iter().map(Into::into).collect();
 
@@ -439,7 +443,7 @@ where
     where
         I: IntoIterator,
         I::Item: Into<T>,
-        Vec<T>: Bind,
+        Vec<T>: BindList,
     {
         let values: Vec<T> = values.into_iter().map(Into::into).collect();
 
@@ -542,7 +546,7 @@ where
 impl<Tag: HasOverlaps<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
     C::Model: Queryable<Column = C>,
-    Vec<T>: Bind,
+    Vec<T>: BindList,
 {
     pub fn overlaps<I>(self, values: I) -> Filter<C::Model>
     where
@@ -558,7 +562,7 @@ where
 impl<Tag: HasNotOverlaps<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
     C::Model: Queryable<Column = C>,
-    Vec<T>: Bind,
+    Vec<T>: BindList,
 {
     pub fn not_overlaps<I>(self, values: I) -> Filter<C::Model>
     where
@@ -574,7 +578,7 @@ where
 impl<Tag: HasContainsAll<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
     C::Model: Queryable<Column = C>,
-    Vec<T>: Bind,
+    Vec<T>: BindList,
 {
     pub fn contains_all<I>(self, values: I) -> Filter<C::Model>
     where
@@ -590,7 +594,7 @@ where
 impl<Tag: HasNotContainsAll<C>, C: Column, T: Bind> ColumnRef<Tag, C, Vec<T>>
 where
     C::Model: Queryable<Column = C>,
-    Vec<T>: Bind,
+    Vec<T>: BindList,
 {
     pub fn not_contains_all<I>(self, values: I) -> Filter<C::Model>
     where

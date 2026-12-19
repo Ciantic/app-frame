@@ -30,6 +30,17 @@ pub fn derive_db_model(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Generates `impl appframe::db::DbCodec` for a one-field tuple newtype.
+#[proc_macro_derive(DbCodec)]
+pub fn derive_db_codec(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::codec::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 /// Records a value type's `pgtype` and optional `pgdefault` in `impl appframe::db::DbType`.
 #[proc_macro_derive(DbType, attributes(db))]
 pub fn derive_db_type(input: TokenStream) -> TokenStream {

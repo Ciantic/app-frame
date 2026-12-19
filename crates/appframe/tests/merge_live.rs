@@ -8,7 +8,6 @@ use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
 use pgtest_server::PgtestServer;
-use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
@@ -97,10 +96,7 @@ fn old_time() -> DateTime<Utc> {
 
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
-    sqlx::raw_sql(AssertSqlSafe(SCHEMA.to_owned()))
-        .execute(&db)
-        .await
-        .unwrap();
+    db.execute_raw(SCHEMA).await.unwrap();
     db
 }
 
@@ -289,4 +285,128 @@ async fn unversioned_merge_performs_unconditional_upsert() {
     .unwrap();
     assert_eq!(second[0].action, MergeAction::Updated);
     assert_eq!(second[1].action, MergeAction::Inserted);
+}
+
+async fn sqlite_database() -> Db {
+    let db = Db::connect_sqlite_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "widget_merge_live" (
+            "id" text primary key not null,
+            "tenant_id" text not null,
+            "name" text not null,
+            "note" text,
+            "tags" text not null default '[]',
+            "created_at" text not null default (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+            "updated_at" text not null default (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+            "version" integer not null default 0
+        );
+        create unique index "widget_merge_live_name_uq" on "widget_merge_live" ("tenant_id", "name");
+        create table "translation_merge_live" (
+            "lang" text not null,
+            "key" text not null,
+            "value" text not null,
+            primary key ("lang", "key")
+        );
+        "#,
+    )
+    .await
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn sqlite_merge_inserts_updates_conflicts_and_unversioned_upsert() {
+    let db = sqlite_database().await;
+
+    let first = WidgetLive::merge([
+        WidgetLiveMerge {
+            id: id(1),
+            tenant_id: tenant(1),
+            name: "one".to_owned(),
+            note: Some("initial".to_owned()),
+            tags: vec!["a".to_owned()],
+            created_at: Patch::Set(old_time()),
+            updated_at: Patch::Set(old_time()),
+            version: None,
+        },
+        WidgetLiveMerge {
+            id: id(2),
+            tenant_id: tenant(1),
+            name: "two".to_owned(),
+            note: None,
+            tags: vec![],
+            created_at: Patch::Set(old_time()),
+            updated_at: Patch::Set(old_time()),
+            version: None,
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(first[0].action, MergeAction::Inserted);
+    assert_eq!(first[0].value.version, 0);
+    assert_eq!(first[1].action, MergeAction::Inserted);
+
+    let second = WidgetLive::merge([WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(1),
+        name: "one-updated".to_owned(),
+        note: None,
+        tags: vec!["b".to_owned()],
+        created_at: Patch::Set(old_time()),
+        updated_at: Patch::Set(old_time()),
+        version: Some(0),
+    }])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(second[0].action, MergeAction::Updated);
+    assert_eq!(second[0].value.version, 1);
+
+    let conflict = WidgetLive::merge([WidgetLiveMerge {
+        id: id(1),
+        tenant_id: tenant(1),
+        name: "stale".to_owned(),
+        note: None,
+        tags: vec![],
+        created_at: Patch::Set(old_time()),
+        updated_at: Patch::Set(old_time()),
+        version: Some(99),
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(conflict, MergeError::VersionConflict { .. }),
+        "{conflict}"
+    );
+
+    let unv1 = TranslationLive::merge([TranslationLiveMerge {
+        lang: "en".to_owned(),
+        key: "hello".to_owned(),
+        value: "Hello".to_owned(),
+    }])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(unv1[0].action, MergeAction::Inserted);
+
+    let unv2 = TranslationLive::merge([
+        TranslationLiveMerge {
+            lang: "en".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hello!".to_owned(),
+        },
+        TranslationLiveMerge {
+            lang: "fi".to_owned(),
+            key: "hello".to_owned(),
+            value: "Hei".to_owned(),
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(unv2[0].action, MergeAction::Updated);
+    assert_eq!(unv2[1].action, MergeAction::Inserted);
 }

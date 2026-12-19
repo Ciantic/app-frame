@@ -35,7 +35,6 @@ impl Authenticator<AppState> for SessionAuthenticator {
             let session = UserSession::query()
                 .filters([UserSession::columns().token_hash.eq(SessionToken(hash))])
                 .limit(1)
-                .build()?
                 .fetch_optional(&state.db)
                 .await
                 .map_err(ApiError::from)?;

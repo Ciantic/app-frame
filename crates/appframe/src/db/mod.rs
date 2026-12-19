@@ -1,7 +1,11 @@
-//! Database building blocks: models, columns, queries, patches, inserts, merges, deletes, and Postgres DDL.
+//! Database building blocks: models, columns, queries, patches, inserts, merges, deletes, and DDL.
+
+#[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+compile_error!("appframe requires at least one database feature: `postgres` or `sqlite`");
 
 #[doc(hidden)]
 pub mod batch;
+mod codec;
 mod columns;
 pub mod ddl;
 pub mod delete;
@@ -14,6 +18,7 @@ pub mod query;
 mod select;
 
 pub use crate::schema::FilterOperator;
+pub use appframe_macros::DbCodec;
 pub use appframe_macros::DbDelete;
 pub use appframe_macros::DbInsert;
 pub use appframe_macros::DbMerge;
@@ -24,6 +29,14 @@ pub use appframe_macros::DbQuery;
 pub use appframe_macros::DbType;
 pub use appframe_macros::DbValue;
 pub use appframe_macros::db_model;
+pub use codec::ArrayElement;
+pub use codec::DbArguments;
+pub use codec::DbCodec;
+pub use codec::DbRow;
+pub use codec::Dialect;
+pub use codec::FromDbRow;
+pub use codec::SQLITE_NOW_EXPR;
+pub use codec::SQLITE_TIMESTAMP_FORMAT;
 pub use columns::Column;
 pub use columns::Columns;
 pub use delete::DeleteError;
@@ -62,6 +75,7 @@ pub use model::Meta;
 pub use model::Model;
 pub use model::Patchable;
 pub use model::Queryable;
+pub use model::SqliteTrigger;
 pub use model::SubQuery;
 pub use model::TableFragment;
 pub use model::TableMeta;
@@ -82,6 +96,7 @@ pub use patch::RenderedPatch;
 pub use patch::check_batch_preconditions as check_patch_preconditions;
 pub use pool::Db;
 pub use query::Bind;
+pub use query::BindList;
 pub use query::ColumnRef;
 pub use query::Combinator;
 pub use query::Filter;
@@ -107,7 +122,6 @@ pub use query::RawOrderTerm;
 pub use query::RawQuery;
 pub use query::Relation;
 pub use query::Rendered;
-pub use query::SelectedQuery;
 pub use query::capability::*;
 pub use select::IncludedMap;
 pub use select::SelectRow;

@@ -24,3 +24,17 @@ async fn models_and_schema_share_columns() {
         problems.join("\n")
     );
 }
+
+#[tokio::test]
+async fn sqlite_models_and_schema_share_columns() {
+    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    SCHEMA.apply(&db).await.unwrap();
+
+    let problems = SCHEMA.check_db(&db).await.unwrap();
+
+    assert!(
+        problems.is_empty(),
+        "model/schema mismatch:\n{}",
+        problems.join("\n")
+    );
+}

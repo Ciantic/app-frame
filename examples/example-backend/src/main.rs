@@ -1,4 +1,5 @@
 use appframe::db::Db;
+use appframe::db::Dialect;
 use appframe::sdk::TsOptions;
 use appframe::ws::WsConfig;
 use clap::Parser;
@@ -23,6 +24,9 @@ struct Cli {
 
     #[arg(long)]
     schema_out: Option<PathBuf>,
+
+    #[arg(long, default_value = "postgres")]
+    schema_dialect: String,
 
     #[arg(long)]
     sdk_ts: bool,
@@ -53,19 +57,31 @@ struct Cli {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
 
+    let parse_dialect = |name: &str| -> Result<Dialect, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "postgres" | "pg" => Ok(Dialect::Postgres),
+            "sqlite" => Ok(Dialect::Sqlite),
+            other => Err(format!(
+                "unknown schema dialect `{other}`; expected `postgres` or `sqlite`"
+            )),
+        }
+    };
+
     if let Some(path) = cli.schema_out {
+        let dialect = parse_dialect(&cli.schema_dialect)?;
         SCHEMA
-            .write(&path)
+            .write_for(dialect, &path)
             .map_err(|problems| problems.join("\n"))?;
-        println!("Wrote schema SQL to {}", path.display());
+        println!("Wrote {dialect:?} schema SQL to {}", path.display());
         return Ok(());
     }
 
     if cli.schema {
+        let dialect = parse_dialect(&cli.schema_dialect)?;
         SCHEMA
-            .write(SCHEMA_PATH)
+            .write_for(dialect, SCHEMA_PATH)
             .map_err(|problems| problems.join("\n"))?;
-        println!("Wrote schema SQL to {SCHEMA_PATH}");
+        println!("Wrote {dialect:?} schema SQL to {SCHEMA_PATH}");
         return Ok(());
     }
 

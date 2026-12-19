@@ -317,6 +317,57 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 })
                 .collect();
 
+            let sqlite_trigger_definitions: Vec<TokenStream2> = annotations
+                .sqlite_trigger_definitions
+                .iter()
+                .map(|trigger| {
+                    let name = &trigger.name;
+                    let table = &trigger.table;
+                    let timing = match trigger.timing {
+                        annotations::TriggerTiming::Before => {
+                            quote!(::appframe::db::TriggerTiming::Before)
+                        }
+                        annotations::TriggerTiming::After => {
+                            quote!(::appframe::db::TriggerTiming::After)
+                        }
+                    };
+                    let events: Vec<TokenStream2> = trigger
+                        .events
+                        .iter()
+                        .map(|event| match event {
+                            annotations::TriggerEvent::Insert => {
+                                quote!(::appframe::db::TriggerEvent::Insert)
+                            }
+                            annotations::TriggerEvent::Update => {
+                                quote!(::appframe::db::TriggerEvent::Update)
+                            }
+                            annotations::TriggerEvent::Delete => {
+                                quote!(::appframe::db::TriggerEvent::Delete)
+                            }
+                            annotations::TriggerEvent::Truncate => {
+                                quote!(::appframe::db::TriggerEvent::Truncate)
+                            }
+                        })
+                        .collect();
+                    let update_of: Vec<&str> =
+                        trigger.update_of.iter().map(String::as_str).collect();
+                    let condition = optional(trigger.condition.as_deref());
+                    let body = &trigger.body;
+
+                    quote! {
+                        ::appframe::db::SqliteTrigger {
+                            name: #name,
+                            table: #table,
+                            timing: #timing,
+                            events: &[#(#events),*],
+                            update_of: &[#(#update_of),*],
+                            condition: #condition,
+                            body: #body,
+                        }
+                    }
+                })
+                .collect();
+
             let tiebreaker = match &annotations.tiebreaker {
                 Some(tb) => {
                     let cols: Vec<&str> = tb.iter().map(String::as_str).collect();
@@ -348,6 +399,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         vec![#(#triggers),*];
                     let trigger_definitions: ::std::vec::Vec<::appframe::db::Trigger> =
                         vec![#(#trigger_definitions),*];
+                    let sqlite_trigger_definitions:
+                        ::std::vec::Vec<::appframe::db::SqliteTrigger> =
+                        vec![#(#sqlite_trigger_definitions),*];
 
                     ::appframe::db::TableMeta {
                         table: #table,
@@ -363,6 +417,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         triggers: ::std::boxed::Box::leak(triggers.into_boxed_slice()),
                         trigger_definitions:
                             ::std::boxed::Box::leak(trigger_definitions.into_boxed_slice()),
+                        sqlite_trigger_definitions: ::std::boxed::Box::leak(
+                            sqlite_trigger_definitions.into_boxed_slice(),
+                        ),
                         tiebreaker: #tiebreaker,
                         query_permissions: &[#(#query_permissions),*],
                     }
@@ -420,6 +477,21 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
 
+    let from_db_row_fields: Vec<TokenStream2> = annotations
+        .columns
+        .iter()
+        .map(|column| match column {
+            annotations::Column::Scalar { name, ty, .. } => {
+                let literal = name.to_string();
+                let literal = literal.trim_start_matches("r#");
+                quote!(#name: <#ty as ::appframe::db::DbCodec>::decode_db(row, #literal)?)
+            }
+            annotations::Column::Flattened { name, ty } => {
+                quote!(#name: <#ty as ::appframe::db::FromDbRow>::from_db_row(row)?)
+            }
+        })
+        .collect();
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::appframe::db::Model for #name #type_generics #where_clause {
@@ -427,6 +499,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn meta() -> ::appframe::db::Meta {
                 #metadata
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::appframe::db::FromDbRow for #name #type_generics #where_clause {
+            fn from_db_row(
+                row: &::appframe::db::DbRow,
+            ) -> ::core::result::Result<Self, ::sqlx::Error> {
+                ::core::result::Result::Ok(Self {
+                    #(#from_db_row_fields),*
+                })
             }
         }
 

@@ -109,6 +109,8 @@ pub struct Annotations {
     pub triggers: Vec<TriggerRef>,
     /// Full trigger definitions in declaration order, from `#[db(pg_trigger(...))]` with a `body`.
     pub trigger_definitions: Vec<TriggerDefinition>,
+    /// Full SQLite trigger definitions in declaration order, from `#[db(sqlite_trigger(...))]`.
+    pub sqlite_trigger_definitions: Vec<SqliteTriggerDefinition>,
     /// Unique keys in declaration order, from `#[db(unique)]`.
     pub unique_keys: Vec<Vec<String>>,
     /// Non-unique indexes in declaration order, from `#[db(index)]`.
@@ -189,6 +191,29 @@ pub struct TriggerDefinition {
     pub function: String,
     pub language: String,
     pub body: String,
+}
+
+/// A full SQLite trigger definition after the declaring model's table fills in its default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqliteTriggerDefinition {
+    pub name: String,
+    pub table: String,
+    pub timing: TriggerTiming,
+    pub events: Vec<TriggerEvent>,
+    pub update_of: Vec<String>,
+    pub condition: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug)]
+struct SqliteTriggerInput {
+    name: String,
+    table: Option<String>,
+    timing: TriggerTiming,
+    events: Vec<TriggerEvent>,
+    update_of: Vec<String>,
+    condition: Option<String>,
+    body: String,
 }
 
 #[derive(Debug)]
@@ -376,6 +401,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
 
     let mut errors = Vec::new();
     let mut trigger_inputs = Vec::new();
+    let mut sqlite_trigger_inputs = Vec::new();
     let mut struct_unique_keys = Vec::new();
     let mut index_inputs = Vec::new();
     let mut tiebreaker: Option<Vec<String>> = None;
@@ -385,6 +411,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         &input.attrs,
         input.span(),
         &mut trigger_inputs,
+        &mut sqlite_trigger_inputs,
         &mut struct_unique_keys,
         &mut index_inputs,
         &mut tiebreaker,
@@ -408,6 +435,18 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         &mut trigger_definitions,
         &mut errors,
     );
+    let sqlite_trigger_definitions: Vec<SqliteTriggerDefinition> = sqlite_trigger_inputs
+        .into_iter()
+        .map(|input| SqliteTriggerDefinition {
+            name: input.name,
+            table: input.table.unwrap_or_else(|| model_table.to_owned()),
+            timing: input.timing,
+            events: input.events,
+            update_of: input.update_of,
+            condition: input.condition,
+            body: input.body,
+        })
+        .collect();
 
     if !fragment && !input.generics.params.is_empty() {
         errors.push(syn::Error::new(
@@ -747,6 +786,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             "`#[db(pg_trigger)]` is only legal on a table row",
         ));
     }
+    if !table && !sqlite_trigger_definitions.is_empty() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "`#[db(sqlite_trigger)]` is only legal on a table row",
+        ));
+    }
 
     let mut unique_keys = struct_unique_keys;
     unique_keys.extend(field_unique_keys);
@@ -884,6 +929,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         foreign_keys,
         triggers,
         trigger_definitions,
+        sqlite_trigger_definitions,
         unique_keys,
         indexes,
         tiebreaker,
@@ -973,6 +1019,7 @@ fn shape(
     attrs: &[Attribute],
     span: proc_macro2::Span,
     triggers: &mut Vec<TriggerInput>,
+    sqlite_triggers: &mut Vec<SqliteTriggerInput>,
     unique_keys: &mut Vec<Vec<String>>,
     indexes: &mut Vec<IndexInput>,
     tiebreaker: &mut Option<Vec<String>>,
@@ -1017,6 +1064,8 @@ fn shape(
                 shape = Some(Shape::Fragment);
             } else if meta.path.is_ident("pg_trigger") {
                 triggers.push(parse_trigger(meta)?);
+            } else if meta.path.is_ident("sqlite_trigger") {
+                sqlite_triggers.push(parse_sqlite_trigger(meta)?);
             } else if meta.path.is_ident("unique") {
                 let mut columns = None;
                 meta.parse_nested_meta(|option| {
@@ -1336,6 +1385,131 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
     }
 
     annotations
+}
+
+fn parse_sqlite_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<SqliteTriggerInput> {
+    let mut name = None;
+    let mut table = None;
+    let mut timing = None;
+    let mut events = None;
+    let mut update_of = Vec::new();
+    let mut condition = None;
+    let mut body = None;
+
+    meta.parse_nested_meta(|option| {
+        if option.path.is_ident("name") {
+            let value: LitStr = option.value()?.parse()?;
+            let value = value.value();
+            if value.is_empty() {
+                return Err(option.error("`name` must not be empty"));
+            }
+            if name.replace(value).is_some() {
+                return Err(option.error("duplicate `name`"));
+            }
+        } else if option.path.is_ident("on") {
+            let value: LitStr = option.value()?.parse()?;
+            let value = value.value();
+            if value.is_empty() {
+                return Err(option.error("`on` must not be empty"));
+            }
+            if table.replace(value).is_some() {
+                return Err(option.error("duplicate `on`"));
+            }
+        } else if option.path.is_ident("timing") {
+            let value: Ident = option.value()?.parse()?;
+            let value = match value.to_string().as_str() {
+                "before" => TriggerTiming::Before,
+                "after" => TriggerTiming::After,
+                _ => {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        "expected `before` or `after` after `timing =`",
+                    ));
+                }
+            };
+            if timing.replace(value).is_some() {
+                return Err(option.error("duplicate `timing`"));
+            }
+        } else if option.path.is_ident("events") {
+            if events.is_some() {
+                return Err(option.error("duplicate `events`"));
+            }
+            let mut list = Vec::new();
+            option.parse_nested_meta(|event| {
+                let parsed = match event
+                    .path
+                    .get_ident()
+                    .map(|ident| ident.to_string())
+                    .as_deref()
+                {
+                    Some("insert") => TriggerEvent::Insert,
+                    Some("update") => TriggerEvent::Update,
+                    Some("delete") => TriggerEvent::Delete,
+                    _ => {
+                        return Err(event.error(
+                            "unknown sqlite trigger event; expected `insert`, `update` or `delete`",
+                        ));
+                    }
+                };
+                if list.contains(&parsed) {
+                    return Err(event.error("duplicate trigger event"));
+                }
+                list.push(parsed);
+                Ok(())
+            })?;
+            events = Some(list);
+        } else if option.path.is_ident("update_of") {
+            update_of = parse_key_list(option.value()?)?;
+        } else if option.path.is_ident("condition") {
+            let value: LitStr = option.value()?.parse()?;
+            let value = value.value();
+            if value.is_empty() {
+                return Err(option.error("`condition` must not be empty"));
+            }
+            if condition.replace(value).is_some() {
+                return Err(option.error("duplicate `condition`"));
+            }
+        } else if option.path.is_ident("body") {
+            let value: LitStr = option.value()?.parse()?;
+            let value = dedent_body(&value.value());
+            if value.is_empty() {
+                return Err(option.error("`body` must not be empty"));
+            }
+            if body.replace(value).is_some() {
+                return Err(option.error("duplicate `body`"));
+            }
+        } else {
+            return Err(option.error(
+                "unknown `sqlite_trigger` option; expected `name`, `on`, `timing`, `events`, \
+                 `update_of`, `condition` or `body`",
+            ));
+        }
+        Ok(())
+    })?;
+
+    let Some(name) = name else {
+        return Err(meta.error("`sqlite_trigger` requires `name = \"...\"`"));
+    };
+    let Some(timing) = timing else {
+        return Err(meta.error("`sqlite_trigger` requires `timing = before` or `timing = after`"));
+    };
+    let Some(mut events) = events else {
+        return Err(meta.error("`sqlite_trigger` requires `events(...)`"));
+    };
+    events.sort();
+    let Some(body) = body else {
+        return Err(meta.error("`sqlite_trigger` requires `body = \"...\"`"));
+    };
+
+    Ok(SqliteTriggerInput {
+        name,
+        table,
+        timing,
+        events,
+        update_of,
+        condition,
+        body,
+    })
 }
 
 fn parse_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<TriggerInput> {

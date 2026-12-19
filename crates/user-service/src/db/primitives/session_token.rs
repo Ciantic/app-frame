@@ -3,7 +3,16 @@ use serde::Serialize;
 
 /// A session or magic-link token, stored only as its hash; `garde` validates the field where it is used.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, garde::Validate,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    garde::Validate,
+    appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]

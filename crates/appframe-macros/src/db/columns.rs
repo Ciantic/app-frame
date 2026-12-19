@@ -511,7 +511,7 @@ pub(crate) fn expand(
                 operator: ::appframe::schema::FilterOperator,
                 value: &::appframe::db::serde_json::Value,
             ) -> ::core::result::Result<
-                (::std::sync::Arc<dyn ::appframe::db::Bind>, usize),
+                (::std::sync::Arc<dyn ::appframe::db::BindList>, usize),
                 ::appframe::db::query::Error,
             > {
                 match self {

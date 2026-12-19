@@ -23,28 +23,34 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database_with(db: Db) -> Db {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
+async fn database() -> Db {
+    database_with(Db::from(PgtestServer::start().await.database().await)).await
+}
+
+async fn sqlite_database() -> Db {
+    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+}
+
 async fn ensure_tenant(db: &Db, id: TenantId) {
-    sqlx::query(
-        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#,
-    )
-    .bind(id)
-    .bind("test")
-    .execute(db)
-    .await
-    .unwrap();
+    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
+    appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
+    let sql = if db.dialect().is_sqlite() {
+        r#"insert into "tenant" ("id", "name") values (?, ?) on conflict ("id") do nothing"#
+    } else {
+        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#
+    };
+    db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
 async fn invoice(db: &Db, id: InvoiceId) -> Invoice {
     Invoice::query()
         .filters([Invoice::columns().id.eq(id)])
-        .build()
-        .unwrap()
         .fetch_one(db)
         .await
         .unwrap()
@@ -53,16 +59,12 @@ async fn invoice(db: &Db, id: InvoiceId) -> Invoice {
 async fn invoice_row(db: &Db, id: InvoiceRowId) -> InvoiceRow {
     InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(id)])
-        .build()
-        .unwrap()
         .fetch_one(db)
         .await
         .unwrap()
 }
 
-#[tokio::test]
-async fn computed_amounts_follow_row_writes() {
-    let db = database().await;
+async fn check_computed_amounts(db: Db) {
     let tenant = TenantId(Uuid::from_u128(10));
     ensure_tenant(&db, tenant).await;
 
@@ -143,17 +145,13 @@ async fn computed_amounts_follow_row_writes() {
 
     let rows = InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(row_id)])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
     assert!(rows.is_empty());
 }
 
-#[tokio::test]
-async fn deleting_an_invoice_cascades_its_rows() {
-    let db = database().await;
+async fn check_cascade_delete(db: Db) {
     let tenant = TenantId(Uuid::from_u128(20));
     ensure_tenant(&db, tenant).await;
 
@@ -181,8 +179,6 @@ async fn deleting_an_invoice_cascades_its_rows() {
 
     let invoices = Invoice::query()
         .filters([Invoice::columns().id.eq(invoice_id)])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
@@ -190,10 +186,28 @@ async fn deleting_an_invoice_cascades_its_rows() {
 
     let rows = InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(row_id)])
-        .build()
-        .unwrap()
         .fetch_all(&db)
         .await
         .unwrap();
     assert!(rows.is_empty());
+}
+
+#[tokio::test]
+async fn computed_amounts_follow_row_writes() {
+    check_computed_amounts(database().await).await;
+}
+
+#[tokio::test]
+async fn deleting_an_invoice_cascades_its_rows() {
+    check_cascade_delete(database().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_computed_amounts_follow_row_writes() {
+    check_computed_amounts(sqlite_database().await).await;
+}
+
+#[tokio::test]
+async fn sqlite_deleting_an_invoice_cascades_its_rows() {
+    check_cascade_delete(sqlite_database().await).await;
 }

@@ -132,7 +132,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     let _: &#ty = &_model.#ident;
                 });
                 scalar_decodes.push(quote! {
-                    let #ident: #ty = ::sqlx::Row::try_get(&row, #col_name)?;
+                    let #ident: #ty = <#ty as ::appframe::db::DbCodec>::decode_db(&row, #col_name)?;
                 });
                 ctor_fields.push(quote!(#ident));
             }
@@ -176,6 +176,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     plans.extend(
                         ::appframe::db::query::projection::plan_projection_relation::<#model, _, #child_dto>(
                             limits,
+                            dialect,
                             depth,
                             parent_path,
                             #rel_path,
@@ -227,6 +228,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
             fn plan_includes(
                 limits: &::appframe::db::QueryLimits,
+                dialect: ::appframe::db::Dialect,
                 depth: usize,
                 parent_path: &[::std::string::String],
                 child_includes: &::appframe::db::indexmap::IndexMap<
@@ -238,7 +240,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::appframe::db::query::Error,
             > {
                 #(#rel_assertions)*
-                let _ = (limits, depth, parent_path, child_includes);
+                let _ = (limits, dialect, depth, parent_path, child_includes);
                 let mut plans: ::std::vec::Vec<::appframe::db::PlannedChildQuery> =
                     ::std::vec::Vec::new();
                 #(#rel_plans)*
@@ -249,7 +251,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 pool: ::appframe::db::Db,
                 limits: ::appframe::db::QueryLimits,
                 depth: usize,
-                parent_rows: ::std::vec::Vec<::sqlx::postgres::PgRow>,
+                parent_rows: ::std::vec::Vec<::appframe::db::DbRow>,
                 child_includes: ::appframe::db::indexmap::IndexMap<
                     ::std::string::String,
                     ::appframe::db::query::RawInclude,

@@ -60,13 +60,18 @@ pub async fn seed_mockdata(db: &Db) -> Result<SeedIds, Box<dyn std::error::Error
     let vat_25 = TaxRate(Decimal::new(25, 2));
 
     db.transaction(|tx| async move {
-        sqlx::query(
-            r#"INSERT INTO "tenant" ("id", "name") VALUES ($1, $2) ON CONFLICT ("id") DO NOTHING"#,
-        )
-        .bind(ids.tenant_id)
-        .bind("Acme Corp")
-        .execute(&tx)
-        .await?;
+        let mut tenant_args = appframe::db::DbArguments::for_dialect(tx.dialect());
+        appframe::db::DbCodec::bind_db(&ids.tenant_id, &mut tenant_args)?;
+        appframe::db::DbCodec::bind_db(&"Acme Corp".to_owned(), &mut tenant_args)?;
+        let tenant_sql = match tx.dialect() {
+            appframe::db::Dialect::Postgres => {
+                r#"INSERT INTO "tenant" ("id", "name") VALUES ($1, $2) ON CONFLICT ("id") DO NOTHING"#
+            }
+            appframe::db::Dialect::Sqlite => {
+                r#"INSERT INTO "tenant" ("id", "name") VALUES (?, ?) ON CONFLICT ("id") DO NOTHING"#
+            }
+        };
+        tx.execute_with(tenant_sql.to_owned(), tenant_args).await?;
 
         Seller::insert([Seller {
             id: ids.seller_id,
