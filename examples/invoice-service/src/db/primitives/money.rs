@@ -19,7 +19,9 @@ use serde::Serialize;
     DbType,
 )]
 #[db(pgtype = "numeric(14,2)")]
+#[db(sqlite_type = "decimal_text")]
 #[db(pgdefault = "0")]
+#[db(sqlite_default = "0")]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct Money(#[garde(skip)] pub Decimal);

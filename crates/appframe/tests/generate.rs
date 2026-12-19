@@ -15,9 +15,12 @@ use uuid::Uuid;
 )]
 struct Parent {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(unique)]
     name: String,
 }
@@ -40,16 +43,21 @@ struct Parent {
 )]
 struct Child {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(foreign_key(table = "parent", column = "id", on_delete = cascade))]
     parent_id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     amount: i64,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(generated(postgres = "\"amount\" + 1", sqlite = "\"amount\" + 1"))]
     total: i64,
 }
@@ -204,10 +212,12 @@ fn combined_schema_generates_dependencies_on_demand() {
 struct IdentityItem {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = by_default)]
     id: i64,
 
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = always)]
     seq: i32,
 }
@@ -241,10 +251,12 @@ fn generates_identity_columns() {
 struct SqliteIdentityPk {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = by_default)]
     id: i64,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 }
 

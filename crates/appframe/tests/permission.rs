@@ -23,14 +23,17 @@ pub struct OwnerId(pub Uuid);
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub id: WidgetId,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub owner_id: OwnerId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     pub name: String,
 }

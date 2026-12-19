@@ -51,40 +51,49 @@ macro_rules! assert_impl {
 #[db(table = "orders")]
 pub struct Order {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     #[db(orderable)]
     pub status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte, lt))]
     pub total: i64,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     pub vip: bool,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(contains))]
     pub tags: Vec<String>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, DbType)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 pub struct WidgetId(pub Uuid);
 
 #[derive(DbModel, DbQuery)]
 #[db(table = "order_items")]
 pub struct OrderItem {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub order_id: Uuid,
 }
 

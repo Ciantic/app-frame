@@ -7,6 +7,7 @@ use serde::Serialize;
     Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, garde::Validate, DbType,
 )]
 #[db(pgtype = "text")]
+#[db(sqlite_type = "text")]
 #[serde(transparent)]
 #[sqlx(transparent)]
 #[garde(transparent)]

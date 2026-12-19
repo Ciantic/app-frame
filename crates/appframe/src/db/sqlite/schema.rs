@@ -1,5 +1,3 @@
-use super::ddl::column_default;
-use super::ddl::column_type;
 use super::ddl::identifier;
 use crate::db::Db;
 use crate::db::DbArguments;
@@ -7,25 +5,6 @@ use crate::db::DbCodec;
 use crate::db::TableMeta;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-
-fn expected_sqlite_trigger_names<'a>(
-    models: &'a [TableMeta],
-) -> BTreeMap<&'a str, BTreeSet<String>> {
-    let mut map: BTreeMap<&'a str, BTreeSet<String>> = BTreeMap::new();
-    for meta in models {
-        for trig in meta.sqlite_trigger_definitions {
-            let set = map.entry(trig.table).or_default();
-            for &event in trig.events {
-                if trig.events.len() == 1 {
-                    set.insert(trig.name.to_owned());
-                } else {
-                    set.insert(format!("{}_{}", trig.name, event.as_str()));
-                }
-            }
-        }
-    }
-    map
-}
 
 /// Compares `models` against a live SQLite database using `sqlite_master` and `PRAGMA`s.
 pub async fn check_live_schema_against_models(
@@ -35,17 +14,29 @@ pub async fn check_live_schema_against_models(
     let mut problems = Vec::new();
     let table_rows = db
         .fetch_all_raw(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
                 .to_owned(),
             DbArguments::for_dialect(db.dialect()),
         )
         .await?;
-    let mut live_tables = Vec::with_capacity(table_rows.len());
+    let mut live_tables = BTreeMap::new();
     for row in &table_rows {
-        live_tables.push(String::decode_db(row, "name")?);
+        live_tables.insert(
+            String::decode_db(row, "name")?,
+            String::decode_db(row, "sql")?,
+        );
     }
 
-    let expected_triggers = expected_sqlite_trigger_names(models);
+    let mut expected_triggers = BTreeMap::<_, BTreeMap<String, String>>::new();
+    for trigger in models.iter().flat_map(|m| m.sqlite_trigger_definitions) {
+        for &event in trigger.events {
+            let (name, sql) = super::ddl::trigger_sql(trigger, event);
+            expected_triggers
+                .entry(trigger.table)
+                .or_default()
+                .insert(name, sql);
+        }
+    }
 
     for meta in models {
         let mut declared = BTreeSet::new();
@@ -102,7 +93,7 @@ pub async fn check_live_schema_against_models(
                 ));
                 continue;
             };
-            let expected_type = column_type(column);
+            let expected_type = column.sqlite_type;
             if !live.col_type.eq_ignore_ascii_case(expected_type) {
                 problems.push(format!(
                     "{}: column \"{}\" is {}, the model expects {expected_type}",
@@ -124,8 +115,18 @@ pub async fn check_live_schema_against_models(
                     meta.table, column.name
                 ));
             }
+            if let Some(expr) = column.generated
+                && live_generated
+                && let Some(sql) = live_tables.get(meta.table)
+                && generated_expr(sql, column.name) != Some(sql_tokens(expr.sqlite))
+            {
+                problems.push(format!(
+                    "{}: column \"{}\" generated expression differs from the model",
+                    meta.table, column.name
+                ));
+            }
             if !model_generated {
-                let expected_default = column_default(column);
+                let expected_default = column.sqlite_default;
                 let live_norm = live.default_value.as_deref().map(normalize_expr);
                 let expected_norm = expected_default.map(normalize_expr);
                 if live_norm != expected_norm {
@@ -323,32 +324,39 @@ pub async fn check_live_schema_against_models(
         meta.table.to_owned().bind_db(&mut trig_args)?;
         let trig_rows = db
             .fetch_all_raw(
-                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?".to_owned(),
+                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?"
+                    .to_owned(),
                 trig_args,
             )
             .await?;
-        let mut live_triggers: BTreeSet<String> = BTreeSet::new();
+        let mut expected = expected_triggers.remove(meta.table).unwrap_or_default();
         for row in &trig_rows {
-            live_triggers.insert(String::decode_db(row, "name")?);
+            let name = String::decode_db(row, "name")?;
+            let sql = String::decode_db(row, "sql")?;
+            match expected.remove(&name) {
+                Some(declared) if sql_tokens(&declared) != sql_tokens(&sql) => {
+                    problems.push(format!(
+                        "{}: sqlite trigger `{name}` definition differs from the model",
+                        meta.table
+                    ));
+                }
+                Some(_) => (),
+                None => problems.push(format!(
+                    "{}: sqlite trigger `{name}` has no model declaration",
+                    meta.table
+                )),
+            }
         }
-        let empty = BTreeSet::new();
-        let expected = expected_triggers.get(meta.table).unwrap_or(&empty);
-        for name in expected.difference(&live_triggers) {
+        for name in expected.keys() {
             problems.push(format!(
                 "{}: sqlite trigger `{name}` is declared but does not exist",
                 meta.table
             ));
         }
-        for name in live_triggers.difference(expected) {
-            problems.push(format!(
-                "{}: sqlite trigger `{name}` has no model declaration",
-                meta.table
-            ));
-        }
     }
 
-    for table in live_tables {
-        if !models.iter().any(|meta| meta.table == table) {
+    for table in live_tables.keys() {
+        if !models.iter().any(|meta| meta.table == table.as_str()) {
             problems.push(format!("table \"{table}\" has no model"));
         }
     }
@@ -364,14 +372,91 @@ struct SqliteLiveCol {
     hidden: i64,
 }
 
-fn normalize_expr(expr: &str) -> String {
+fn normalize_expr(expr: &str) -> Vec<String> {
     let mut s = expr.trim();
     while s.starts_with('(') && s.ends_with(')') {
         s = s[1..s.len() - 1].trim();
     }
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    sql_tokens(s)
 }
 
 fn same_columns(live: &[String], declared: &[&str]) -> bool {
     live.len() == declared.len() && live.iter().zip(declared).all(|(a, b)| a == b)
+}
+
+// sqlite_master rewrites the CREATE prefix and drops the final semicolon.
+fn sql_tokens(sql: &str) -> Vec<String> {
+    let mut chars = sql.trim().trim_end_matches(';').chars().peekable();
+    let mut tokens = Vec::new();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if c == '-' && chars.next_if_eq(&'-').is_some() {
+            chars.by_ref().take_while(|&ch| ch != '\n').for_each(drop);
+            continue;
+        }
+        if c == '/' && chars.next_if_eq(&'*').is_some() {
+            while let Some(ch) = chars.next() {
+                if ch == '*' && chars.next_if_eq(&'/').is_some() {
+                    break;
+                }
+            }
+            continue;
+        }
+        let mut token = c.to_string();
+        if matches!(c, '\'' | '"' | '`' | '[') {
+            let end = if c == '[' { ']' } else { c };
+            while let Some(ch) = chars.next() {
+                token.push(ch);
+                if ch == end {
+                    if chars.next_if_eq(&end).is_none() {
+                        break;
+                    }
+                    token.push(end);
+                }
+            }
+        } else {
+            if c.is_alphanumeric() || c == '_' {
+                while let Some(ch) = chars.next_if(|ch| ch.is_alphanumeric() || *ch == '_') {
+                    token.push(ch);
+                }
+            }
+            token.make_ascii_lowercase();
+        }
+        tokens.push(token);
+    }
+    tokens
+}
+
+// PRAGMA table_xinfo identifies generated columns but omits their expressions.
+fn generated_expr(sql: &str, name: &str) -> Option<Vec<String>> {
+    let tokens = sql_tokens(sql);
+    let mut depth = 0;
+    let mut column = false;
+    let mut start = None;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "(" => {
+                if column && depth == 1 && tokens[i - 1] == "as" {
+                    start = Some(i + 1);
+                }
+                depth += 1;
+            }
+            ")" => {
+                depth -= 1;
+                if depth == 1
+                    && let Some(start) = start
+                {
+                    return Some(tokens[start..i].to_vec());
+                }
+            }
+            _ => (),
+        }
+        if depth == 1 && matches!(token.as_str(), "(" | ",") {
+            let key = tokens.get(i + 1)?;
+            column = key == &identifier(name) || key.eq_ignore_ascii_case(name);
+        }
+    }
+    None
 }

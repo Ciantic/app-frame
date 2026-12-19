@@ -18,7 +18,9 @@ use uuid::Uuid;
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "gen_random_uuid()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct WidgetLiveId(pub Uuid);
 
@@ -27,13 +29,16 @@ pub struct WidgetLiveId(pub Uuid);
 struct TranslationLive {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     value: String,
 }
 
@@ -45,24 +50,32 @@ struct WidgetLive {
     id: WidgetLiveId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     version: i64,
 }
 
@@ -71,10 +84,12 @@ struct WidgetLive {
 struct MeasurementPointLive {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = by_default)]
     id: i64,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     point_type: String,
 }
 
@@ -83,10 +98,12 @@ struct MeasurementPointLive {
 struct AlwaysPointLive {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = always)]
     id: i64,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     point_type: String,
 }
 

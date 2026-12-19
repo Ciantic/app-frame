@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
@@ -25,23 +27,28 @@ pub struct Widget {
     pub id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq, like))]
     #[db(orderable)]
     pub name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub email_verified_at: Option<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 
@@ -49,9 +56,11 @@ pub struct Widget {
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub width: i32,
 
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub height: i32,
 }
 
@@ -60,12 +69,14 @@ pub struct Size {
 pub struct Frame {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(flatten)]
     pub size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub label: String,
 }
 
@@ -205,6 +216,11 @@ fn a_column_carries_its_declared_type() {
 
 #[test]
 fn a_column_carries_the_type_inherited_from_its_field_type() {
+    assert_eq!(WidgetColumn::Id.sqlite_type(), "text");
+    assert_eq!(
+        WidgetColumn::Id.sqlite_default(),
+        Some(appframe::db::SQLITE_UUIDV7_EXPR)
+    );
     assert_eq!(WidgetColumn::Id.pg_type(), "uuid");
 }
 

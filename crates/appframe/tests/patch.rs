@@ -43,27 +43,34 @@ pub struct Label(#[garde(length(min = 3))] pub String);
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub label: Label,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: Option<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 
@@ -72,17 +79,21 @@ pub struct Widget {
 pub struct Translation {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub value: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 
@@ -91,13 +102,16 @@ pub struct Translation {
 pub struct AppendOnly {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: String,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -268,9 +282,11 @@ fn model_without_version_has_no_version_field() {
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub width: i32,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: Option<String>,
 }
 
@@ -279,16 +295,19 @@ pub struct Size {
 pub struct Frame {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
 
     #[db(flatten)]
     pub size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub label: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 

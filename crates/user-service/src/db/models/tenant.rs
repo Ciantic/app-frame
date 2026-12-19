@@ -18,7 +18,9 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct TenantId(#[garde(skip)] pub Uuid);
 
@@ -31,5 +33,6 @@ pub struct Tenant {
     pub id: TenantId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 }

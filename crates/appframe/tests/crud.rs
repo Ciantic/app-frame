@@ -91,20 +91,25 @@ pub struct TenantId(#[garde(skip)] pub Uuid);
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub id: WidgetId,
 
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 
@@ -287,10 +292,12 @@ async fn the_full_router_builds_with_metadata() {
 struct Gadget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: WidgetId,
 
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     tenant_id: TenantId,
 }
 

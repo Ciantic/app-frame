@@ -426,8 +426,8 @@ fn column_pg_type(
             } if name == field => {
                 let underlying = annotations::underlying(ty);
                 Some(match pg_type {
-                    annotations::PgType::Declared(s, _) => quote!(#s),
-                    annotations::PgType::Inherited => {
+                    annotations::ColumnType::Declared(s, _) => quote!(#s),
+                    annotations::ColumnType::Inherited => {
                         quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
                     }
                 })
@@ -472,6 +472,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,
@@ -490,6 +491,7 @@ mod tests {
             #[db(fragment)]
             struct Size {
                 #[db(pgtype = "int4")]
+                #[db(sqlite_type = "integer")]
                 width: i32,
             }
         "#,

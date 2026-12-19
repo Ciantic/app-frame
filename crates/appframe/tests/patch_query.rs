@@ -28,24 +28,30 @@ fn id() -> WidgetId {
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     created_at: chrono::DateTime<chrono::Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     updated_at: chrono::DateTime<chrono::Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 
@@ -54,17 +60,21 @@ pub struct Widget {
 pub struct Translation {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     value: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 
@@ -73,13 +83,16 @@ pub struct Translation {
 pub struct AppendOnly {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: String,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -87,9 +100,11 @@ pub struct AppendOnly {
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     width: i32,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 }
 
@@ -98,16 +113,19 @@ pub struct Size {
 pub struct Frame {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: WidgetId,
 
     #[db(flatten)]
     size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 

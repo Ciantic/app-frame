@@ -53,7 +53,9 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 struct ItemId(Uuid);
 
@@ -78,20 +80,25 @@ struct Item {
     id: ItemId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, ilike))]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
 
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(orderable)]
     rank: i64,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     version: i64,
 }
 

@@ -2,51 +2,11 @@
 
 use crate::db::ColumnMeta;
 use crate::db::ForeignKeyAction;
-use crate::db::SQLITE_UUIDV7_EXPR;
 use crate::db::SqliteTrigger;
 use crate::db::TableMeta;
 use crate::db::TriggerEvent;
-use crate::db::codec::SQLITE_NOW_EXPR;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-
-pub(crate) fn column_type(column: &ColumnMeta) -> &'static str {
-    column
-        .sqlite_type
-        .unwrap_or_else(|| map_pg_type_to_sqlite(column.pg_type))
-}
-
-/// Maps a PostgreSQL DDL type string to its SQLite column type.
-pub fn map_pg_type_to_sqlite(pg_type: &str) -> &'static str {
-    let trimmed = pg_type.trim();
-    if trimmed.ends_with("[]") {
-        return "text";
-    }
-    let base = trimmed
-        .split_once('(')
-        .map_or(trimmed, |(b, _)| b.trim())
-        .to_ascii_lowercase();
-    match base.as_str() {
-        "int2" | "smallint" | "int4" | "int" | "integer" | "int8" | "bigint" | "bool"
-        | "boolean" => "integer",
-        "float4" | "real" | "float8" | "double precision" => "real",
-        "bytea" => "blob",
-        _ => "text",
-    }
-}
-
-pub(crate) fn column_default(column: &ColumnMeta) -> Option<&'static str> {
-    if let Some(sql) = column.sqlite_default {
-        return Some(sql);
-    }
-    Some(match column.pg_default?.trim() {
-        "uuidv7()" | "gen_random_uuid()" => SQLITE_UUIDV7_EXPR,
-        "now()" | "current_timestamp" => SQLITE_NOW_EXPR,
-        "true" => "1",
-        "false" => "0",
-        literal => literal,
-    })
-}
 
 pub(crate) fn generate_body(
     owned: &[TableMeta],
@@ -114,7 +74,7 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
             .iter()
             .find(|c| c.name == pk_name)
             .and_then(|c| {
-                if c.identity.is_some() && column_type(c).eq_ignore_ascii_case("integer") {
+                if c.identity.is_some() && c.sqlite_type.eq_ignore_ascii_case("integer") {
                     Some(pk_name)
                 } else {
                     None
@@ -179,13 +139,13 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
 }
 
 fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
-    let sqlite_type = column_type(column);
+    let sqlite_type = column.sqlite_type;
     if is_rowid_pk {
         return format!("    {} integer primary key", identifier(column.name));
     }
 
     let mut definition = format!("    {} {sqlite_type}", identifier(column.name));
-    if crate::db::query::value::is_numeric(column.pg_type) {
+    if crate::db::query::value::is_sqlite_decimal(column.sqlite_type) {
         definition.push_str(" collate appframe_decimal");
     }
     if let Some(expression) = column.generated {
@@ -196,7 +156,7 @@ fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
         definition.push_str(" not null");
     }
     if column.generated.is_none()
-        && let Some(default) = column_default(column)
+        && let Some(default) = column.sqlite_default
     {
         definition.push_str(&format!(" default {default}"));
     }
@@ -243,32 +203,36 @@ fn trigger_statements(
     for triggers in sqlite_by_table.values() {
         for trigger in triggers {
             for &event in trigger.events {
-                let name = if trigger.events.len() == 1 {
-                    trigger.name.to_owned()
-                } else {
-                    format!("{}_{}", trigger.name, event.as_str())
-                };
-                let event_sql = if event == TriggerEvent::Update && !trigger.update_of.is_empty() {
-                    format!("update of {}", quoted_columns(trigger.update_of))
-                } else {
-                    event.as_str().to_owned()
-                };
-                let mut stmt = format!(
-                    "create trigger {}\n{} {event_sql} on {}\n",
-                    identifier(&name),
-                    trigger.timing.as_str(),
-                    identifier(trigger.table),
-                );
-                if let Some(condition) = trigger.condition {
-                    stmt.push_str(&format!("when ({condition})\n"));
-                }
-                stmt.push_str(&format!("begin\n{}\nend;", trigger.body.trim_end()));
-                statements.push(stmt);
+                statements.push(trigger_sql(trigger, event).1);
             }
         }
     }
 
     statements
+}
+
+pub(super) fn trigger_sql(trigger: &SqliteTrigger, event: TriggerEvent) -> (String, String) {
+    let name = if trigger.events.len() == 1 {
+        trigger.name.to_owned()
+    } else {
+        format!("{}_{}", trigger.name, event.as_str())
+    };
+    let event_sql = if event == TriggerEvent::Update && !trigger.update_of.is_empty() {
+        format!("update of {}", quoted_columns(trigger.update_of))
+    } else {
+        event.as_str().to_owned()
+    };
+    let mut stmt = format!(
+        "create trigger {}\n{} {event_sql} on {}\n",
+        identifier(&name),
+        trigger.timing.as_str(),
+        identifier(trigger.table),
+    );
+    if let Some(condition) = trigger.condition {
+        stmt.push_str(&format!("when ({condition})\n"));
+    }
+    stmt.push_str(&format!("begin\n{}\nend;", trigger.body.trim_end()));
+    (name, stmt)
 }
 
 fn quoted_columns(columns: &[&str]) -> String {

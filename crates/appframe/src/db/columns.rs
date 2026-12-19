@@ -32,6 +32,10 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     /// The column default as DDL spells it, or `None` when the column has none.
     fn pg_default(self) -> Option<&'static str>;
 
+    fn sqlite_type(self) -> &'static str;
+
+    fn sqlite_default(self) -> Option<&'static str>;
+
     /// Whether the column is nullable.
     fn nullable(self) -> bool;
 
@@ -105,6 +109,14 @@ impl<C: Column> ErasedColumn for C {
 
     fn pg_default(&self) -> Option<&'static str> {
         Column::pg_default(*self)
+    }
+
+    fn sqlite_type(&self) -> &'static str {
+        Column::sqlite_type(*self)
+    }
+
+    fn sqlite_default(&self) -> Option<&'static str> {
+        Column::sqlite_default(*self)
     }
 
     fn nullable(&self) -> bool {
@@ -208,6 +220,10 @@ impl<C: Column> Columns<C> {
     /// The column types in insertion order, as DDL spells them.
     pub fn pg_types(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.0.iter().map(|column| Column::pg_type(*column))
+    }
+
+    pub fn sqlite_types(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().map(|column| Column::sqlite_type(*column))
     }
 }
 

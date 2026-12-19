@@ -8,9 +8,11 @@ use rust_decimal::Decimal;
 struct Amount {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     id: i64,
 
     #[db(pgtype = "numeric")]
+    #[db(sqlite_type = "decimal_text")]
     #[db(query_ops(eq, any, gt, between))]
     #[db(orderable)]
     amount: Option<Decimal>,
@@ -74,6 +76,7 @@ async fn sqlite_decimal_and_null_ordering() {
 #[db(subquery(postgres = "SELECT 17::bigint AS value", sqlite = "SELECT 29 AS value"))]
 struct EngineValue {
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     value: i64,
 }
 

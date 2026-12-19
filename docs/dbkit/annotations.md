@@ -8,8 +8,8 @@ key, which one carries the optimistic-locking token, which ones are audit
 columns, which columns the database fills in from a default, which comparisons
 each column may be queried with, and whether it may be sorted. They also
 describe related non-column fields, foreign keys, unique keys, non-unique
-indexes, trigger definitions and generated columns. Every field carries a
-`pgtype` unless it is flattened, is a relation, or its type declares one with
+indexes, trigger definitions and generated columns. Every field carries both
+`pgtype` and `sqlite_type` unless it is flattened, is a relation, or its type declares one with
 `#[derive(DbType)]`, and a table row needs a primary key; the other annotations
 are opt-in.
 
@@ -41,38 +41,51 @@ column enum, `<Model>Column`. The accepted syntax stays as documented here.
 pub struct Email {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "uuidv7()")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     pub id: EmailId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub from: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub to: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq, like, ilike, any))]
     pub subject: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub body: String,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub sent_at: Option<DateTime<Utc>>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 ```
@@ -116,23 +129,15 @@ role-annotated fields never are.
 
 ## Style
 
-The derive accepts a role, `pgtype` and `pgdefault` in one attribute, e.g.
-`#[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]`, but models do
-not use that form:
-
 - One annotation per line, each in its own `#[db(...)]` attribute.
-- Role first, then `pgtype`, then `pgdefault`, then `query_ops`, then
-  `orderable`, then `pg_trigger`, then `generated`, `unique` or `foreign_key`:
-  `#[db(primary_key)]` above `#[db(pgtype = "uuid")]` above
-  `#[db(pgdefault = "uuidv7()")]` above `#[db(query_ops(eq, any))]` above
-  `#[db(orderable)]` above `#[db(pg_trigger = "...")]`.
+- Put the role first, followed by `pgtype`, `sqlite_type`, `pgdefault`,
+  `sqlite_default`, query operators, ordering and constraints.
 - Struct-level `pg_trigger`, `unique(columns = [...])` and
   `index(columns = [...])` follow the shape annotation.
 - `#[serde(...)]` attributes follow the `#[db(...)]` block.
 - A `#[db(flatten)]` field carries that annotation alone.
-- On a `DbType` struct, `#[db(pgtype = "...")]` sits above
-  `#[db(pgdefault = "...")]`, after the `#[derive(...)]` line and before the
-  serde and sqlx attributes.
+- On a `DbType` struct, place both types and any defaults after the derive
+  and before the serde and sqlx attributes.
 - A blank line separates fields, so the annotation block reads as one unit per
   column.
 
@@ -185,10 +190,12 @@ Makes the struct's rows the output of a query, read as if they were a table.
 ))]
 pub struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     pub status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte))]
     pub total: i64,
 }
@@ -224,9 +231,11 @@ Makes the struct a group of columns instead of a table row.
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub width: i32,
 
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub height: i32,
 }
 ```
@@ -262,12 +271,14 @@ Splices the columns of a fragment into the enclosing table or subquery.
 pub struct Frame {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: FrameId,
 
     #[db(flatten)]
     pub size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub label: String,
 }
 ```
@@ -283,7 +294,9 @@ take the type from it and opt into the default with
 ```rust
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct UserSessionId(pub Uuid);
 
@@ -301,10 +314,9 @@ pub struct UserSession {
 }
 ```
 
-- `#[db(pgtype = "...")]` on the struct is required and takes the same values
-  as a field's `pgtype`; `#[db(pgdefault = "...")]` is optional.
-- Generates `impl appframe::db::DbType`, whose `PG_TYPE` and `PG_DEFAULT` constants the
-  model derive reads. A field that omits `pgtype` takes its type from the type;
+- Declare both `pgtype` and `sqlite_type` on the struct. Defaults are optional.
+- The derive supplies `PG_TYPE`, `SQLITE_TYPE`, `PG_DEFAULT` and `SQLITE_DEFAULT`.
+  A field that omits both types inherits them from its Rust type.
   `Option<T>` inherits from `T` and stays nullable.
 - A field inherits the type's default only with `#[db(pgdefault = inherit)]`.
   Omitting `pgdefault` means no default, regardless of whether the field
@@ -320,7 +332,7 @@ pub struct UserSession {
 
 ## `pgtype`
 
-Names the column type, written the way it is written in `schema.sql`.
+Declare the PostgreSQL type alongside `sqlite_type`. Each holds the DDL type for its database.
 
 - Legal on: a field that is not `#[db(flatten)]`, or the struct of a `DbType`
   type. Required on a field unless the field type implements `appframe::db::DbType`.
@@ -350,12 +362,9 @@ Names the column type, written the way it is written in `schema.sql`.
 
 - Use `#[db(pgdefault = inherit)]` on a field to take the defaults of its
   `DbType`. Omitting the attribute leaves the field without a default.
-- Built-in defaults include integer literals, booleans, `uuidv7()`,
-  `gen_random_uuid()`, `now()` and `current_timestamp`. For example,
-  `#[db(pgdefault = "now()")]` uses the SQLite UTC expression when running
-  against SQLite.
-- For custom SQL, use separate expressions in one annotation,
-  such as `#[db(default_sql(postgres = "'{}'::jsonb", sqlite = "'{}'"))]`.
+- Pair every literal `pgdefault` with a `sqlite_default` string or constant,
+  including when the SQL is identical. A single paired annotation such as
+  `#[db(default_sql(postgres = "'{}'::jsonb", sqlite = "'{}'"))]` also works.
 - Defaults make the corresponding insert field optional. The generated DDL
   and live schema checks use the selected database's expression.
 
@@ -412,9 +421,11 @@ Allows the column in `ORDER BY`.
 pub struct Order {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq, gte, lt))]
     #[db(orderable)]
     pub total: i64,
@@ -672,6 +683,7 @@ Declares a PostgreSQL identity column (`GENERATED BY DEFAULT AS IDENTITY` or
 ```rust
 #[db(primary_key)]
 #[db(pgtype = "bigint")]
+#[db(sqlite_type = "integer")]
 #[db(pg_identity = by_default)]
 pub id: i64,
 ```
@@ -812,9 +824,10 @@ Every rule below produces a compile error.
 - `version` must be `i64`.
 - `created_at` and `updated_at` must be `DateTime`.
 - An empty `#[db]` attribute is an error.
-- `pgtype` must be a non-empty string literal and appear only once per field or
-  `DbType` struct. It is not validated at compile time; the schema test runs it
-  through PostgreSQL.
+- `pgtype` and `sqlite_type` must be non-empty string literals. Each appears
+  once per explicit type declaration. The schema checks validate the SQL.
+- `sqlite_default` accepts a non-empty string literal or a path to a constant.
+  Pair it with a literal `pgdefault`.
 - `pgdefault` must be a non-empty string literal or the identifier `inherit`
   on a field, and must appear at most once per field or `DbType` struct. A
   `DbType` struct accepts only the string form. A bare `#[db(pgdefault)]`, an
@@ -825,11 +838,12 @@ Every rule below produces a compile error.
   error.
 - `orderable` appears at most once per field and takes no value.
 - The `DbModel` struct attribute accepts `table`, `subquery`, `fragment`,
-  `pg_trigger`, `unique` and `index`; the field-level attribute accepts
-  `pgtype`, `pgdefault`, `query_ops`, `orderable`, `pg_trigger`, `generated`,
+  `pg_trigger`, `sqlite_trigger`, `unique` and `index`. Fields accept
+  `pgtype`, `sqlite_type`, `pgdefault`, `sqlite_default`, `default_sql`,
+  `query_ops`, `orderable`, `pg_trigger`, `generated`,
   `unique`, `foreign_key`, `relation`, `flatten` and the five roles. The
-  `DbType` struct attribute accepts only `pgtype` and `pgdefault`.
-- A `DbType` struct must not annotate its fields, and it must carry `pgtype`.
+  `DbType` struct attributes accept paired types and defaults.
+- A `DbType` struct must not annotate its fields, and it must carry both `pgtype` and `sqlite_type`.
 
 ## How field types are matched
 
@@ -890,7 +904,7 @@ For reference when reading a compile failure:
 - ``duplicate `pgdefault` ``
 - `` `DbType` can only be derived for structs ``
 - `` `DbType` takes its annotations on the struct, not on a field ``
-- ``unknown attribute; the struct accepts `pgtype` or `pgdefault` ``
+- ``unknown attribute; the struct accepts `pgtype`, `sqlite_type`, `pgdefault`, `sqlite_default` or `default_sql` ``
 - `` missing `#[db(pgtype = "...")]` `` (on a `DbType` struct)
 - ``empty `#[db]` attribute``
 - ``a field can carry at most one `#[db(...)]` role``
@@ -1070,13 +1084,17 @@ a row with.
 pub struct User {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: UserId,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub email: Email,
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub email_verified_at: Option<DateTime<Utc>>,
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 
@@ -1220,14 +1238,18 @@ pub struct User {
     pub id: UserId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub email: Email,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub email_verified_at: Option<DateTime<Utc>>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 
@@ -1297,13 +1319,17 @@ column, in declaration order, plus the `appframe::db::Column` implementation tha
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub email_verified_at: Option<String>,
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 
@@ -1390,10 +1416,12 @@ the API asks a caller to name them.
   pub struct Frame {
       #[db(primary_key)]
       #[db(pgtype = "uuid")]
+      #[db(sqlite_type = "text")]
       pub id: Uuid,
       #[db(flatten)]
       pub size: Size,
       #[db(pgtype = "text")]
+      #[db(sqlite_type = "text")]
       pub label: String,
   }
 

@@ -46,15 +46,18 @@ pub struct WidgetId(pub Uuid);
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub id: WidgetId,
 
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub tenant_id: TenantId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     pub name: String,
 }
@@ -269,10 +272,12 @@ fn rows_inside_the_session_tenant_are_allowed() {
 #[db(query_permission("gadget:custom_read"))]
 struct Gadget {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     widget_id: WidgetId,
 }
@@ -537,6 +542,7 @@ fn user(n: u128) -> UserId {
 #[db(table = "user_pref")]
 struct UserPref {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(write_guard, query_ops(eq, any))]
     user_id: UserId,
@@ -546,6 +552,7 @@ struct UserPref {
 #[db(table = "personal_note")]
 struct PersonalNote {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(write_guard, query_ops(eq, any))]
     tenant_id: TenantId,
@@ -557,8 +564,10 @@ struct PersonalNote {
 #[db(table = "unsupported_guard")]
 struct UnsupportedGuard {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     org_id: Uuid,
 }
 

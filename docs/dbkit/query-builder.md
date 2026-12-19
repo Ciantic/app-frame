@@ -386,25 +386,31 @@ The model they share:
 pub struct Order {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: OrderId,
 
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any, ilike))]
     pub status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte, lt, between))]
     pub total: i64,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     pub vip: bool,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(contains, overlaps, contains_all))]
     pub tags: Vec<String>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq))]
     pub deleted_at: Option<DateTime<Utc>>,
 }

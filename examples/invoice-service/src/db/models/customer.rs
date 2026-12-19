@@ -30,7 +30,9 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct CustomerId(#[garde(skip)] pub Uuid);
 
@@ -73,14 +75,17 @@ pub struct Customer {
     pub tenant_id: TenantId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 
     pub email: EmailAddress,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub address: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub business_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,16 +99,22 @@ pub struct Customer {
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }

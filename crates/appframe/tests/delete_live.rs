@@ -17,20 +17,25 @@ use uuid::Uuid;
 struct WidgetLive {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 
@@ -40,9 +45,11 @@ struct WidgetLive {
 struct NoteLive {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     body: String,
 }
 

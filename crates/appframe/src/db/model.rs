@@ -14,6 +14,10 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     /// The column default as DDL spells it, or `None` when the column has none.
     fn pg_default(&self) -> Option<&'static str>;
 
+    fn sqlite_type(&self) -> &'static str;
+
+    fn sqlite_default(&self) -> Option<&'static str>;
+
     /// Whether the column is nullable.
     fn nullable(&self) -> bool;
 
@@ -261,7 +265,7 @@ impl Identity {
 pub struct ColumnMeta {
     pub name: &'static str,
     pub pg_type: &'static str,
-    pub sqlite_type: Option<&'static str>,
+    pub sqlite_type: &'static str,
     pub pg_default: Option<&'static str>,
     pub sqlite_default: Option<&'static str>,
     pub nullable: bool,
@@ -409,7 +413,7 @@ impl Meta {
 pub trait DbType {
     /// Column type as DDL spells it: `uuid`, `text`, `varchar(255)`.
     const PG_TYPE: &'static str;
-    const SQLITE_TYPE: Option<&'static str> = None;
+    const SQLITE_TYPE: &'static str;
 
     /// Column default as DDL spells it, or `None` when the type has none.
     const PG_DEFAULT: Option<&'static str> = None;

@@ -30,7 +30,10 @@ db_model! {
             tax_amount: Money = inherit,
             total_amount: Money = virtual(
                 postgres: r#""net_amount" + "tax_amount""#,
-                sqlite: r#"printf('%.2f', cast("net_amount" as real) + cast("tax_amount" as real))"#,
+                sqlite: r#"printf('%s%d.%02d',
+                    iif((cast(replace("net_amount", '.', '') as integer) + cast(replace("tax_amount", '.', '') as integer)) < 0, '-', ''),
+                    abs((cast(replace("net_amount", '.', '') as integer) + cast(replace("tax_amount", '.', '') as integer))) / 100,
+                    abs((cast(replace("net_amount", '.', '') as integer) + cast(replace("tax_amount", '.', '') as integer))) % 100)"#,
             ),
             notes: Option<String> as postgres("text") and sqlite("text"),
             created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
@@ -98,17 +101,21 @@ db_model! {
             invoice_totals_update {
                 timing: after,
                 events: [update],
-                update_of: [number, customer_id, seller_id, language, issue_date, due_date, notes, deleted_at],
+                update_of: [number, customer_id, seller_id, language, issue_date, due_date, notes, deleted_at, version],
                 body: r#"
                     update "invoice"
-                    set "net_amount" = printf('%.2f', coalesce((
-                            select sum(cast("net_amount" as real)) from "invoice_row"
+                    set ("net_amount", "tax_amount") = (
+                        select case when max(abs(net), abs(tax), abs(net + tax)) >= 100000000000000
+                                    then raise(abort, 'invoice total overflow')
+                                    else printf('%s%d.%02d', iif(net < 0, '-', ''), abs(net) / 100, abs(net) % 100) end,
+                               printf('%s%d.%02d', iif(tax < 0, '-', ''), abs(tax) / 100, abs(tax) % 100)
+                        from (
+                            select coalesce(sum(cast(replace("net_amount", '.', '') as integer)), 0) as net,
+                                   coalesce(sum(cast(replace("tax_amount", '.', '') as integer)), 0) as tax
+                            from "invoice_row"
                             where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
-                        ), 0)),
-                        "tax_amount" = printf('%.2f', coalesce((
-                            select sum(cast("tax_amount" as real)) from "invoice_row"
-                            where "invoice_id" = new."id" and "tenant_id" = new."tenant_id"
-                        ), 0))
+                        )
+                    )
                     where "id" = new."id" and "tenant_id" = new."tenant_id";
                 "#,
             }

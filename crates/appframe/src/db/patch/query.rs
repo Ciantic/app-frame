@@ -421,7 +421,7 @@ pub(crate) fn render_single_entry<P: PatchRow>(
                     .columns
                     .iter()
                     .find(|c| c.name == spec.name)
-                    .and_then(crate::db::sqlite::ddl::column_default)
+                    .and_then(|column| column.sqlite_default)
                     .unwrap_or(SQLITE_NOW_EXPR),
             };
             sql.push_str(expression);

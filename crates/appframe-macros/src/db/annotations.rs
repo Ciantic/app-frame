@@ -281,9 +281,9 @@ pub enum Column {
         name: Ident,
         ty: Type,
         nullable: bool,
-        pg_type: PgType,
+        pg_type: ColumnType,
         /// Column default as DDL spells it, e.g. `now()`, `0`, `'{}'::jsonb`.
-        pg_default: PgDefault,
+        pg_default: ColumnDefault,
         /// Operators the column may be filtered with, in declaration order.
         query_ops: Vec<FilterOperator>,
         /// Whether the column may be ordered by, from `#[db(orderable)]`.
@@ -301,29 +301,29 @@ pub enum Column {
 
 /// Where a column type comes from.
 #[derive(Debug)]
-pub enum PgType {
-    /// Declared on the field with `#[db(pgtype = "...")]`.
-    Declared(String, Option<String>),
+pub enum ColumnType {
+    /// PostgreSQL and SQLite types declared on the field.
+    Declared(String, String),
     /// Taken from the field type's `appframe::db::DbType` implementation.
     Inherited,
 }
 
 /// Where a column default comes from.
 #[derive(Debug)]
-pub enum PgDefault {
-    /// Declared on the field with `#[db(pgdefault = "...")]`.
-    Declared(String, Option<syn::Expr>),
+pub enum ColumnDefault {
+    /// PostgreSQL and SQLite defaults declared on the field.
+    Declared(String, syn::Expr),
     /// The field declares no default by omitting `pgdefault`.
     None,
     /// Taken from the field type's `appframe::db::DbType` implementation with `#[db(pgdefault = inherit)]`.
     Inherited,
 }
 
-/// What the field's `pgdefault` annotation says, before a `PgDefault` is produced.
+/// What the field's `pgdefault` annotation says, before a `ColumnDefault` is produced.
 #[derive(Debug)]
 enum FieldDefault {
     Inherit,
-    Declared(String, Option<syn::Expr>),
+    Declared(String),
 }
 
 /// PostgreSQL identity column mode from `#[db(pg_identity = ...)]`.
@@ -340,6 +340,7 @@ struct FieldAnnotations {
     pg_type: Option<String>,
     sqlite_type: Option<String>,
     pg_default: Option<FieldDefault>,
+    sqlite_default: Option<syn::Expr>,
     query_ops: Vec<FilterOperator>,
     orderable: bool,
     foreign_key: Option<ForeignKeyAnnotation>,
@@ -478,16 +479,16 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(flatten)]` cannot be combined with a role",
                 ));
             }
-            if annotations.pg_type.is_some() {
+            if annotations.pg_type.is_some() || annotations.sqlite_type.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(flatten)]` cannot be combined with `pgtype`",
+                    "`#[db(flatten)]` cannot be combined with `pgtype` or `sqlite_type`",
                 ));
             }
-            if annotations.pg_default.is_some() {
+            if annotations.pg_default.is_some() || annotations.sqlite_default.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(flatten)]` cannot be combined with `pgdefault`",
+                    "`#[db(flatten)]` cannot be combined with `pgdefault` or `sqlite_default`",
                 ));
             }
             if !annotations.query_ops.is_empty() {
@@ -689,14 +690,28 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             roles.push((role, name.clone(), field.ty.clone()));
         }
 
-        let pg_type = match &annotations.pg_type {
-            Some(pg_type) => PgType::Declared(pg_type.clone(), annotations.sqlite_type.clone()),
-            None => PgType::Inherited,
+        let pg_type = match (annotations.pg_type, annotations.sqlite_type) {
+            (Some(pg), Some(sq)) => ColumnType::Declared(pg, sq),
+            (None, None) => ColumnType::Inherited,
+            _ => {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "declare both `pgtype` and `sqlite_type`",
+                ));
+                continue;
+            }
         };
-        let pg_default = match &annotations.pg_default {
-            Some(FieldDefault::Inherit) => PgDefault::Inherited,
-            Some(FieldDefault::Declared(pg, sq)) => PgDefault::Declared(pg.clone(), sq.clone()),
-            None => PgDefault::None,
+        let pg_default = match (annotations.pg_default, annotations.sqlite_default) {
+            (Some(FieldDefault::Inherit), None) => ColumnDefault::Inherited,
+            (Some(FieldDefault::Declared(pg)), Some(sq)) => ColumnDefault::Declared(pg, sq),
+            (None, None) => ColumnDefault::None,
+            _ => {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "declare both `pgdefault` and `sqlite_default` or inherit both defaults",
+                ));
+                continue;
+            }
         };
         validate_query_ops(
             &name,
@@ -969,7 +984,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
 #[derive(Debug)]
 pub struct TypeAnnotations {
     pub pg_type: String,
-    pub sqlite_type: Option<String>,
+    pub sqlite_type: String,
     pub pg_default: Option<String>,
     pub sqlite_default: Option<syn::Expr>,
 }
@@ -1003,7 +1018,7 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("pgtype") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().is_empty() {
+                if value.value().trim().is_empty() {
                     return Err(meta.error("`pgtype` must not be empty"));
                 }
                 if pg_type.replace(value.value()).is_some() {
@@ -1019,22 +1034,32 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
                 }
             } else if meta.path.is_ident("pgdefault") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().is_empty() {
+                if value.value().trim().is_empty() {
                     return Err(meta.error("`pgdefault` must not be empty"));
                 }
-                validate_builtin_default(&value)?;
+
                 if pg_default.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pgdefault`"));
                 }
+            } else if meta.path.is_ident("sqlite_default") {
+                if sqlite_default
+                    .replace(parse_sqlite_default(&meta)?)
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
             } else if meta.path.is_ident("default_sql") {
                 let (pg, sq) = parse_default_sql(&meta)?;
-                sqlite_default = Some(sq);
+                if sqlite_default.replace(sq).is_some() {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
                 if pg_default.replace(pg).is_some() {
                     return Err(meta.error("duplicate `pgdefault`"));
                 }
             } else {
                 return Err(meta.error(
-                    "unknown attribute; the struct accepts `pgtype`, `pgdefault` or `default_sql`",
+                    "unknown attribute; the struct accepts `pgtype`, `sqlite_type`, `pgdefault`, \
+                     `sqlite_default` or `default_sql`",
                 ));
             }
 
@@ -1053,10 +1078,19 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
         ));
     }
 
+    if sqlite_type.is_none() {
+        errors.push(syn::Error::new(input.span(), "missing `sqlite_type`"));
+    }
+    if pg_default.is_some() != sqlite_default.is_some() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "declare both `pgdefault` and `sqlite_default`",
+        ));
+    }
     combine(errors)?;
 
     Ok(TypeAnnotations {
-        sqlite_type,
+        sqlite_type: sqlite_type.unwrap(),
         pg_type: pg_type.expect("a missing `pgtype` is reported as an error"),
         pg_default,
         sqlite_default,
@@ -1081,7 +1115,7 @@ fn shape(
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("table") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().is_empty() {
+                if value.value().trim().is_empty() {
                     return Err(meta.error("`table` must not be empty"));
                 }
                 if shape.is_some() {
@@ -1217,7 +1251,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("pgtype") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().is_empty() {
+                if value.value().trim().is_empty() {
                     return Err(meta.error("`pgtype` must not be empty"));
                 }
                 if annotations.pg_type.replace(value.value()).is_some() {
@@ -1231,11 +1265,22 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 if annotations.sqlite_type.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `sqlite_type`"));
                 }
+            } else if meta.path.is_ident("sqlite_default") {
+                if annotations
+                    .sqlite_default
+                    .replace(parse_sqlite_default(&meta)?)
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
             } else if meta.path.is_ident("default_sql") {
                 let (pg, sq) = parse_default_sql(&meta)?;
+                if annotations.sqlite_default.replace(sq).is_some() {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
                 if annotations
                     .pg_default
-                    .replace(FieldDefault::Declared(pg, Some(sq)))
+                    .replace(FieldDefault::Declared(pg))
                     .is_some()
                 {
                     return Err(meta.error("duplicate `pgdefault`"));
@@ -1254,11 +1299,11 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 let input = meta.value()?;
                 if input.peek(LitStr) {
                     let value: LitStr = input.parse()?;
-                    if value.value().is_empty() {
+                    if value.value().trim().is_empty() {
                         return Err(meta.error("`pgdefault` must not be empty"));
                     }
-                    validate_builtin_default(&value)?;
-                    annotations.pg_default = Some(FieldDefault::Declared(value.value(), None));
+
+                    annotations.pg_default = Some(FieldDefault::Declared(value.value()));
                 } else {
                     let value: Ident = input.parse().map_err(|_| {
                         input.error("expected `inherit` or a string literal after `pgdefault =`")
@@ -1356,7 +1401,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 meta.parse_nested_meta(|option| {
                     if option.path.is_ident("table") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().is_empty() {
+                        if value.value().trim().is_empty() {
                             return Err(option.error("`table` must not be empty"));
                         }
                         if table.replace(value.value()).is_some() {
@@ -1364,7 +1409,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                         }
                     } else if option.path.is_ident("column") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().is_empty() {
+                        if value.value().trim().is_empty() {
                             return Err(option.error("`column` must not be empty"));
                         }
                         if column.replace(value.value()).is_some() {
@@ -1372,7 +1417,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                         }
                     } else if option.path.is_ident("scope") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().is_empty() {
+                        if value.value().trim().is_empty() {
                             return Err(option.error("`scope` must not be empty"));
                         }
                         if scope.replace(value.value()).is_some() {
@@ -1420,8 +1465,9 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 else {
                     return Err(meta.error(
                         "unknown attribute; expected `primary_key`, `version`, `created_at`, \
-                         `updated_at`, `write_guard`, `flatten`, `pgtype`, `pgdefault`, \
-                         `pg_identity`, `query_ops`, `orderable` or `pg_trigger`",
+                         `updated_at`, `write_guard`, `flatten`, `pgtype`, `sqlite_type`, \
+                         `pgdefault`, `sqlite_default`, `default_sql`, `pg_identity`, \
+                         `query_ops`, `orderable` or `pg_trigger`",
                     ));
                 };
 
@@ -1442,29 +1488,19 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
         }
     }
 
-    if annotations.sqlite_type.is_some() && annotations.pg_type.is_none() {
-        errors.push(syn::Error::new(
-            field.span(),
-            "`sqlite_type` requires `pgtype`",
-        ));
-    }
     annotations
 }
 
-fn validate_builtin_default(value: &LitStr) -> syn::Result<()> {
-    let literal = value.value();
-    let sql = literal.trim();
-    if matches!(
-        sql,
-        "uuidv7()" | "gen_random_uuid()" | "now()" | "current_timestamp" | "true" | "false"
-    ) || sql.parse::<i128>().is_ok()
-    {
-        return Ok(());
+fn parse_sqlite_default(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<syn::Expr> {
+    let sql: syn::Expr = meta.value()?.parse()?;
+    match &sql {
+        syn::Expr::Path(_) => Ok(sql),
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) if !s.value().trim().is_empty() => Ok(sql),
+        _ => Err(meta.error("expected a SQLite default string or constant")),
     }
-    Err(syn::Error::new(
-        value.span(),
-        "custom defaults require `default_sql(postgres = ..., sqlite = ...)`",
-    ))
 }
 
 fn parse_default_sql(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<(String, syn::Expr)> {
@@ -1477,15 +1513,7 @@ fn parse_default_sql(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<(Stri
                 return Err(option.error("expected one non-empty PostgreSQL default"));
             }
         } else if option.path.is_ident("sqlite") {
-            let sql: syn::Expr = option.value()?.parse()?;
-            match &sql {
-                syn::Expr::Path(_) => (),
-                syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(s),
-                    ..
-                }) if !s.value().trim().is_empty() => (),
-                _ => return Err(option.error("expected a SQLite default string or constant")),
-            }
+            let sql = parse_sqlite_default(&option)?;
             if sqlite.replace(sql).is_some() {
                 return Err(option.error("duplicate SQLite default"));
             }
@@ -2307,11 +2335,11 @@ pub fn underlying(ty: &Type) -> &Type {
 fn validate_query_ops(
     field: &Ident,
     query_ops: &[FilterOperator],
-    pg_type: &PgType,
+    pg_type: &ColumnType,
     nullable: bool,
     errors: &mut Vec<syn::Error>,
 ) {
-    let PgType::Declared(pg, _) = pg_type else {
+    let ColumnType::Declared(pg, _) = pg_type else {
         for &op in query_ops {
             if matches!(op, FilterOperator::IsNull | FilterOperator::IsNotNull) && !nullable {
                 errors.push(syn::Error::new(
@@ -2463,29 +2491,29 @@ mod tests {
     struct Scalar<'a> {
         name: &'a Ident,
         nullable: bool,
-        pg_type: &'a PgType,
-        pg_default: &'a PgDefault,
+        pg_type: &'a ColumnType,
+        pg_default: &'a ColumnDefault,
         query_ops: &'a [FilterOperator],
         orderable: bool,
     }
 
-    impl PgType {
+    impl ColumnType {
         /// The declared type, or `None` when inherited from the field type.
         fn declared(&self) -> Option<&str> {
             match self {
-                PgType::Declared(pg_type, _) => Some(pg_type),
-                PgType::Inherited => None,
+                ColumnType::Declared(pg_type, _) => Some(pg_type),
+                ColumnType::Inherited => None,
             }
         }
     }
 
-    impl PgDefault {
+    impl ColumnDefault {
         /// The field's own default: `Some(None)` for none declared, `None` when inherited from the type.
         fn declared(&self) -> Option<Option<&str>> {
             match self {
-                PgDefault::Declared(pg_default, _) => Some(Some(pg_default)),
-                PgDefault::None => Some(None),
-                PgDefault::Inherited => None,
+                ColumnDefault::Declared(pg_default, _) => Some(Some(pg_default)),
+                ColumnDefault::None => Some(None),
+                ColumnDefault::Inherited => None,
             }
         }
     }
@@ -2518,14 +2546,23 @@ mod tests {
         #[db(table = "email")]
         struct Email {
             #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+            #[db(sqlite_type = "text")]
+            #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
             id: EmailId,
             #[db(pgtype = "text")]
+            #[db(sqlite_type = "text")]
             subject: String,
             #[db(created_at, pgtype = "timestamptz", pgdefault = "now()")]
+            #[db(sqlite_type = "text")]
+            #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
             created_at: DateTime<Utc>,
             #[db(updated_at, pgtype = "timestamptz", pgdefault = "now()")]
+            #[db(sqlite_type = "text")]
+            #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
             updated_at: DateTime<Utc>,
             #[db(version, pgtype = "int8", pgdefault = "0")]
+            #[db(sqlite_type = "integer")]
+            #[db(sqlite_default = "0")]
             version: i64,
         }
     "#;
@@ -2570,12 +2607,16 @@ mod tests {
             #[db(table = "membership")]
             struct Membership {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 user_id: UserId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 team: String,
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 team_id: TeamId,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -2592,10 +2633,13 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 name: String,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 note: Option<String>,
             }
         "#,
@@ -2632,11 +2676,14 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(eq, neq, like, any))]
                 name: String,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(between))]
                 note: Option<String>,
             }
@@ -2667,8 +2714,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(
                     eq, neq, gt, gte, lt, lte, like, ilike, not_like, not_ilike, starts_with,
                     ends_with, not_starts_with, not_ends_with, any, not_any, contains,
@@ -2676,6 +2725,7 @@ mod tests {
                 ))]
                 name: Option<String>,
                 #[db(pgtype = "text[]")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(overlaps, not_overlaps, contains_all, not_contains_all))]
                 tags: Vec<String>,
             }
@@ -2725,19 +2775,19 @@ mod tests {
     fn rejects_invalid_query_ops_for_pgtype() {
         for (field, msg_part) in [
             (
-                r#"#[db(pgtype = "text[]", query_ops(any))] tags: Vec<String>"#,
+                r#"#[db(sqlite_type = "text", pgtype = "text[]", query_ops(any))] tags: Vec<String>"#,
                 "`any`/`not_any` cannot be used on an array column",
             ),
             (
-                r#"#[db(pgtype = "int8", query_ops(like))] total: i64"#,
+                r#"#[db(sqlite_type = "integer", pgtype = "int8", query_ops(like))] total: i64"#,
                 "pattern `query_ops` require a text column",
             ),
             (
-                r#"#[db(pgtype = "text", query_ops(overlaps))] name: String"#,
+                r#"#[db(sqlite_type = "text", pgtype = "text", query_ops(overlaps))] name: String"#,
                 "array `query_ops` (`overlaps`/`contains_all`) require an array column",
             ),
             (
-                r#"#[db(pgtype = "text", query_ops(is_null))] name: String"#,
+                r#"#[db(sqlite_type = "text", pgtype = "text", query_ops(is_null))] name: String"#,
                 "nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column",
             ),
         ] {
@@ -2746,6 +2796,7 @@ mod tests {
                 #[db(table = "widget")]
                 struct Widget {{
                     #[db(primary_key, pgtype = "uuid")]
+                    #[db(sqlite_type = "text")]
                     id: WidgetId,
                     {field},
                 }}
@@ -2764,11 +2815,14 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(orderable)]
                 name: String,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 note: Option<String>,
             }
         "#,
@@ -2787,8 +2841,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text", orderable, orderable)]
+                #[db(sqlite_type = "text")]
                 name: String,
             }
         "#,
@@ -2804,8 +2860,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(eq, eq))]
                 name: String,
             }
@@ -2822,8 +2880,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops())]
                 name: String,
             }
@@ -2840,8 +2900,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 #[db(query_ops(eq, approximately))]
                 name: String,
             }
@@ -2858,6 +2920,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -2875,6 +2938,7 @@ mod tests {
             r#"
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -2904,8 +2968,10 @@ mod tests {
             #[db(fragment)]
             struct Address {
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 street: String,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 city: Option<String>,
             }
         "#,
@@ -2926,8 +2992,10 @@ mod tests {
             #[db(subquery(postgres = "SELECT id, name FROM widget", sqlite = "SELECT id, name FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 name: String,
             }
         "#,
@@ -2951,7 +3019,7 @@ mod tests {
         let missing = error(
             r#"
             #[db(subquery(postgres = "SELECT 1 AS id"))]
-            struct Entry { #[db(pgtype = "int8")] id: i64 }
+            struct Entry { #[db(sqlite_type = "integer", pgtype = "int8")] id: i64 }
         "#,
         );
         assert!(missing.contains("requires both"), "{missing}");
@@ -2959,17 +3027,17 @@ mod tests {
             r#"
             #[db(table = "entry")]
             #[db(pg_trigger(name = "touch", timing = before, events(insert), body = "begin return new; end;"))]
-            struct Entry { #[db(primary_key, pgtype = "int8")] id: i64 }
+            struct Entry { #[db(sqlite_type = "integer", primary_key, pgtype = "int8")] id: i64 }
         "#,
         );
         assert!(single.contains("missing SQLite trigger SQL"), "{single}");
         let custom = error(
             r#"
             #[db(table = "entry")]
-            struct Entry { #[db(primary_key, pgtype = "int8", pgdefault = "custom()")] id: i64 }
+            struct Entry { #[db(sqlite_type = "integer", primary_key, pgtype = "int8", pgdefault = "custom()")] id: i64 }
         "#,
         );
-        assert!(custom.contains("default_sql"), "{custom}");
+        assert!(custom.contains("sqlite_default"), "{custom}");
     }
 
     #[test]
@@ -2979,6 +3047,7 @@ mod tests {
             #[db(subquery(postgres = "  ", sqlite = "  "))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -2997,6 +3066,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget;", sqlite = "SELECT id FROM widget;"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3016,6 +3086,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3034,6 +3105,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3052,8 +3124,10 @@ mod tests {
             #[db(subquery(postgres = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id", sqlite = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id"))]
             struct WidgetSummary {
                 #[db(write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 tenant_id: TenantId,
                 #[db(pgtype = "bigint")]
+                #[db(sqlite_type = "integer")]
                 total: i64,
             }
         "#,
@@ -3070,10 +3144,12 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(flatten)]
                 address: Address,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 note: Option<String>,
             }
         "#,
@@ -3092,6 +3168,7 @@ mod tests {
             #[db(fragment)]
             struct Widget {
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 note: String,
             }
         "#,
@@ -3110,6 +3187,7 @@ mod tests {
             #[db(fragment)]
             struct Audit {
                 #[db(created_at, pgtype = "timestamptz")]
+                #[db(sqlite_type = "text")]
                 created_at: DateTime<Utc>,
             }
         "#,
@@ -3128,8 +3206,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(flatten, pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 address: Address,
             }
         "#,
@@ -3148,6 +3228,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(flatten, orderable)]
                 address: Address,
@@ -3168,6 +3249,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(flatten)]
                 address: Option<Address>,
@@ -3206,8 +3288,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget<T> {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "jsonb")]
+                #[db(sqlite_type = "text")]
                 payload: T,
             }
         "#,
@@ -3226,6 +3310,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -3248,10 +3333,14 @@ mod tests {
                 #[db(pgdefault = inherit)]
                 inherited_default: WidgetId,
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 own_type: WidgetId,
                 #[db(pgtype = "uuid", pgdefault = "gen_random_uuid()")]
+                #[db(sqlite_type = "text")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
                 own_type_and_default: WidgetId,
                 #[db(pgtype = "uuid", pgdefault = inherit)]
+                #[db(sqlite_type = "text")]
                 own_type_and_inherited_default: WidgetId,
             }
         "#,
@@ -3301,6 +3390,8 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", pgtype = "text")]
+                #[db(sqlite_type = "text")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3316,6 +3407,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", pgdefault = "")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3334,7 +3426,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+                #[db(sqlite_type = "text")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
                 #[db(pgdefault = "gen_random_uuid()")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
                 id: WidgetId,
             }
         "#,
@@ -3350,6 +3445,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 #[db(pgdefault)]
                 id: WidgetId,
             }
@@ -3369,6 +3465,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", pgdefault = none)]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
             }
         "#,
@@ -3387,10 +3484,13 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 other_version: i64,
             }
         "#,
@@ -3406,9 +3506,11 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 #[db(primary_key)]
                 id: WidgetId,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -3424,10 +3526,13 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(pgtype = "timestamptz", created)]
+                #[db(sqlite_type = "text")]
                 created_at: DateTime<Utc>,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -3443,10 +3548,13 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(created_at, pgtype = "timestamptz")]
+                #[db(sqlite_type = "text")]
                 created_at: Option<DateTime<Utc>>,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -3462,8 +3570,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Option<WidgetId>,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 version: i64,
             }
         "#,
@@ -3482,8 +3592,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(version, pgtype = "int4")]
+                #[db(sqlite_type = "integer")]
                 version: i32,
             }
         "#,
@@ -3499,6 +3611,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 id: i64,
             }
         "#,
@@ -3521,12 +3634,34 @@ mod tests {
     }
 
     #[test]
+    fn rejects_one_sided_storage() {
+        for attrs in [
+            r#"pgtype = "text""#,
+            r#"sqlite_type = "text""#,
+            r#"pgtype = "text", sqlite_type = "text", pgdefault = "0""#,
+            r#"pgtype = "text", sqlite_type = "text", sqlite_default = "0""#,
+        ] {
+            let field = error(&format!(
+                r#"#[db(table = "items")] struct Item {{ #[db(primary_key, {attrs})] id: String }}"#
+            ));
+            assert!(field.contains("declare both"), "{field}");
+            let ty = parse_type_error(&format!("#[db({attrs})] struct ItemId(String);"));
+            assert!(
+                ty.contains("missing") || ty.contains("declare both"),
+                "{ty}"
+            );
+        }
+    }
+
+    #[test]
     fn reads_type_annotations() {
         let annotations = parse_type(
             &syn::parse_str::<DeriveInput>(
                 r#"
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 #[db(pgdefault = "uuidv7()")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
                 struct WidgetId(uuid::Uuid);
             "#,
             )
@@ -3557,7 +3692,8 @@ mod tests {
         let message = parse_type_error(
             r#"
             #[db(pgtype = "uuid")]
-            struct WidgetId(#[db(pgtype = "text")] uuid::Uuid);
+            #[db(sqlite_type = "text")]
+            struct WidgetId(#[db(sqlite_type = "text", pgtype = "text")] uuid::Uuid);
         "#,
         );
 
@@ -3577,7 +3713,10 @@ mod tests {
         );
 
         assert!(
-            message.contains("the struct accepts `pgtype`, `pgdefault` or `default_sql`"),
+            message.contains(
+                "the struct accepts `pgtype`, `sqlite_type`, `pgdefault`, `sqlite_default` or \
+                 `default_sql`"
+            ),
             "{message}"
         );
     }
@@ -3589,12 +3728,16 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 tenant_id: TenantId,
                 #[db(write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 user_id: UserId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 name: String,
             }
         "#,
@@ -3611,8 +3754,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 tenant_id: TenantId,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 name: String,
             }
         "#,
@@ -3630,8 +3775,11 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(write_guard, pgtype = "uuid", pgdefault = "uuidv7()")]
+                #[db(sqlite_type = "text")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
                 tenant_id: TenantId,
             }
         "#,
@@ -3650,8 +3798,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: WidgetId,
                 #[db(write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 tenant_id: Option<TenantId>,
             }
         "#,
@@ -3670,8 +3820,10 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pgtype = "uuid", foreign_key(table = "other", column = "id", scope = "missing"))]
+                #[db(sqlite_type = "text")]
                 other_id: Uuid,
             }
         "#,
@@ -3691,6 +3843,7 @@ mod tests {
             #[db(pg_trigger = "fragment_trigger")]
             struct Address {
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 street: String,
             }
         "#,
@@ -3709,6 +3862,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", generated(postgres = "1", sqlite = "1"))]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,
@@ -3727,6 +3881,7 @@ mod tests {
             #[db(table = "widget")]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid", unique)]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,
@@ -3746,6 +3901,7 @@ mod tests {
             #[db(unique(columns = [id, missing]))]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,
@@ -3765,6 +3921,7 @@ mod tests {
             #[db(sqlite_trigger(name = "invoice_totals", timing = after, events(insert, update), body = "select 1;"))]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(
                     name = "invoice_totals",
@@ -3809,6 +3966,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(name = "invoice_row_totals", on = "invoice_row"))]
                 net_amount: i64,
@@ -3842,6 +4000,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(
                     name = "invoice_totals",
@@ -3874,6 +4033,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(name = "invoice_totals", timing = before))]
                 net_amount: i64,
@@ -3894,6 +4054,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(
                     name = "invoice_totals",
@@ -3916,6 +4077,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pg_trigger(
                     name = "invoice_truncate",
@@ -3943,10 +4105,13 @@ mod tests {
             #[db(index(columns = [tenant_id, name], name = "widget_tenant_name_idx"))]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 tenant_id: Uuid,
                 #[db(pgtype = "text")]
+                #[db(sqlite_type = "text")]
                 name: String,
             }
         "#,
@@ -3976,6 +4141,7 @@ mod tests {
             #[db(index(columns = [missing]))]
             struct Widget {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,
@@ -3994,6 +4160,7 @@ mod tests {
             #[db(table = "child")]
             struct Child {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(foreign_key(
                     table = "parent",
@@ -4019,6 +4186,7 @@ mod tests {
             #[db(table = "child")]
             struct Child {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(foreign_key(table = "parent", column = "id", on_delete = explode))]
                 parent_id: Uuid,
@@ -4039,6 +4207,7 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(generated(postgres = "1", sqlite = "1"))]
                 #[db(pg_trigger = "invoice_totals")]
@@ -4060,8 +4229,10 @@ mod tests {
             #[db(table = "invoice")]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
                 #[db(version, pgtype = "int8")]
+                #[db(sqlite_type = "integer")]
                 #[db(pg_trigger = "invoice_totals")]
                 version: i64,
             }
@@ -4114,9 +4285,11 @@ mod tests {
             struct MeasurementPoint {
                 #[db(primary_key)]
                 #[db(pgtype = "bigint")]
+                #[db(sqlite_type = "integer")]
                 #[db(pg_identity = by_default)]
                 id: i64,
                 #[db(pgtype = "bigint")]
+                #[db(sqlite_type = "integer")]
                 #[db(pg_identity = always)]
                 seq: i64,
             }
@@ -4151,6 +4324,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint", pg_identity)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
@@ -4161,6 +4335,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint", pg_identity = never)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
@@ -4171,6 +4346,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint", pg_identity = always, pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
@@ -4181,6 +4357,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint")]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                     #[db(flatten, pg_identity = always)]
                     extra: Extra,
@@ -4193,6 +4370,7 @@ mod tests {
                 #[db(fragment)]
                 struct F {
                     #[db(pgtype = "bigint", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
@@ -4203,6 +4381,7 @@ mod tests {
                 #[db(subquery(postgres = "select 1 as id", sqlite = "select 1 as id"))]
                 struct S {
                     #[db(pgtype = "bigint", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
@@ -4213,6 +4392,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     id: Option<i64>,
                 }
                 "#,
@@ -4223,6 +4403,8 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint", pgdefault = "1", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
+                    #[db(sqlite_default = "1")]
                     id: i64,
                 }
                 "#,
@@ -4233,8 +4415,10 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint")]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                     #[db(pgtype = "bigint", generated(postgres = "1", sqlite = "1"), pg_identity = always)]
+                    #[db(sqlite_type = "integer")]
                     v: i64,
                 }
                 "#,
@@ -4245,8 +4429,10 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint")]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                     #[db(pgtype = "bigint", pg_trigger = "fill_seq", pg_identity = always)]
+                    #[db(sqlite_type = "integer")]
                     seq: i64,
                 }
                 "#,
@@ -4257,8 +4443,10 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, pgtype = "bigint")]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                     #[db(version, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     version: i64,
                 }
                 "#,
@@ -4269,6 +4457,7 @@ mod tests {
                 #[db(table = "t")]
                 struct T {
                     #[db(primary_key, write_guard, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,

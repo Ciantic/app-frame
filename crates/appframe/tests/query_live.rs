@@ -20,28 +20,35 @@ use uuid::Uuid;
 #[db(table = "orders_live")]
 struct OrderLive {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any, not_any, ilike))]
     #[db(orderable)]
     status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq, gte, lt, between))]
     #[db(orderable)]
     total: i64,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     vip: bool,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(contains, overlaps, contains_all, not_contains))]
     tags: Vec<String>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq))]
     deleted_at: Option<DateTime<Utc>>,
 }
@@ -54,11 +61,13 @@ struct OrderLive {
 ))]
 struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     #[db(orderable)]
     status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte))]
     #[db(orderable)]
     total: i64,
@@ -620,14 +629,17 @@ async fn the_query_takes_a_transaction() {
 #[db(table = "customers_live")]
 struct CustomerLive {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     name: String,
 }
@@ -637,17 +649,21 @@ struct CustomerLive {
 #[db(table = "invoices_live")]
 struct InvoiceLive {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     customer_id: Option<Uuid>,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(orderable)]
     number: String,
 }
@@ -657,21 +673,26 @@ struct InvoiceLive {
 #[db(table = "invoice_items_live")]
 struct InvoiceItemLive {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     invoice_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, starts_with))]
     description: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(orderable)]
     amount: i64,
 }

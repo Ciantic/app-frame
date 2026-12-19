@@ -113,7 +113,7 @@ fn build_sqlite_update<P: MergeRow>(
                 .columns
                 .iter()
                 .find(|c| c.name == spec.name)
-                .and_then(super::ddl::column_default)
+                .and_then(|column| column.sqlite_default)
                 .unwrap_or(SQLITE_NOW_EXPR);
             set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
         }

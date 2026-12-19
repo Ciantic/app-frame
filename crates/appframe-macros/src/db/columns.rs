@@ -27,6 +27,8 @@ pub(crate) fn expand(
     let mut variants = Vec::new();
     let mut names = Vec::new();
     let mut types = Vec::new();
+    let mut sqlite_types = Vec::new();
+    let mut sqlite_defaults = Vec::new();
     let mut defaults = Vec::new();
     let mut nullability = Vec::new();
     let mut generated = Vec::new();
@@ -61,21 +63,8 @@ pub(crate) fn expand(
                 let literal = column_name(field);
                 let ty = annotations::underlying(ty);
                 let declared = query_ops;
-                let pg_type = match pg_type {
-                    annotations::PgType::Declared(pg_type, _) => quote!(#pg_type),
-                    annotations::PgType::Inherited => {
-                        quote!(<#ty as ::appframe::db::DbType>::PG_TYPE)
-                    }
-                };
-                let pg_default = match pg_default {
-                    annotations::PgDefault::Declared(default, _) => {
-                        quote!(::core::option::Option::Some(#default))
-                    }
-                    annotations::PgDefault::None => quote!(::core::option::Option::None),
-                    annotations::PgDefault::Inherited => {
-                        quote!(<#ty as ::appframe::db::DbType>::PG_DEFAULT)
-                    }
-                };
+                let [pg_type, sqlite_type, pg_default, sqlite_default] =
+                    super::storage_tokens(ty, pg_type, pg_default);
                 let query_ops: Vec<TokenStream> = query_ops
                     .iter()
                     .map(|operator| {
@@ -115,6 +104,8 @@ pub(crate) fn expand(
                 variants.push(quote!(#variant));
                 names.push(quote!(Self::#variant => #literal));
                 literals.push(quote!(#literal => ::core::option::Option::Some(Self::#variant)));
+                sqlite_types.push(quote!(Self::#variant => #sqlite_type));
+                sqlite_defaults.push(quote!(Self::#variant => #sqlite_default));
                 types.push(quote!(Self::#variant => #pg_type));
                 defaults.push(quote!(Self::#variant => #pg_default));
                 nullability.push(quote!(Self::#variant => #nullable));
@@ -247,6 +238,12 @@ pub(crate) fn expand(
 
                 variants.push(quote!(#variant(#ty)));
                 names.push(quote!(Self::#variant(inner) => ::appframe::db::Column::name(inner)));
+                sqlite_types.push(
+                    quote!(Self::#variant(inner) => ::appframe::db::Column::sqlite_type(inner)),
+                );
+                sqlite_defaults.push(
+                    quote!(Self::#variant(inner) => ::appframe::db::Column::sqlite_default(inner)),
+                );
                 types.push(quote!(Self::#variant(inner) => ::appframe::db::Column::pg_type(inner)));
                 defaults.push(
                     quote!(Self::#variant(inner) => ::appframe::db::Column::pg_default(inner)),
@@ -393,6 +390,20 @@ pub(crate) fn expand(
                 }
             }
 
+
+            pub fn sqlite_type(self) -> &'static str {
+                match self {
+                    #(#sqlite_types),*
+                }
+            }
+
+
+            pub fn sqlite_default(self) -> ::core::option::Option<&'static str> {
+                match self {
+                    #(#sqlite_defaults),*
+                }
+            }
+
             #[doc = #nullable_doc]
             pub fn nullable(self) -> bool {
                 match self {
@@ -462,6 +473,14 @@ pub(crate) fn expand(
 
             fn pg_default(self) -> ::core::option::Option<&'static str> {
                 #columns::pg_default(self)
+            }
+
+            fn sqlite_type(self) -> &'static str {
+                #columns::sqlite_type(self)
+            }
+
+            fn sqlite_default(self) -> ::core::option::Option<&'static str> {
+                #columns::sqlite_default(self)
             }
 
             fn nullable(self) -> bool {

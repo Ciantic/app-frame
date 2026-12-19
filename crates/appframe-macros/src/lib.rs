@@ -41,7 +41,7 @@ pub fn derive_db_codec(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Records a value type's `pgtype` and optional `pgdefault` in `impl appframe::db::DbType`.
+/// Records PostgreSQL and SQLite types and optional defaults in `impl appframe::db::DbType`.
 #[proc_macro_derive(DbType, attributes(db))]
 pub fn derive_db_type(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

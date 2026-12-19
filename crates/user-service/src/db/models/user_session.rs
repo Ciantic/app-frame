@@ -25,7 +25,9 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 pub struct UserSessionId(#[garde(skip)] pub Uuid);
 
@@ -41,30 +43,39 @@ pub struct UserSession {
     pub user_id: UserId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     #[db(unique)]
     pub token_hash: SessionToken,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub expires_at: DateTime<Utc>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<DateTime<Utc>>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 

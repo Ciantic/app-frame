@@ -19,6 +19,7 @@ use serde::Serialize;
     DbType,
 )]
 #[db(pgtype = "numeric(12,3)")]
+#[db(sqlite_type = "decimal_text")]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct Quantity(#[garde(skip)] pub Decimal);

@@ -20,14 +20,23 @@ use uuid::Uuid;
 #[expect(dead_code, reason = "fields exist to derive table metadata")]
 struct SqliteItem {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(unique)]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    #[db(generated(postgres = "lower(name)", sqlite = "coalesce(lower(name), 'a, b')"))]
+    normalized: String,
 }
 
 #[tokio::test]
@@ -42,6 +51,21 @@ async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
         .await
         .unwrap();
     assert!(problems.is_empty(), "{problems:?}");
+
+    let altered = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    altered
+        .execute_raw(
+            &sql.replace("'touched'", "'TOUCHED'")
+                .replace("'a, b'", "'a,  b'"),
+        )
+        .await
+        .unwrap();
+    let changes = appframe::db::sqlite::schema::check_live_schema_against_models(&altered, &models)
+        .await
+        .unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.iter().any(|p| p.contains("sq_item_touch")));
+    assert!(changes.iter().any(|p| p.contains("normalized")));
 
     let drifted = appframe::db::Db::connect_sqlite_memory().await.unwrap();
     drifted

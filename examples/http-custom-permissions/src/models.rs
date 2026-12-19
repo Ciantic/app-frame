@@ -22,6 +22,7 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[sqlx(transparent)]
 pub struct EstateId(#[garde(skip)] pub Uuid);
 
@@ -39,6 +40,7 @@ pub struct EstateId(#[garde(skip)] pub Uuid);
     DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[sqlx(transparent)]
 pub struct BuildingId(#[garde(skip)] pub Uuid);
 
@@ -58,10 +60,12 @@ pub struct BuildingId(#[garde(skip)] pub Uuid);
 pub struct Estate {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub id: EstateId,
 
     #[db(pgtype = "varchar")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 }
 
@@ -81,14 +85,17 @@ pub struct Estate {
 pub struct Building {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     pub id: BuildingId,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     #[db(foreign_key(table = "estate", column = "id"))]
     pub estate_id: EstateId,
 
     #[db(pgtype = "varchar")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 }

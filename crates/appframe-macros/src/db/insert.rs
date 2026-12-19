@@ -2,7 +2,7 @@
 
 use super::annotations;
 use super::annotations::Column;
-use super::annotations::PgDefault;
+use super::annotations::ColumnDefault;
 use proc_macro2::TokenStream;
 use quote::format_ident;
 use quote::quote;
@@ -118,8 +118,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.updated_at.as_ref() == Some(field)
                     || annotations.write_guards.contains(field);
                 let optional = match pg_default {
-                    PgDefault::Declared(_, _) | PgDefault::Inherited => true,
-                    PgDefault::None => *nullable || identity.is_some(),
+                    ColumnDefault::Declared(_, _) | ColumnDefault::Inherited => true,
+                    ColumnDefault::None => *nullable || identity.is_some(),
                 };
                 if annotations.version.as_ref() == Some(field) && optional {
                     to_insert_fields.push(quote!(#field: ::core::option::Option::None));
@@ -182,7 +182,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         }
                     });
 
-                    if matches!(pg_default, PgDefault::Inherited)
+                    if matches!(pg_default, ColumnDefault::Inherited)
                         && !*nullable
                         && input.generics.params.is_empty()
                     {
@@ -194,7 +194,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         let message = syn::LitStr::new(&message, field.span());
                         assertions.push(quote! {
                             const _: () = assert!(
-                                <#inner as ::appframe::db::DbType>::PG_DEFAULT.is_some(),
+                                <#inner as ::appframe::db::DbType>::PG_DEFAULT.is_some() && <#inner as ::appframe::db::DbType>::SQLITE_DEFAULT.is_some(),
                                 #message
                             );
                         });
@@ -442,6 +442,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,

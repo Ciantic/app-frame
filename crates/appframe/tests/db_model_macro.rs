@@ -32,7 +32,9 @@ use uuid::Uuid;
     DbType,
 )]
 #[db(pgtype = "numeric(10,2)")]
+#[db(sqlite_type = "decimal_text")]
 #[db(pgdefault = "0")]
+#[db(sqlite_default = "0")]
 #[sqlx(transparent)]
 pub struct Amount(#[garde(skip)] pub i64);
 
@@ -480,7 +482,7 @@ fn explicit_storage_applies_to_columns_and_inherited_defaults() {
     let tables = [EngineRecord::meta().into_table()];
     let label = &tables[0].columns[1];
     assert_eq!(label.pg_type, "varchar");
-    assert_eq!(label.sqlite_type, Some("varchar(20)"));
+    assert_eq!(label.sqlite_type, "varchar(20)");
     assert_eq!(label.pg_default, Some("'pg'"));
     assert_eq!(label.sqlite_default, Some("'sq'"));
     #[cfg(feature = "postgres")]

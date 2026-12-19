@@ -8,13 +8,16 @@ use uuid::Uuid;
 struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 
@@ -23,17 +26,21 @@ struct Widget {
 struct Translation {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     value: String,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     version: i64,
 }
 
@@ -42,9 +49,11 @@ struct Translation {
 struct AppendOnly {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: String,
 }
 

@@ -9,6 +9,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
 #[sqlx(transparent)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 struct OrderId(pub Uuid);
 
 #[derive(DbModel, DbQuery)]
@@ -19,21 +20,28 @@ struct Order {
     id: OrderId,
 
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     total: i64,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     vip: bool,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     tags: Vec<String>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     deleted_at: Option<DateTime<Utc>>,
 
     #[db(created_at, pgtype = "timestamptz", pgdefault = "now()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     created_at: DateTime<Utc>,
 }
 
@@ -94,9 +102,11 @@ fn a_selected_null_is_not_an_absent_column() {
 #[db(fragment)]
 struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     width: i32,
 
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     height: i32,
 }
 
@@ -105,12 +115,14 @@ struct Size {
 #[db(table = "frame")]
 struct Frame {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(flatten)]
     size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 }
 

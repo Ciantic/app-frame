@@ -17,7 +17,7 @@ use crate::db::query::RawLeaf;
 use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
 use crate::db::query::value::is_array;
-use crate::db::query::value::is_numeric;
+use crate::db::query::value::is_sqlite_decimal;
 use crate::db::query::value::is_text;
 use crate::schema::FilterOperator;
 use std::any::Any;
@@ -303,7 +303,7 @@ pub(crate) fn push_order_by(
             sql.push_str(", ");
         }
         let col = find_col(columns, &term.column);
-        if dialect.is_sqlite() && col.is_some_and(|c| is_numeric(c.pg_type())) {
+        if dialect.is_sqlite() && col.is_some_and(|c| is_sqlite_decimal(c.sqlite_type())) {
             sql.push_str("CAST(");
             push_identifier(sql, &term.column);
             sql.push_str(" AS TEXT) COLLATE appframe_decimal");
@@ -570,7 +570,7 @@ impl<'a> Renderer<'a> {
     }
 
     pub(crate) fn comparison_column(&mut self, col: &dyn ErasedColumn) {
-        if self.dialect.is_sqlite() && is_numeric(col.pg_type()) {
+        if self.dialect.is_sqlite() && is_sqlite_decimal(col.sqlite_type()) {
             self.sql.push_str("CAST(");
             self.column(col.name());
             self.sql.push_str(" AS TEXT) COLLATE appframe_decimal");

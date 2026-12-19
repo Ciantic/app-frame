@@ -2,7 +2,7 @@
 
 use super::annotations;
 use super::annotations::Column;
-use super::annotations::PgDefault;
+use super::annotations::ColumnDefault;
 use proc_macro2::TokenStream;
 use quote::format_ident;
 use quote::quote;
@@ -152,8 +152,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let inner = non_optional(ty);
         let underlying = annotations::underlying(ty);
         let pg_type_expr = match pg_type {
-            annotations::PgType::Declared(s, _) => quote!(#s),
-            annotations::PgType::Inherited => {
+            annotations::ColumnType::Declared(s, _) => quote!(#s),
+            annotations::ColumnType::Inherited => {
                 quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
             }
         };
@@ -300,9 +300,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let updated_at_default_sql = if is_updated_at {
             match pg_default {
-                PgDefault::Declared(s, _) => quote!(::core::option::Option::Some(#s)),
-                PgDefault::Inherited => quote!(<#underlying as ::appframe::db::DbType>::PG_DEFAULT),
-                PgDefault::None => quote!(::core::option::Option::None),
+                ColumnDefault::Declared(s, _) => quote!(::core::option::Option::Some(#s)),
+                ColumnDefault::Inherited => {
+                    quote!(<#underlying as ::appframe::db::DbType>::PG_DEFAULT)
+                }
+                ColumnDefault::None => quote!(::core::option::Option::None),
             }
         } else {
             quote!(::core::option::Option::None)
@@ -330,7 +332,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             });
         }
 
-        let is_pg_array = matches!(pg_type, annotations::PgType::Declared(s, _) if s.trim().ends_with("[]"))
+        let is_pg_array = matches!(pg_type, annotations::ColumnType::Declared(s, _) if s.trim().ends_with("[]"))
             || is_vec_type(inner);
 
         let bind_single_body = quote! {
@@ -854,6 +856,7 @@ mod tests {
             #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
                 id: Uuid,
             }
         "#,

@@ -212,3 +212,40 @@ async fn sqlite_computed_amounts_follow_row_writes() {
 async fn sqlite_deleting_an_invoice_cascades_its_rows() {
     check_cascade_delete(sqlite_database().await).await;
 }
+
+#[tokio::test]
+async fn both_dialects_round_half_cents_away_from_zero_and_sum_exactly() {
+    for db in [database().await, sqlite_database().await] {
+        let tenant = TenantId(Uuid::from_u128(10));
+        ensure_tenant(&db, tenant).await;
+        let id = Invoice::insert([InvoiceInsert::new(tenant)])
+            .execute(&db)
+            .await
+            .unwrap()[0]
+            .id;
+        for sign in [1, -1] {
+            let key = InvoiceRow::insert([InvoiceRowInsert::new(tenant, id)
+                .set_quantity(Quantity(Decimal::new(sign * 1005, 3)))
+                .set_unit_price(money(1, 0))
+                .set_tax_rate(TaxRate(Decimal::new(5, 1)))])
+            .execute(&db)
+            .await
+            .unwrap()[0]
+                .id;
+            let row = invoice_row(&db, key).await;
+            assert_eq!(row.net_amount, money(sign * 101, 2));
+            assert_eq!(row.tax_amount, money(sign * 51, 2));
+            assert_eq!(row.total_amount, money(sign * 152, 2));
+        }
+        assert_eq!(invoice(&db, id).await.total_amount, money(0, 2));
+        for price in [99_999_999_999_998, 1, -99_999_999_999_998, -2] {
+            InvoiceRow::insert([InvoiceRowInsert::new(tenant, id)
+                .set_quantity(Quantity(Decimal::ONE))
+                .set_unit_price(money(price, 2))])
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        assert_eq!(invoice(&db, id).await.total_amount, money(-1, 2));
+    }
+}

@@ -19,6 +19,7 @@ use serde::Serialize;
     DbType,
 )]
 #[db(pgtype = "numeric(5,4)")]
+#[db(sqlite_type = "decimal_text")]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct TaxRate(#[garde(skip)] pub Decimal);

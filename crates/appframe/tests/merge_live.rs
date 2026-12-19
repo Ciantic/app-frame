@@ -16,34 +16,45 @@ use uuid::Uuid;
 struct WidgetLive {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     tenant_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     tags: Vec<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     version: i64,
 }
 
@@ -52,13 +63,16 @@ struct WidgetLive {
 struct TranslationLive {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     value: String,
 }
 

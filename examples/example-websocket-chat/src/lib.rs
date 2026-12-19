@@ -35,18 +35,24 @@ const BROADCAST_CAPACITY: usize = 64;
 pub struct ChatMessage {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "uuidv7()")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     #[db(orderable)]
     pub id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub user: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub text: String,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     #[db(orderable)]
     pub sent_at: DateTime<Utc>,
 }

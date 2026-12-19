@@ -29,20 +29,25 @@ value, and set to `NULL`.
 pub struct User {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: UserId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub email: Email,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub email_verified_at: Option<DateTime<Utc>>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     pub version: i64,
 }
 

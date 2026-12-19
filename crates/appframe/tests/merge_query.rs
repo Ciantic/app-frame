@@ -44,34 +44,45 @@ pub struct TenantId(#[garde(skip)] pub Uuid);
 pub struct Widget {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
 
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub tenant_id: TenantId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: Option<String>,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     pub tags: Vec<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 
@@ -80,13 +91,16 @@ pub struct Widget {
 pub struct Translation {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub value: String,
 }
 

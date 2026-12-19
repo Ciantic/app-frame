@@ -24,17 +24,20 @@ WHERE i."deleted_at" IS NULL
 GROUP BY i."tenant_id", i."customer_id"
 "#,
     sqlite = r#"
-SELECT
-    i."tenant_id",
-    i."customer_id",
-    COUNT(*) AS "invoice_count",
-    printf('%.2f', COALESCE(SUM(CAST(i."net_amount" AS REAL)), 0)) AS "net_amount",
-    printf('%.2f', COALESCE(SUM(CAST(i."tax_amount" AS REAL)), 0)) AS "tax_amount",
-    printf('%.2f', COALESCE(SUM(CAST(i."total_amount" AS REAL)), 0)) AS "total_amount"
-FROM "invoice" i
-WHERE i."deleted_at" IS NULL
-    AND i."customer_id" IS NOT NULL
-GROUP BY i."tenant_id", i."customer_id"
+WITH totals AS (
+    SELECT i."tenant_id", i."customer_id", COUNT(*) AS "invoice_count",
+           SUM(CAST(REPLACE(i."net_amount", '.', '') AS INTEGER)) AS net,
+           SUM(CAST(REPLACE(i."tax_amount", '.', '') AS INTEGER)) AS tax,
+           SUM(CAST(REPLACE(i."total_amount", '.', '') AS INTEGER)) AS total
+    FROM "invoice" i
+    WHERE i."deleted_at" IS NULL AND i."customer_id" IS NOT NULL
+    GROUP BY i."tenant_id", i."customer_id"
+)
+SELECT "tenant_id", "customer_id", "invoice_count",
+       printf('%s%d.%02d', iif(net < 0, '-', ''), abs(net) / 100, abs(net) % 100) AS "net_amount",
+       printf('%s%d.%02d', iif(tax < 0, '-', ''), abs(tax) / 100, abs(tax) % 100) AS "tax_amount",
+       printf('%s%d.%02d', iif(total < 0, '-', ''), abs(total) / 100, abs(total) % 100) AS "total_amount"
+FROM totals
 "#
 ))]
 #[db(tiebreaker = [tenant_id, customer_id])]
@@ -55,6 +58,7 @@ pub struct CustomerInvoiceSummary {
     pub customer_id: CustomerId,
 
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq, gt, gte, lt, lte))]
     #[db(orderable)]
     pub invoice_count: i64,

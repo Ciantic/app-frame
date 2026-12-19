@@ -12,15 +12,24 @@ use uuid::Uuid;
 #[db(table = "widget")]
 struct Widget {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     id: Uuid,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq, like, any))]
     name: String,
     #[db(created_at, pgtype = "timestamptz", pgdefault = "now()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     created_at: DateTime<Utc>,
     #[db(updated_at, pgtype = "timestamptz", pgdefault = "now()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     updated_at: DateTime<Utc>,
     #[db(version, pgtype = "int8", pgdefault = "0")]
+    #[db(sqlite_type = "integer")]
+    #[db(sqlite_default = "0")]
     version: i64,
 }
 
@@ -28,8 +37,10 @@ struct Widget {
 #[db(table = "membership")]
 struct Membership {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     user_id: Uuid,
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     team_id: Uuid,
 }
 
@@ -38,10 +49,13 @@ struct Membership {
 #[db(table = "widget_log")]
 struct WidgetLog {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     message: String,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 }
 
@@ -55,12 +69,15 @@ struct WidgetLog {
 struct VipOrders {
     #[db(write_guard)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     tenant_id: Uuid,
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     status: String,
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     total: i64,
 }
 
@@ -69,8 +86,10 @@ struct VipOrders {
 #[db(fragment)]
 struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     width: i32,
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     height: i32,
 }
 
@@ -89,7 +108,9 @@ struct SizeRow {
 /// A value type that carries its column type and default.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
 struct GadgetId(Uuid);
 
@@ -106,6 +127,7 @@ struct Gadget {
     /// The type's default is not this column's default.
     parent_id: GadgetId,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
     #[db(pgdefault = inherit)]
     deleted_id: Option<GadgetId>,
@@ -115,10 +137,12 @@ struct Gadget {
 #[db(table = "frame")]
 struct Frame {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(flatten)]
     size: Size,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 }
 
@@ -133,12 +157,15 @@ struct Frame {
 )]
 struct Annotated {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     tenant_id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(foreign_key(
         table = "widget",
         column = "id",
@@ -148,10 +175,12 @@ struct Annotated {
     widget_id: Option<Uuid>,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(unique)]
     name: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(generated(postgres = "1", sqlite = "1"))]
     generated: i64,
 }
@@ -173,12 +202,15 @@ struct Annotated {
 )]
 struct Triggered {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_trigger(
         name = "triggered_total",
         on = "other",
@@ -192,6 +224,7 @@ struct Triggered {
     total: i64,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_trigger = "triggered_struct")]
     refilled: i64,
 }
@@ -205,6 +238,7 @@ struct Triggered {
 )]
 struct WrongFlatten {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(flatten)]
     widget: Widget,

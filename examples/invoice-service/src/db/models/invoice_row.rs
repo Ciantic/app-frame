@@ -93,64 +93,62 @@ db_model! {
         }
 
         sqlite_triggers: {
-            invoice_row_amounts_insert {
+            invoice_row_amounts {
                 timing: after,
-                events: [insert],
-                body: r#"
-                    update "invoice_row"
-                    set "net_amount" = printf('%.2f', round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2)),
-                        "tax_amount" = printf('%.2f', round(round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) * coalesce(cast(new."tax_rate" as real), 0), 2)),
-                        "total_amount" = printf('%.2f', round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) + round(round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) * coalesce(cast(new."tax_rate" as real), 0), 2))
-                    where "id" = new."id";
-                    update "invoice"
-                    set "net_amount" = printf('%.2f', coalesce((
-                            select sum(cast("net_amount" as real)) from "invoice_row"
-                            where "invoice_id" = new."invoice_id" and "tenant_id" = new."tenant_id"
-                        ), 0)),
-                        "tax_amount" = printf('%.2f', coalesce((
-                            select sum(cast("tax_amount" as real)) from "invoice_row"
-                            where "invoice_id" = new."invoice_id" and "tenant_id" = new."tenant_id"
-                        ), 0)),
-                        "updated_at" = (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
-                        "version" = "version" + 1
-                    where "id" = new."invoice_id" and "tenant_id" = new."tenant_id";
-                "#,
-            },
-            invoice_row_amounts_update {
-                timing: after,
-                events: [update],
+                events: [insert, update],
                 update_of: [quantity, unit_price, tax_rate, invoice_id, tenant_id],
                 body: r#"
                     update "invoice_row"
-                    set "net_amount" = printf('%.2f', round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2)),
-                        "tax_amount" = printf('%.2f', round(round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) * coalesce(cast(new."tax_rate" as real), 0), 2)),
-                        "total_amount" = printf('%.2f', round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) + round(round(coalesce(cast(new."quantity" as real), 0) * coalesce(cast(new."unit_price" as real), 0), 2) * coalesce(cast(new."tax_rate" as real), 0), 2))
+                    set ("net_amount", "tax_amount", "total_amount") = (
+                        with inputs(q, p, r) as (
+                            select coalesce(new."quantity", '0'), coalesce(new."unit_price", '0'), coalesce(new."tax_rate", '0')
+                        ), digits as (
+                            select
+                                cast(substr(replace(q, '.', '') || '0000', 1, instr(q || '.', '.') + 3) as integer) as q4,
+                                cast(substr(replace(p, '.', '') || '000', 1, instr(p || '.', '.') + 2) as integer) as p3,
+                                cast(substr(replace(r, '.', '') || '00000', 1, instr(r || '.', '.') + 4) as integer) as r5
+                            from inputs
+                        ), scaled as (
+                            select (q4 + sign(q4) * 5) / 10 as units,
+                                   (p3 + sign(p3) * 5) / 10 as price,
+                                   (r5 + sign(r5) * 5) / 10 as rate
+                            from digits
+                        ), products as (
+                            select case
+                                when abs(units) >= 1000000000000 then raise(abort, 'quantity overflow')
+                                when abs(price) >= 100000000000000 then raise(abort, 'unit price overflow')
+                                when abs(rate) >= 100000 then raise(abort, 'tax rate overflow')
+                                else units * price end as product, rate from scaled
+                        ), amounts as (
+                            select case when abs(product) >= 99999999999999500 then raise(abort, 'net amount overflow')
+                                        else (product + sign(product) * 500) / 1000 end as net, rate
+                            from products
+                        ), taxes as (
+                            select net, case
+                                when abs(net * rate) >= 999999999999995000 then raise(abort, 'tax amount overflow')
+                                else (net * rate + sign(net * rate) * 5000) / 10000 end as tax from amounts
+                        )
+                        select printf('%s%d.%02d', iif(net < 0, '-', ''), abs(net) / 100, abs(net) % 100),
+                               printf('%s%d.%02d', iif(tax < 0, '-', ''), abs(tax) / 100, abs(tax) % 100),
+                               case when abs(net + tax) >= 100000000000000 then raise(abort, 'total amount overflow')
+                                    else printf('%s%d.%02d', iif(net + tax < 0, '-', ''), abs(net + tax) / 100, abs(net + tax) % 100) end
+                        from taxes
+                    )
                     where "id" = new."id";
                     update "invoice"
-                    set "net_amount" = printf('%.2f', coalesce((
-                            select sum(cast("net_amount" as real)) from "invoice_row"
-                            where "invoice_id" = new."invoice_id" and "tenant_id" = new."tenant_id"
-                        ), 0)),
-                        "tax_amount" = printf('%.2f', coalesce((
-                            select sum(cast("tax_amount" as real)) from "invoice_row"
-                            where "invoice_id" = new."invoice_id" and "tenant_id" = new."tenant_id"
-                        ), 0)),
-                        "updated_at" = (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
-                        "version" = "version" + 1
+                    set "updated_at" = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'), "version" = "version" + 1
                     where "id" = new."invoice_id" and "tenant_id" = new."tenant_id";
+                "#,
+            },
+            invoice_row_totals_move {
+                timing: after,
+                events: [update],
+                update_of: [invoice_id, tenant_id],
+                condition: r#"old."invoice_id" != new."invoice_id" or old."tenant_id" != new."tenant_id""#,
+                body: r#"
                     update "invoice"
-                    set "net_amount" = printf('%.2f', coalesce((
-                            select sum(cast("net_amount" as real)) from "invoice_row"
-                            where "invoice_id" = old."invoice_id" and "tenant_id" = old."tenant_id"
-                        ), 0)),
-                        "tax_amount" = printf('%.2f', coalesce((
-                            select sum(cast("tax_amount" as real)) from "invoice_row"
-                            where "invoice_id" = old."invoice_id" and "tenant_id" = old."tenant_id"
-                        ), 0)),
-                        "updated_at" = (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
-                        "version" = "version" + 1
-                    where (old."invoice_id" != new."invoice_id" or old."tenant_id" != new."tenant_id")
-                      and "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
+                    set "updated_at" = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'), "version" = "version" + 1
+                    where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
                 "#,
             },
             invoice_row_totals_delete {
@@ -158,16 +156,7 @@ db_model! {
                 events: [delete],
                 body: r#"
                     update "invoice"
-                    set "net_amount" = printf('%.2f', coalesce((
-                            select sum(cast("net_amount" as real)) from "invoice_row"
-                            where "invoice_id" = old."invoice_id" and "tenant_id" = old."tenant_id"
-                        ), 0)),
-                        "tax_amount" = printf('%.2f', coalesce((
-                            select sum(cast("tax_amount" as real)) from "invoice_row"
-                            where "invoice_id" = old."invoice_id" and "tenant_id" = old."tenant_id"
-                        ), 0)),
-                        "updated_at" = (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
-                        "version" = "version" + 1
+                    set "updated_at" = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'), "version" = "version" + 1
                     where "id" = old."invoice_id" and "tenant_id" = old."tenant_id";
                 "#,
             },

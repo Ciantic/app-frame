@@ -21,6 +21,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, DbValue, DbType)]
 #[sqlx(transparent)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 struct OrderId(pub Uuid);
 
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
@@ -35,20 +36,24 @@ struct Order {
     id: OrderId,
 
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any, not_any, ilike))]
     #[db(orderable)]
     status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq, gte, lt, between))]
     #[db(orderable)]
     total: i64,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     vip: bool,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(
         contains,
         overlaps,
@@ -60,6 +65,7 @@ struct Order {
     tags: Vec<String>,
 
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, neq))]
     #[db(orderable)]
     deleted_at: Option<DateTime<Utc>>,
@@ -73,17 +79,21 @@ struct Order {
 #[db(table = "odd")]
 struct Odd {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(contains))]
     title: String,
 
     #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(contains))]
     tags: Vec<String>,
 
     #[db(pgtype = "numeric(10,2)")]
+    #[db(sqlite_type = "decimal_text")]
     #[db(query_ops(eq))]
     weight: f64,
 }
@@ -99,10 +109,12 @@ struct Odd {
 ))]
 struct VipOrder {
     #[db(pgtype = "varchar(20)")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     status: String,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte))]
     total: i64,
 }
@@ -1038,18 +1050,22 @@ fn text_contains_renders_escaped_like() {
 #[db(table = "reserved")]
 struct Reserved {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "bool")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     r#or: bool,
 
     // Columns whose names are also wrapper keys: the nesting tells them apart.
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(eq))]
     limit: i64,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     filters: String,
 }
@@ -1303,10 +1319,12 @@ fn a_leaf_checks_the_operand_arity() {
 #[db(fragment)]
 struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     #[db(query_ops(gte, lt))]
     width: i32,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     height_label: String,
 }
 
@@ -1318,12 +1336,14 @@ struct Size {
 #[db(table = "frame")]
 struct Frame {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(flatten)]
     size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 }
 
@@ -1429,14 +1449,17 @@ fn a_newtype_takes_a_borrow() {
 #[db(table = "accounts")]
 struct Account {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     id: Uuid,
 
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, any))]
     tenant_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq, starts_with, ends_with, not_starts_with, not_ends_with))]
     name: String,
 }
@@ -1445,18 +1468,22 @@ struct Account {
 #[db(table = "projects")]
 struct Project {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     tenant_id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     account_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     #[db(orderable)]
     title: String,
@@ -1466,14 +1493,17 @@ struct Project {
 #[db(table = "tasks")]
 struct Task {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(query_ops(eq))]
     project_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(orderable)]
     label: String,
 }
@@ -1619,9 +1649,11 @@ fn query_route_spec_collects_reachable_entities_by_bfs() {
 struct GraphAuthor {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     name: String,
 }
 
@@ -1637,12 +1669,15 @@ struct GraphAuthor {
 struct GraphBook {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     author_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     title: String,
 }
 

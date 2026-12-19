@@ -20,6 +20,7 @@ use serde::Serialize;
     DbType,
 )]
 #[db(pgtype = "date")]
+#[db(sqlite_type = "text")]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct Date(#[garde(skip)] pub NaiveDate);

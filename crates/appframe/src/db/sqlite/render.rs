@@ -7,7 +7,6 @@ use crate::db::RawLeaf;
 use crate::db::query::Error;
 use crate::db::query::render::Renderer;
 use crate::db::query::render::extract_text;
-use crate::db::query::value::is_array;
 use std::sync::Arc;
 
 /// Escapes `*`, `?`, and `[` for use in SQLite case-sensitive `GLOB`.
@@ -63,7 +62,7 @@ pub(crate) fn pattern(
         op,
         NotContains | NotStartsWith | NotEndsWith | NotLike | NotILike
     );
-    if is_array(col.pg_type()) {
+    if col.elem_schema().is_some() {
         if negated {
             r.sql.push_str("NOT ");
         }

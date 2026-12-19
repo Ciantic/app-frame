@@ -31,31 +31,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let literal = name.to_string();
                 let literal = literal.trim_start_matches("r#");
                 let ty = annotations::underlying(ty);
-                let sqlite_type = match pg_type {
-                    annotations::PgType::Declared(_, Some(sql)) => quote!(::core::option::Option::Some(#sql)),
-                    annotations::PgType::Inherited => quote!(<#ty as ::appframe::db::DbType>::SQLITE_TYPE),
-                    _ => quote!(::core::option::Option::None),
-                };
-                let pg_type = match pg_type {
-                    annotations::PgType::Declared(pg_type, _) => quote!(#pg_type),
-                    annotations::PgType::Inherited => {
-                        quote!(<#ty as ::appframe::db::DbType>::PG_TYPE)
-                    }
-                };
-                let sqlite_default = match pg_default {
-                    annotations::PgDefault::Declared(_, Some(sql)) => quote!(::core::option::Option::Some(#sql)),
-                    annotations::PgDefault::Inherited => quote!(<#ty as ::appframe::db::DbType>::SQLITE_DEFAULT),
-                    _ => quote!(::core::option::Option::None),
-                };
-                let pg_default = match pg_default {
-                    annotations::PgDefault::Declared(default, _) => {
-                        quote!(::core::option::Option::Some(#default))
-                    }
-                    annotations::PgDefault::None => quote!(::core::option::Option::None),
-                    annotations::PgDefault::Inherited => {
-                        quote!(<#ty as ::appframe::db::DbType>::PG_DEFAULT)
-                    }
-                };
+                let [pg_type, sqlite_type, pg_default, sqlite_default] = super::storage_tokens(ty, pg_type, pg_default);
                 let generated = match generated {
                     Some([pg, sq]) => quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })),
                     None => quote!(::core::option::Option::None),

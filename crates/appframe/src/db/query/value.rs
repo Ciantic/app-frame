@@ -132,13 +132,8 @@ pub(crate) fn is_text(pg_type: &str) -> bool {
         )
 }
 
-/// Whether a column type is fixed-point decimal (stored as `TEXT` on SQLite with decimal collation).
-pub(crate) fn is_numeric(pg_type: &str) -> bool {
-    !is_array(pg_type)
-        && matches!(
-            base_name(pg_type).to_ascii_lowercase().as_str(),
-            "numeric" | "decimal"
-        )
+pub(crate) fn is_sqlite_decimal(sqlite_type: &str) -> bool {
+    sqlite_type.trim().eq_ignore_ascii_case("decimal_text")
 }
 
 /// The JSON kind of a value, for an error that says what arrived.

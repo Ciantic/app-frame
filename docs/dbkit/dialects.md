@@ -32,13 +32,12 @@ db_model! {
 
 - A field with no `as` uses its Rust type's `DbType`. Use `= inherit` to take
   its defaults too.
-- Derive annotations use `#[db(pgtype = "timestamptz")]`,
-  `#[db(sqlite_type = "text")]` and
-  `#[db(default_sql(postgres = "now()", sqlite = SQLITE_NOW_EXPR))]`.
-  For derives without an explicit SQLite type, SQLite maps PostgreSQL integer
-  types and booleans to integer, floating-point types to real, bytea to blob
-  and other types to text. The built-in `pgdefault` shorthand supports integers,
-  booleans, `now()`, `current_timestamp`, `uuidv7()` and `gen_random_uuid()`.
+- Derives pair `#[db(pgtype = "timestamptz")]` with `#[db(sqlite_type = "text")]`.
+  Pair `#[db(pgdefault = "now()")]` with `#[db(sqlite_default = SQLITE_NOW_EXPR)]`.
+  Both types are required on a `DbType`. Fields can inherit both types by
+  omitting them and both defaults with `#[db(pgdefault = inherit)]`.
+- SQLite schema checks compare trigger definitions and generated expressions
+  token by token. Equivalent rewrites can still report drift.
 - Use `virtual(postgres: "...", sqlite: "...")` for generated expressions and
   `sql: { postgres: "...", sqlite: "..." }` for a subquery's row source.
 - Define triggers in separate `postgres_triggers` and `sqlite_triggers`
@@ -62,8 +61,9 @@ db_model! {
   for nested transactions. SQLite can reread a row inside the transaction
   because `RETURNING` precedes changes made by `AFTER` triggers.
 - PostgreSQL uses native arrays and decimals. SQLite uses JSON text for arrays,
-  UTC timestamp text, and a decimal collation for exact comparisons of stored
-  decimal strings. SQLite arithmetic such as `SUM` may still use floating point.
+  UTC timestamp text, and `decimal_text` for decimals. This SQLite type has text
+  affinity and selects the `appframe_decimal` collation. The invoice example
+  computes and sums integer cents, then formats the totals as decimal strings.
   Nullable ordering follows PostgreSQL defaults on both engines.
 - `Db::connect_sqlite` installs the decimal collation. When supplying a pool,
   pass its options through `appframe::db::sqlite::configure` before connecting.

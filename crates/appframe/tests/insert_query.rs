@@ -18,7 +18,9 @@ use uuid::Uuid;
     appframe::db::DbType,
 )]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
+#[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
@@ -51,24 +53,32 @@ pub struct Widget {
     pub id: WidgetId,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub name: Label,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: Option<String>,
 
     #[db(created_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub created_at: DateTime<Utc>,
 
     #[db(updated_at)]
     #[db(pgtype = "timestamptz")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "now()")]
+    #[db(sqlite_default = appframe::db::SQLITE_NOW_EXPR)]
     pub updated_at: DateTime<Utc>,
 
     #[db(version)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
     pub version: i64,
 }
 
@@ -77,6 +87,7 @@ pub struct Widget {
 pub struct InheritedRequired {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: WidgetId,
 }
 
@@ -85,9 +96,11 @@ pub struct InheritedRequired {
 pub struct AppendOnly {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: String,
 }
 
@@ -96,10 +109,13 @@ pub struct AppendOnly {
 pub struct AllDefaults {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(pgdefault = "uuidv7()")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     pub id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(default_sql(postgres = "'label'", sqlite = "'label'"))]
     pub label: String,
 }
@@ -109,14 +125,17 @@ pub struct AllDefaults {
 pub struct Translation {
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub lang: String,
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(default_sql(postgres = "'hello'", sqlite = "'hello'"))]
     pub key: String,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub value: String,
 }
 
@@ -124,9 +143,11 @@ pub struct Translation {
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     pub width: i32,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub note: Option<String>,
 }
 
@@ -135,12 +156,14 @@ pub struct Size {
 pub struct Frame {
     #[db(primary_key)]
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     pub id: Uuid,
 
     #[db(flatten)]
     pub size: Size,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     pub label: String,
 }
 

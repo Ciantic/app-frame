@@ -13,10 +13,14 @@ use uuid::Uuid;
 )]
 struct Widget {
     #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
+    #[db(sqlite_type = "text")]
+    #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
     id: Uuid,
     #[db(pgtype = "varchar(255)")]
+    #[db(sqlite_type = "text")]
     name: String,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: Option<String>,
 }
 
@@ -28,8 +32,10 @@ struct Widget {
 )]
 struct Broken {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(pgtype = "no_such_type")]
+    #[db(sqlite_type = "text")]
     name: String,
 }
 
@@ -43,6 +49,7 @@ struct BrokenDefault {
     #[db(
         primary_key,
         pgtype = "uuid",
+        sqlite_type = "text",
         default_sql(postgres = "no_such_function()", sqlite = "(randomblob(16))")
     )]
     id: Uuid,
@@ -56,15 +63,19 @@ struct BrokenDefault {
 )]
 struct Generated {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     net: i64,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     tax: i64,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(generated(postgres = "\"net\" + \"tax\"", sqlite = "\"net\" + \"tax\""))]
     total: i64,
 }
@@ -77,8 +88,10 @@ struct Generated {
 )]
 struct Size {
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     width: i32,
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     height: i32,
 }
 
@@ -90,10 +103,12 @@ struct Size {
 )]
 struct Frame {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(flatten)]
     size: Size,
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     label: String,
 }
 
@@ -105,6 +120,7 @@ struct Frame {
 )]
 struct Left {
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: String,
 }
 
@@ -116,6 +132,7 @@ struct Left {
 )]
 struct Right {
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     note: String,
 }
 
@@ -127,6 +144,7 @@ struct Right {
 )]
 struct Duplicated {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
     #[db(flatten)]
     left: Left,
@@ -152,9 +170,11 @@ end;"#
 )]
 struct Conditional {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     value: i64,
 }
 
@@ -176,9 +196,11 @@ end;"#
 )]
 struct InvalidConditional {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     value: i64,
 }
 
@@ -190,6 +212,7 @@ struct InvalidConditional {
 )]
 struct Source {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 }
 
@@ -205,9 +228,11 @@ struct Source {
 )]
 struct Target {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "int8")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_trigger(
         name = "source_writes_target",
         on = "source",
@@ -231,12 +256,15 @@ end;"#
 )]
 struct Parent {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     tenant_id: Uuid,
 
     #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
     #[db(unique)]
     name: String,
 }
@@ -258,12 +286,15 @@ end;"#
 )]
 struct Child {
     #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     tenant_id: Uuid,
 
     #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
     #[db(foreign_key(
         table = "parent",
         column = "id",
@@ -509,10 +540,12 @@ async fn reports_an_ordinary_column_as_generated() {
 struct IdentityItem {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = by_default)]
     id: i64,
 
     #[db(pgtype = "int4")]
+    #[db(sqlite_type = "integer")]
     #[db(pg_identity = always)]
     seq: i32,
 }

@@ -98,6 +98,7 @@ A table that belongs to a tenant marks its ownership column with a dbkit role:
 ```rust
 #[db(tenant)]
 #[db(pgtype = "uuid")]
+#[db(sqlite_type = "text")]
 pub tenant_id: TenantId,
 ```
 
