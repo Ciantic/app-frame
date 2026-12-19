@@ -3,13 +3,13 @@
 use crate::db::Cardinality;
 use crate::db::Column;
 use crate::db::Db;
+use crate::db::Dialect;
 use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SelectRow;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
-use crate::db::codec::Dialect;
 use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
 use crate::db::query::Combinator;
@@ -320,7 +320,7 @@ pub fn render_child_batch_plan(
     }
 
     let mut source_sql = String::new();
-    push_source(meta, &mut source_sql)?;
+    push_source(meta, dialect, &mut source_sql)?;
 
     let sql = if !is_many {
         format!("SELECT {select_sql} FROM {source_sql}{where_sql}")

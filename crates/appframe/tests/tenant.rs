@@ -120,6 +120,7 @@ fn insert_carries_the_write_guard() {
     assert!(insert.write_guard("tenant_id").is_some());
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn patch_with_write_guard_renders_a_predicate() {
     let patch = WidgetPatch::new(id(), 3)
@@ -143,6 +144,7 @@ fn patch_with_write_guard_renders_a_predicate() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn patch_without_write_guard_omits_the_predicate() {
     let patch = WidgetPatch::new(id(), 3).set_name("sample");
@@ -163,6 +165,7 @@ fn patch_without_write_guard_omits_the_predicate() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn delete_with_write_guard_renders_a_predicate() {
     let key = WidgetDelete {
@@ -187,6 +190,7 @@ fn delete_with_write_guard_renders_a_predicate() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn delete_without_write_guard_omits_the_predicate() {
     let key = WidgetDelete {
@@ -206,6 +210,7 @@ fn delete_without_write_guard_omits_the_predicate() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn batch_patch_supports_mixed_write_guards() {
     let id1 = WidgetId(Uuid::from_u128(1));
@@ -225,6 +230,7 @@ fn batch_patch_supports_mixed_write_guards() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn batch_delete_supports_mixed_write_guards() {
     let k1 = WidgetDelete {
@@ -248,6 +254,7 @@ fn batch_delete_supports_mixed_write_guards() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_tenant_primary_key_is_not_rendered_twice() {
     let key = MembershipDelete {
@@ -264,6 +271,7 @@ fn a_tenant_primary_key_is_not_rendered_twice() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_tenant_primary_key_patch_does_not_repeat_the_predicate() {
     let patch = MembershipPatch::new(tenant(), "sample".to_owned(), 3).set_value("new");
@@ -301,6 +309,7 @@ pub struct PersonalNote {
     pub version: i64,
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn composite_write_guards_support_partial_and_full_predicates() {
     let user = Uuid::from_u128(99);

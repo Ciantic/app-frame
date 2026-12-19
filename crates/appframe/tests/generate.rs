@@ -24,6 +24,10 @@ struct Parent {
 
 #[derive(DbModel)]
 #[db(table = "child")]
+#[db(sqlite_trigger(
+    name = "child_trigger", timing = after, events(insert, update),
+    condition = "new.amount <> 1", body = "update child set amount = 1 where id = new.id;"
+))]
 #[db(pg_trigger(
     name = "child_trigger",
     timing = before,
@@ -46,7 +50,7 @@ struct Child {
     amount: i64,
 
     #[db(pgtype = "int8")]
-    #[db(pg_virtual = "\"amount\" + 1")]
+    #[db(generated(postgres = "\"amount\" + 1", sqlite = "\"amount\" + 1"))]
     total: i64,
 }
 
@@ -68,6 +72,7 @@ static CHILD: DdlSchema = DdlSchema {
     source: SchemaSource::Generated,
 };
 
+#[cfg(feature = "postgres")]
 #[test]
 fn generates_columns_keys_indexes_and_foreign_keys() {
     let sql = PARENT.generate().unwrap();
@@ -79,6 +84,7 @@ fn generates_columns_keys_indexes_and_foreign_keys() {
     assert!(sql.contains("create index \"parent_name_idx\" on \"parent\" (\"name\");"));
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn generates_a_fragment_with_a_cross_table_foreign_key() {
     let sql = CHILD.generate().unwrap();
@@ -115,7 +121,10 @@ fn rejects_a_handwritten_schema() {
         name: "handwritten",
         models: &PARENT_MODELS,
         dependencies: &[],
-        source: SchemaSource::Handwritten(""),
+        source: SchemaSource::Handwritten(appframe::db::DialectSql {
+            postgres: "",
+            sqlite: "",
+        }),
     };
 
     let problems = HANDWRITTEN.generate().unwrap_err();
@@ -149,13 +158,19 @@ fn combined_schema_generates_dependencies_on_demand() {
         name: "alpha",
         models: &EMPTY_MODELS,
         dependencies: &[],
-        source: SchemaSource::Handwritten("create table \"alpha\" (\"id\" uuid not null);\n"),
+        source: SchemaSource::Handwritten(appframe::db::DialectSql {
+            postgres: "create table \"alpha\" (\"id\" uuid not null);\n",
+            sqlite: "create table \"alpha\" (\"id\" uuid not null);\n",
+        }),
     };
     static DEP_B: DdlSchema = DdlSchema {
         name: "beta",
         models: &EMPTY_MODELS,
         dependencies: &[&DEP_A],
-        source: SchemaSource::Handwritten("create table \"beta\" (\"id\" uuid not null);\n"),
+        source: SchemaSource::Handwritten(appframe::db::DialectSql {
+            postgres: "create table \"beta\" (\"id\" uuid not null);\n",
+            sqlite: "create table \"beta\" (\"id\" uuid not null);\n",
+        }),
     };
     static COMBINED: DdlSchema = DdlSchema {
         name: "app",
@@ -197,6 +212,7 @@ struct IdentityItem {
     seq: i32,
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn generates_identity_columns() {
     static MODELS: LazyLock<Vec<TableMeta>> =
@@ -232,6 +248,7 @@ struct SqliteIdentityPk {
     label: String,
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn generates_sqlite_ddl_for_keys_virtual_and_identity() {
     let bad_models = vec![IdentityItem::meta().into_table()];
@@ -250,6 +267,9 @@ fn generates_sqlite_ddl_for_keys_virtual_and_identity() {
     assert!(sql.contains("\"id\" integer primary key"), "{sql}");
     assert!(sql.contains("\"label\" text not null"), "{sql}");
 
+    let child_sql = CHILD.generate_for(appframe::db::Dialect::Sqlite).unwrap();
+    assert!(child_sql.contains("update child set amount = 1"));
+    assert!(!child_sql.contains("return new"));
     let parent_sql = PARENT.generate_for(appframe::db::Dialect::Sqlite).unwrap();
     assert!(
         parent_sql.contains("create table \"parent\""),
@@ -259,5 +279,28 @@ fn generates_sqlite_ddl_for_keys_virtual_and_identity() {
     assert!(
         parent_sql.contains("create index \"parent_name_idx\" on \"parent\" (\"name\");"),
         "{parent_sql}"
+    );
+}
+
+#[test]
+fn handwritten_sql_selects_the_requested_dialect() {
+    let schema = DdlSchema {
+        name: "custom",
+        models: PARENT.models,
+        dependencies: &[],
+        source: SchemaSource::Handwritten(appframe::db::DialectSql {
+            postgres: "select now();",
+            sqlite: "select current_timestamp;",
+        }),
+    };
+    #[cfg(feature = "postgres")]
+    assert_eq!(
+        schema.all_sql_for(appframe::db::Dialect::Postgres).unwrap(),
+        "select now();"
+    );
+    #[cfg(feature = "sqlite")]
+    assert_eq!(
+        schema.all_sql_for(appframe::db::Dialect::Sqlite).unwrap(),
+        "select current_timestamp;"
     );
 }

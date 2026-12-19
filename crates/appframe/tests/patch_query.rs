@@ -111,6 +111,7 @@ pub struct Frame {
     version: i64,
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_set_and_a_cleared_field_render_one_statement() {
     let patch = WidgetPatch {
@@ -136,6 +137,7 @@ fn a_set_and_a_cleared_field_render_one_statement() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn absent_fields_are_omitted() {
     let patch = WidgetPatch {
@@ -160,6 +162,7 @@ fn absent_fields_are_omitted() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn multi_row_batch_renders_unnest_statement() {
     let first = WidgetPatch {
@@ -192,6 +195,7 @@ fn multi_row_batch_renders_unnest_statement() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_composite_key_keeps_declaration_order() {
     let patch = TranslationPatch::new("en".to_owned(), "greeting".to_owned(), 2).set_value("hi");
@@ -212,6 +216,7 @@ fn a_composite_key_keeps_declaration_order() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_model_without_version_has_no_predicate_or_bump() {
     let patch = AppendOnlyPatch {
@@ -229,6 +234,7 @@ fn a_model_without_version_has_no_predicate_or_bump() {
     assert_eq!(rendered.values, vec![json!("kept"), json!(id())]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_flattened_patch_contributes_its_columns() {
     let patch = FramePatch {
@@ -308,4 +314,19 @@ fn an_empty_batch_is_rejected() {
     let error = Widget::patch([]).render().unwrap_err();
 
     assert!(matches!(error, PatchError::EmptyBatch), "{error}");
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_plans_one_patch_per_identity() {
+    let query = Widget::patch(
+        [1, 2].map(|key| WidgetPatch::new(WidgetId(Uuid::from_u128(key)), 3).set_name("test")),
+    );
+    let steps = query.plan_for(appframe::db::Dialect::Sqlite).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert!(steps[0].sql.contains("\"name\" = ?"));
+    assert_eq!(
+        steps[1].values,
+        vec![json!("test"), json!(Uuid::from_u128(2)), json!(3)]
+    );
 }

@@ -3,6 +3,8 @@ use appframe::db::ForeignKeyAction;
 use appframe::db::Meta;
 use appframe::db::Model;
 use appframe::db::Patch;
+use appframe::db::SQLITE_NOW_EXPR;
+use appframe::db::SQLITE_UUIDV7_EXPR;
 use appframe::db::TriggerEvent;
 use appframe::db::TriggerTiming;
 use appframe::db::UniqueKey;
@@ -35,21 +37,21 @@ use uuid::Uuid;
 pub struct Amount(#[garde(skip)] pub i64);
 
 db_model! {
-    pub type ItemId(Uuid) as "uuid" = "uuidv7()";
-    pub type CodeId(String) as "text";
+    pub type ItemId(Uuid) as postgres("uuid" = "uuidv7()") and sqlite("text" = SQLITE_UUIDV7_EXPR);
+    pub type CodeId(String) as postgres("text") and sqlite("text");
 
     pub fragment Dimensions {
         columns: {
-            width: i32 as "int4",
-            height: i32 as "int4",
+            width: i32 as postgres("int4") and sqlite("integer"),
+            height: i32 as postgres("int4") and sqlite("integer"),
         }
     }
 
     pub table Category("category") {
         columns: {
             id: ItemId = inherit,
-            tenant_id: Uuid as "uuid",
-            name: String as "text",
+            tenant_id: Uuid as postgres("uuid") and sqlite("text"),
+            name: String as postgres("text") and sqlite("text"),
         }
 
         primary_key: id,
@@ -72,16 +74,16 @@ db_model! {
     pub table Order("orders") {
         columns: {
             id: ItemId = inherit,
-            tenant_id: Uuid as "uuid",
-            code: Option<String> as "text",
+            tenant_id: Uuid as postgres("uuid") and sqlite("text"),
+            code: Option<String> as postgres("text") and sqlite("text"),
             category_id: Option<ItemId>,
             flatten size: Dimensions,
             net: Amount = inherit,
             tax: Amount = inherit,
-            total: Amount = virtual(r#""net" + "tax""#),
-            created_at: DateTime<Utc> as "timestamptz" = "now()",
-            updated_at: DateTime<Utc> as "timestamptz" = "now()",
-            version: i64 as "bigint" = "0",
+            total: Amount = virtual(postgres: r#""net" + "tax""#, sqlite: r#""net" + "tax""#),
+            created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            updated_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            version: i64 as postgres("bigint" = "0") and sqlite("integer" = "0"),
         }
 
         primary_key: id,
@@ -115,7 +117,7 @@ db_model! {
 
         order: [created_at, updated_at],
 
-        triggers: {
+        postgres_triggers: {
             order_totals {
                 timing: before,
                 events: [insert, update],
@@ -129,15 +131,25 @@ db_model! {
                 "#,
             }
         }
+
+        sqlite_triggers: {
+            order_totals {
+                timing: after,
+                events: [insert, update],
+                update_of: [net, tax],
+                condition: "new.net <> 0 or new.tax <> 0",
+                body: "update orders set net = 0, tax = 0 where id = new.id;",
+            }
+        }
     }
 
     pub table Translation("translation") {
         columns: {
-            lang: String as "text",
-            key: String as "text",
-            value: String as "text",
-            rev: i64 as "bigint" = "0",
-            version: String as "text",
+            lang: String as postgres("text") and sqlite("text"),
+            key: String as postgres("text") and sqlite("text"),
+            value: String as postgres("text") and sqlite("text"),
+            rev: i64 as postgres("bigint" = "0") and sqlite("integer" = "0"),
+            version: String as postgres("text") and sqlite("text"),
         }
 
         primary_key: (lang, key),
@@ -149,7 +161,7 @@ db_model! {
     pub table OptOutVersion("opt_out_version") {
         columns: {
             id: ItemId = inherit,
-            version: String as "text",
+            version: String as postgres("text") and sqlite("text"),
         }
 
         primary_key: id,
@@ -158,12 +170,12 @@ db_model! {
     }
 
     pub subquery OrderSummary {
-        sql: r#"SELECT tenant_id, category_id, COUNT(*) AS order_count FROM "orders" GROUP BY tenant_id, category_id"#,
+        sql: {postgres: r#"SELECT tenant_id, category_id, COUNT(*) AS order_count FROM "orders" GROUP BY tenant_id, category_id"#, sqlite: r#"SELECT tenant_id, category_id, COUNT(*) AS order_count FROM "orders" GROUP BY tenant_id, category_id"#},
 
         columns: {
-            tenant_id: Uuid as "uuid",
+            tenant_id: Uuid as postgres("uuid") and sqlite("text"),
             category_id: ItemId,
-            order_count: i64 as "bigint",
+            order_count: i64 as postgres("bigint") and sqlite("integer"),
         }
 
         write_guards: tenant_id,
@@ -241,15 +253,28 @@ fn table_metadata_and_generated_types_work() {
     assert_eq!(meta.foreign_keys[1].on_delete, ForeignKeyAction::SetNull);
     assert_eq!(meta.foreign_keys[1].on_update, ForeignKeyAction::Cascade);
 
-    assert_eq!(meta.trigger_definitions.len(), 1);
-    assert_eq!(meta.trigger_definitions[0].name, "order_totals");
-    assert_eq!(meta.trigger_definitions[0].timing, TriggerTiming::Before);
+    assert_eq!(meta.sqlite_trigger_definitions.len(), 1);
     assert_eq!(
-        meta.trigger_definitions[0].events,
+        meta.sqlite_trigger_definitions[0].timing,
+        TriggerTiming::After
+    );
+    assert!(
+        meta.sqlite_trigger_definitions[0]
+            .body
+            .starts_with("update orders")
+    );
+    assert_eq!(meta.postgres_trigger_definitions.len(), 1);
+    assert_eq!(meta.postgres_trigger_definitions[0].name, "order_totals");
+    assert_eq!(
+        meta.postgres_trigger_definitions[0].timing,
+        TriggerTiming::Before
+    );
+    assert_eq!(
+        meta.postgres_trigger_definitions[0].events,
         &[TriggerEvent::Insert, TriggerEvent::Update]
     );
     assert_eq!(
-        meta.trigger_definitions[0].body,
+        meta.postgres_trigger_definitions[0].body,
         "begin\n    new.\"net\" := 0;\n    new.\"tax\" := 0;\n    return new;\nend;"
     );
 
@@ -262,7 +287,10 @@ fn table_metadata_and_generated_types_work() {
     );
 
     let total_col = meta.columns.iter().find(|c| c.name == "total").unwrap();
-    assert_eq!(total_col.generated, Some(r#""net" + "tax""#));
+    assert_eq!(
+        total_col.generated.map(|sql| sql.postgres),
+        Some(r#""net" + "tax""#)
+    );
 
     assert!(meta.columns.iter().any(|c| c.name == "width"));
     assert!(meta.columns.iter().any(|c| c.name == "height"));
@@ -382,10 +410,10 @@ fn subquery_metadata_works() {
 db_model! {
     pub table MeasurementPoint("measurement_point") {
         columns: {
-            id: i64 as "bigint" = identity(by_default),
-            seq: i64 as "bigint" = identity(always),
-            point_type: String as "text",
-            unit: Option<String> as "text",
+            id: i64 as postgres("bigint") and sqlite("integer") = identity(by_default),
+            seq: i64 as postgres("bigint") and sqlite("integer") = identity(always),
+            point_type: String as postgres("text") and sqlite("text"),
+            unit: Option<String> as postgres("text") and sqlite("text"),
         }
 
         primary_key: id,
@@ -393,8 +421,8 @@ db_model! {
 
     pub table AlwaysPoint("always_point") {
         columns: {
-            id: i64 as "bigint" = identity(always),
-            point_type: String as "text",
+            id: i64 as postgres("bigint") and sqlite("integer") = identity(always),
+            point_type: String as postgres("text") and sqlite("text"),
         }
 
         primary_key: id,
@@ -429,4 +457,69 @@ fn identity_columns_in_db_model_macro_work() {
     assert!(always_json.get("id").is_none());
     let always_patch = AlwaysPointPatch::new(7).set_point_type("humidity");
     assert_eq!(always_patch.id, 7);
+}
+
+db_model! {
+    pub type EngineLabel(String) as postgres("varchar" = "'pg'") and sqlite("varchar(20)" = "'sq'");
+
+    pub table EngineRecord("engine_record") {
+        columns: {
+            id: i64 as postgres("bigint") and sqlite("integer"),
+            label: EngineLabel = inherit,
+            created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            updated_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            note: Option<String> as postgres("text") and sqlite("varchar(100)"),
+        }
+
+        primary_key: id,
+    }
+}
+
+#[test]
+fn explicit_storage_applies_to_columns_and_inherited_defaults() {
+    let tables = [EngineRecord::meta().into_table()];
+    let label = &tables[0].columns[1];
+    assert_eq!(label.pg_type, "varchar");
+    assert_eq!(label.sqlite_type, Some("varchar(20)"));
+    assert_eq!(label.pg_default, Some("'pg'"));
+    assert_eq!(label.sqlite_default, Some("'sq'"));
+    #[cfg(feature = "postgres")]
+    {
+        let sql =
+            appframe::db::ddl::generate_for(appframe::db::Dialect::Postgres, &tables, &tables)
+                .unwrap();
+        assert!(sql.contains("varchar not null default 'pg'"), "{sql}");
+        assert!(sql.contains("timestamptz not null default now()"), "{sql}");
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let sql = appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &tables, &tables)
+            .unwrap();
+        assert!(sql.contains("varchar(20) not null default 'sq'"), "{sql}");
+        assert!(sql.contains("varchar(100)"), "{sql}");
+        assert!(sql.contains(SQLITE_NOW_EXPR), "{sql}");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_uses_declared_column_types_and_defaults() {
+    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    let tables = [EngineRecord::meta().into_table()];
+    let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
+    db.execute_raw(&sql).await.unwrap();
+    let drift = appframe::db::sqlite::schema::check_live_schema_against_models(&db, &tables)
+        .await
+        .unwrap();
+    assert!(drift.is_empty(), "{drift:?}");
+    EngineRecord::insert([EngineRecordInsert::new(1)])
+        .execute(&db)
+        .await
+        .unwrap();
+    let row = EngineRecord::patch([EngineRecordPatch::new(1).set_note("updated")])
+        .execute_one_returning(&db)
+        .await
+        .unwrap();
+    assert_eq!(row.label.0, "sq");
+    assert!(row.updated_at >= row.created_at);
 }

@@ -132,7 +132,7 @@ pub(crate) fn is_text(pg_type: &str) -> bool {
         )
 }
 
-/// Whether a column type is fixed-point decimal (stored as `TEXT` on SQLite and needing numeric casts).
+/// Whether a column type is fixed-point decimal (stored as `TEXT` on SQLite with decimal collation).
 pub(crate) fn is_numeric(pg_type: &str) -> bool {
     !is_array(pg_type)
         && matches!(

@@ -16,6 +16,9 @@ use syn::parse::Parse;
 use syn::parse::ParseStream;
 
 mod kw {
+    syn::custom_keyword!(postgres);
+    syn::custom_keyword!(and);
+    syn::custom_keyword!(sqlite);
     syn::custom_keyword!(table);
     syn::custom_keyword!(subquery);
     syn::custom_keyword!(fragment);
@@ -38,11 +41,63 @@ enum ShapeKind {
     Fragment,
 }
 
+struct Storage {
+    postgres: LitStr,
+    sqlite: LitStr,
+    defaults: Option<(LitStr, syn::Expr)>,
+}
+
+impl Parse for Storage {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        input.parse::<kw::postgres>()?;
+        let pg;
+        parenthesized!(pg in input);
+        let postgres = pg.parse()?;
+        input.parse::<kw::and>()?;
+        input.parse::<kw::sqlite>()?;
+        let sq;
+        parenthesized!(sq in input);
+        let sqlite = sq.parse()?;
+        let defaults = match (pg.is_empty(), sq.is_empty()) {
+            (true, true) => None,
+            (false, false) => {
+                pg.parse::<Token![=]>()?;
+                sq.parse::<Token![=]>()?;
+                let defaults = (pg.parse()?, sq.parse()?);
+                if !pg.is_empty() || !sq.is_empty() {
+                    return Err(input.error("unexpected tokens after column default"));
+                }
+                Some(defaults)
+            }
+            _ => return Err(input.error("specify a default for both postgres and sqlite")),
+        };
+        Ok(Self {
+            postgres,
+            sqlite,
+            defaults,
+        })
+    }
+}
+
+impl quote::ToTokens for Storage {
+    fn to_tokens(&self, tokens: &mut TokenStream2) {
+        let Self {
+            postgres,
+            sqlite,
+            defaults,
+        } = self;
+        tokens.extend(quote!(#[db(pgtype = #postgres)] #[db(sqlite_type = #sqlite)]));
+        if let Some((pg, sq)) = defaults {
+            tokens.extend(quote!(#[db(default_sql(postgres = #pg, sqlite = #sq))]));
+        }
+    }
+}
+
 enum DefaultSpec {
     None,
     Inherit,
-    Expr(LitStr),
-    Virtual(LitStr),
+    Sql([LitStr; 2]),
+    Virtual([LitStr; 2]),
     IdentityByDefault,
     IdentityAlways,
 }
@@ -53,7 +108,7 @@ struct ColumnDef {
     flattened: bool,
     name: Ident,
     ty: Type,
-    pg_type: Option<LitStr>,
+    storage: Option<Storage>,
     default: DefaultSpec,
 }
 
@@ -96,7 +151,36 @@ struct FilterDef {
     ops: Vec<Ident>,
 }
 
-struct TriggerDef {
+fn parse_dialect_sql(input: ParseStream<'_>) -> syn::Result<[LitStr; 2]> {
+    let mut postgres = None;
+    let mut sqlite = None;
+    while !input.is_empty() {
+        let key: Ident = input.parse()?;
+        input.parse::<Token![:]>()?;
+        let slot = match key.to_string().as_str() {
+            "postgres" => &mut postgres,
+            "sqlite" => &mut sqlite,
+            _ => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    "expected `postgres` or `sqlite`",
+                ));
+            }
+        };
+        if slot.replace(input.parse()?).is_some() {
+            return Err(syn::Error::new(key.span(), "duplicate SQL dialect"));
+        }
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+    }
+    match (postgres, sqlite) {
+        (Some(pg), Some(sq)) => Ok([pg, sq]),
+        _ => Err(input.error("expected both `postgres` and `sqlite`")),
+    }
+}
+
+struct PostgresTriggerDef {
     name: LitStr,
     on: Option<LitStr>,
     timing: Option<Ident>,
@@ -141,7 +225,11 @@ impl Parse for SqliteTriggerDef {
                 "events" => events = Some(parse_ident_list_brackets(&content)?),
                 "update_of" => update_of = parse_ident_list_brackets(&content)?,
                 "condition" => condition = Some(content.parse()?),
-                "body" => body = Some(content.parse()?),
+                "body" => {
+                    if body.replace(content.parse()?).is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate `body`"));
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
@@ -191,7 +279,7 @@ struct ModelDef {
     shape: ShapeKind,
     name: Ident,
     table_name: Option<LitStr>,
-    sql: Option<LitStr>,
+    sql: Option<[LitStr; 2]>,
     columns: Vec<ColumnDef>,
     primary_key: Option<Vec<Ident>>,
     write_guards: Option<Vec<Ident>>,
@@ -207,7 +295,7 @@ struct ModelDef {
     relations: Vec<RelationDef>,
     filters: Vec<FilterDef>,
     order: Vec<Ident>,
-    triggers: Vec<TriggerDef>,
+    postgres_triggers: Vec<PostgresTriggerDef>,
     sqlite_triggers: Vec<SqliteTriggerDef>,
 }
 
@@ -216,8 +304,7 @@ struct TypeDef {
     vis: Visibility,
     name: Ident,
     inner_ty: Type,
-    pg_type: LitStr,
-    pg_default: Option<LitStr>,
+    storage: Storage,
 }
 
 enum DslItem {
@@ -251,21 +338,14 @@ impl Parse for DslItem {
                 return Err(inner.error("unexpected token after type inner type"));
             }
             input.parse::<Token![as]>()?;
-            let pg_type: LitStr = input.parse()?;
-            let pg_default = if input.peek(Token![=]) {
-                input.parse::<Token![=]>()?;
-                Some(input.parse::<LitStr>()?)
-            } else {
-                None
-            };
+            let storage = input.parse()?;
             input.parse::<Token![;]>()?;
             Ok(Self::Type(TypeDef {
                 attrs,
                 vis,
                 name,
                 inner_ty,
-                pg_type,
-                pg_default,
+                storage,
             }))
         } else {
             Ok(Self::Model(ModelDef::parse_after_header(
@@ -359,24 +439,28 @@ impl Parse for ColumnDef {
         input.parse::<Token![:]>()?;
         let ty: Type = input.parse()?;
 
-        let mut pg_type = None;
+        let mut storage = None;
         let mut default = DefaultSpec::None;
 
         if !flattened {
             if input.peek(Token![as]) {
                 input.parse::<Token![as]>()?;
-                pg_type = Some(input.parse::<LitStr>()?);
+                storage = Some(input.parse::<Storage>()?);
             }
             if input.peek(Token![=]) {
                 input.parse::<Token![=]>()?;
                 if input.peek(kw::inherit) {
                     input.parse::<kw::inherit>()?;
                     default = DefaultSpec::Inherit;
+                } else if input.peek(syn::token::Brace) {
+                    let inner;
+                    braced!(inner in input);
+                    default = DefaultSpec::Sql(parse_dialect_sql(&inner)?);
                 } else if input.peek(Token![virtual]) {
                     input.parse::<Token![virtual]>()?;
                     let inner;
                     parenthesized!(inner in input);
-                    let expr: LitStr = inner.parse()?;
+                    let expr = parse_dialect_sql(&inner)?;
                     if !inner.is_empty() {
                         return Err(inner.error("unexpected token after virtual expression"));
                     }
@@ -402,7 +486,9 @@ impl Parse for ColumnDef {
                         ));
                     }
                 } else {
-                    default = DefaultSpec::Expr(input.parse::<LitStr>()?);
+                    return Err(
+                        input.error("specify SQL defaults inside postgres(...) and sqlite(...)")
+                    );
                 }
             }
         }
@@ -413,7 +499,7 @@ impl Parse for ColumnDef {
             flattened,
             name,
             ty,
-            pg_type,
+            storage,
             default,
         })
     }
@@ -561,7 +647,7 @@ impl Parse for FilterDef {
     }
 }
 
-impl Parse for TriggerDef {
+impl Parse for PostgresTriggerDef {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let name = parse_ident_or_litstr(input)?;
         let content;
@@ -736,7 +822,7 @@ impl ModelDef {
         let mut relations = None;
         let mut filters = None;
         let mut order = None;
-        let mut triggers = None;
+        let mut postgres_triggers = None;
         let mut sqlite_triggers = None;
 
         while !body.is_empty() {
@@ -804,7 +890,9 @@ impl ModelDef {
                     if sql.is_some() {
                         return Err(syn::Error::new(section.span(), "duplicate `sql`"));
                     }
-                    sql = Some(body.parse::<LitStr>()?);
+                    let inner;
+                    braced!(inner in body);
+                    sql = Some(parse_dialect_sql(&inner)?);
                 }
                 "foreign_keys" => {
                     if foreign_keys.is_some() {
@@ -851,11 +939,14 @@ impl ModelDef {
                     }
                     order = Some(parse_bracketed_list::<Ident>(&body)?);
                 }
-                "triggers" => {
-                    if triggers.is_some() {
-                        return Err(syn::Error::new(section.span(), "duplicate `triggers`"));
+                "postgres_triggers" => {
+                    if postgres_triggers.is_some() {
+                        return Err(syn::Error::new(
+                            section.span(),
+                            "duplicate `postgres_triggers`",
+                        ));
                     }
-                    triggers = Some(parse_braced_list::<TriggerDef>(&body)?);
+                    postgres_triggers = Some(parse_braced_list::<PostgresTriggerDef>(&body)?);
                 }
                 "sqlite_triggers" => {
                     if sqlite_triggers.is_some() {
@@ -908,7 +999,7 @@ impl ModelDef {
             relations: relations.unwrap_or_default(),
             filters: filters.unwrap_or_default(),
             order: order.unwrap_or_default(),
-            triggers: triggers.unwrap_or_default(),
+            postgres_triggers: postgres_triggers.unwrap_or_default(),
             sqlite_triggers: sqlite_triggers.unwrap_or_default(),
         })
     }
@@ -1071,7 +1162,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
     for col in &model.order {
         check_column_exists(col, &scalar_cols, &flattened_cols)?;
     }
-    for trig in &model.triggers {
+    for trig in &model.postgres_triggers {
         for col in &trig.columns {
             check_column_exists(col, &scalar_cols, &flattened_cols)?;
         }
@@ -1092,13 +1183,13 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
             struct_db_attrs.push(quote!(#[db(table = #table_name)]));
         }
         ShapeKind::SubQuery => {
-            let Some(sql) = &model.sql else {
+            let Some([pg, sq]) = &model.sql else {
                 return Err(syn::Error::new(
                     model.name.span(),
-                    "subquery requires `sql: \"...\"`",
+                    "subquery requires `sql: { postgres: ..., sqlite: ... }`",
                 ));
             };
-            struct_db_attrs.push(quote!(#[db(subquery = #sql)]));
+            struct_db_attrs.push(quote!(#[db(subquery(postgres = #pg, sqlite = #sq))]));
         }
         ShapeKind::Fragment => {
             if model.sql.is_some() {
@@ -1168,7 +1259,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         }
     }
 
-    for trig in &model.triggers {
+    for trig in &model.postgres_triggers {
         let name = &trig.name;
         if let Some(body) = &trig.body {
             let on_part = trig.on.as_ref().map(|t| quote!(on = #t,));
@@ -1284,14 +1375,18 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
                 field_attrs.push(quote!(#[db(version)]));
             }
 
-            if let Some(pg_type) = &col.pg_type {
-                field_attrs.push(quote!(#[db(pgtype = #pg_type)]));
+            if let Some(storage) = &col.storage {
+                field_attrs.push(quote!(#storage));
             }
             match &col.default {
                 DefaultSpec::None => {}
                 DefaultSpec::Inherit => field_attrs.push(quote!(#[db(pgdefault = inherit)])),
-                DefaultSpec::Expr(expr) => field_attrs.push(quote!(#[db(pgdefault = #expr)])),
-                DefaultSpec::Virtual(expr) => field_attrs.push(quote!(#[db(pg_virtual = #expr)])),
+                DefaultSpec::Sql([pg, sq]) => {
+                    field_attrs.push(quote!(#[db(default_sql(postgres = #pg, sqlite = #sq))]))
+                }
+                DefaultSpec::Virtual([pg, sq]) => {
+                    field_attrs.push(quote!(#[db(generated(postgres = #pg, sqlite = #sq))]))
+                }
                 DefaultSpec::IdentityByDefault => {
                     field_attrs.push(quote!(#[db(pg_identity = by_default)]))
                 }
@@ -1311,7 +1406,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
                 field_attrs.push(quote!(#[db(orderable)]));
             }
 
-            for trig in &model.triggers {
+            for trig in &model.postgres_triggers {
                 if trig.columns.iter().any(|c| *c == col.name) {
                     field_attrs.push(trigger_ref_attr(&trig.name, trig.on.as_ref()));
                 }
@@ -1392,12 +1487,8 @@ fn expand_type(def: TypeDef) -> TokenStream2 {
     let vis = &def.vis;
     let name = &def.name;
     let inner_ty = &def.inner_ty;
-    let pg_type = &def.pg_type;
+    let storage = &def.storage;
     let copy_derive = is_copy_type(inner_ty).then(|| quote!(Copy,));
-    let pg_default = def
-        .pg_default
-        .as_ref()
-        .map(|d| quote!(#[db(pgdefault = #d)]));
 
     quote! {
         #(#attrs)*
@@ -1414,8 +1505,7 @@ fn expand_type(def: TypeDef) -> TokenStream2 {
             ::garde::Validate,
             ::appframe::db::DbType,
         )]
-        #[db(pgtype = #pg_type)]
-        #pg_default
+        #storage
         #[sqlx(transparent)]
         #vis struct #name(#[garde(skip)] #vis #inner_ty);
     }
@@ -1431,4 +1521,35 @@ pub(crate) fn expand(input: TokenStream2) -> syn::Result<TokenStream2> {
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_a_one_sided_column_default() {
+        let err = super::expand(quote::quote! {
+            table Sample("sample") {
+                columns: { id: i64 as postgres("bigint" = "0") and sqlite("integer") }
+                primary_key: id,
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("default for both"), "{err}");
+    }
+
+    #[test]
+    fn rejects_shared_trigger_sections() {
+        let err = super::expand(quote::quote! {
+            table Sample("sample") {
+                columns: { id: i64 as postgres("bigint") and sqlite("integer") }
+                primary_key: id,
+                triggers: {}
+            }
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown section `triggers`"),
+            "{err}"
+        );
+    }
 }

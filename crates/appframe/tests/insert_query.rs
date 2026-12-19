@@ -100,7 +100,7 @@ pub struct AllDefaults {
     pub id: Uuid,
 
     #[db(pgtype = "text")]
-    #[db(pgdefault = "'label'")]
+    #[db(default_sql(postgres = "'label'", sqlite = "'label'"))]
     pub label: String,
 }
 
@@ -113,7 +113,7 @@ pub struct Translation {
 
     #[db(primary_key)]
     #[db(pgtype = "text")]
-    #[db(pgdefault = "'hello'")]
+    #[db(default_sql(postgres = "'hello'", sqlite = "'hello'"))]
     pub key: String,
 
     #[db(pgtype = "text")]
@@ -144,6 +144,7 @@ pub struct Frame {
     pub label: String,
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_required_only_insert_renders_every_required_column() {
     let insert = AppendOnlyInsert::new(Uuid::from_u128(1), "kept");
@@ -160,6 +161,7 @@ fn a_required_only_insert_renders_every_required_column() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn omitting_pgdefault_makes_an_inherited_type_required() {
     let insert = InheritedRequiredInsert::new(id());
@@ -173,6 +175,7 @@ fn omitting_pgdefault_makes_an_inherited_type_required() {
     assert_eq!(rendered[0].values, vec![json!(id())]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn an_optional_field_left_none_is_omitted() {
     let insert = WidgetInsert::new(Label("abc".to_owned()));
@@ -186,6 +189,7 @@ fn an_optional_field_left_none_is_omitted() {
     assert_eq!(rendered[0].values, vec![json!("abc")]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn an_optional_field_set_adds_a_column() {
     let insert = WidgetInsert::new(Label("abc".to_owned())).set_note("kept");
@@ -212,6 +216,7 @@ fn an_all_optional_entry_renders_default_values() {
     assert!(rendered[0].values.is_empty());
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_composite_key_can_default_one_column() {
     let insert = TranslationInsert::new("en", "hi");
@@ -226,6 +231,7 @@ fn a_composite_key_can_default_one_column() {
     assert_eq!(rendered[0].values, vec![json!("en"), json!("hi")]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn setting_a_defaulted_key_includes_it() {
     let insert = TranslationInsert::new("en", "hi").set_key("greeting");
@@ -243,6 +249,7 @@ fn setting_a_defaulted_key_includes_it() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_flattened_fragment_contributes_columns_in_order() {
     let size = SizeInsert::new(640).set_note("wide");
@@ -266,6 +273,7 @@ fn a_flattened_fragment_contributes_columns_in_order() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_supplied_created_at_also_supplies_updated_at() {
     let at = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
@@ -281,6 +289,7 @@ fn a_supplied_created_at_also_supplies_updated_at() {
     assert_eq!(rendered[0].values, vec![json!("abc"), json!(at), json!(at)]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_synthesized_updated_at_keeps_model_order() {
     let at = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
@@ -317,6 +326,7 @@ fn an_explicit_updated_at_is_not_overwritten() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn every_entry_is_its_own_statement() {
     let first = WidgetInsert::new(Label("one".to_owned()));
@@ -436,6 +446,7 @@ fn validation_dives_into_required_payloads() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn to_insert_and_from_model_convert_models_and_fragments() {
     let ts = Utc.with_ymd_and_hms(2026, 4, 1, 12, 0, 0).unwrap();

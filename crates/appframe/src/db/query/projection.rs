@@ -2,9 +2,9 @@
 
 use crate::db::Cardinality;
 use crate::db::Db;
+use crate::db::Dialect;
 use crate::db::Queryable;
 use crate::db::codec::DbRow;
-use crate::db::codec::Dialect;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
 use crate::db::query::PlannedChildQuery;

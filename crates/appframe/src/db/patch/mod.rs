@@ -1,6 +1,6 @@
 //! Update inputs: the [`Patch`] value and the builder that applies a batch of them.
 
-mod query;
+pub(crate) mod query;
 
 pub use query::PatchColumnSpec;
 pub use query::PatchError;
@@ -9,7 +9,6 @@ pub use query::PatchQuery;
 pub use query::PatchRow;
 pub use query::RenderedPatch;
 pub use query::check_batch_preconditions;
-pub use query::render_patch;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;

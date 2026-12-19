@@ -1520,7 +1520,7 @@ Two consequences worth stating:
 
 - Start with `SELECT `, then `*` or the `Columns<C>` names, then ` FROM ` and
   the row source: the quoted table from `TableMeta::table`, or, for a
-  `#[db(subquery = "...")]` model, the annotated SQL in parentheses with the
+  `#[db(subquery(postgres = "...", sqlite = "..."))]` model, the annotated SQL in parentheses with the
   alias `"subquery"`.
 - An empty `filters` list skips the `WHERE` entirely.
 - A list renders its entries joined by ` AND ` or ` OR `.
@@ -2027,7 +2027,7 @@ Built in steps that each compiled and passed their tests on their own.
 - `NULLS FIRST`/`NULLS LAST` and expression terms in `ORDER BY`: a term is a
   column and a direction today. Keyset paging builds on ordering but needs the
   tie-breaker rule stated first.
-- Joins, aggregates and `GROUP BY`. A `#[db(subquery = "...")]` model wraps a
+- Joins, aggregates and `GROUP BY`. A `#[db(subquery(postgres = "...", sqlite = "..."))]` model wraps a
   hand-written query, including a `WITH` clause, but the builder does not
   construct one.
 - `not` as a group prefix: a group could gain a negation flag.

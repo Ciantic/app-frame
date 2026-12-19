@@ -62,13 +62,13 @@ pub(crate) fn expand(
                 let ty = annotations::underlying(ty);
                 let declared = query_ops;
                 let pg_type = match pg_type {
-                    annotations::PgType::Declared(pg_type) => quote!(#pg_type),
+                    annotations::PgType::Declared(pg_type, _) => quote!(#pg_type),
                     annotations::PgType::Inherited => {
                         quote!(<#ty as ::appframe::db::DbType>::PG_TYPE)
                     }
                 };
                 let pg_default = match pg_default {
-                    annotations::PgDefault::Declared(default) => {
+                    annotations::PgDefault::Declared(default, _) => {
                         quote!(::core::option::Option::Some(#default))
                     }
                     annotations::PgDefault::None => quote!(::core::option::Option::None),
@@ -119,7 +119,9 @@ pub(crate) fn expand(
                 defaults.push(quote!(Self::#variant => #pg_default));
                 nullability.push(quote!(Self::#variant => #nullable));
                 let generated_expression = match generated_expression {
-                    Some(expression) => quote!(::core::option::Option::Some(#expression)),
+                    Some([pg, sq]) => {
+                        quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq }))
+                    }
                     None => quote!(::core::option::Option::None),
                 };
                 generated.push(quote!(Self::#variant => #generated_expression));
@@ -399,7 +401,7 @@ pub(crate) fn expand(
             }
 
             #[doc = #generated_doc]
-            pub fn generated(self) -> ::core::option::Option<&'static str> {
+            pub fn generated(self) -> ::core::option::Option<::appframe::db::DialectSql> {
                 match self {
                     #(#generated),*
                 }
@@ -466,7 +468,7 @@ pub(crate) fn expand(
                 #columns::nullable(self)
             }
 
-            fn generated(self) -> ::core::option::Option<&'static str> {
+            fn generated(self) -> ::core::option::Option<::appframe::db::DialectSql> {
                 #columns::generated(self)
             }
 

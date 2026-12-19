@@ -8,6 +8,7 @@ use appframe::db::DbProjection;
 use appframe::db::DbQuery;
 use appframe::db::QueryLimits;
 use appframe::db::query::Relation;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -60,6 +61,7 @@ struct ParentWithChildrenDto {
     children: Vec<ChildDto>,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "db_parent" (
         "id" uuid primary key,
@@ -93,6 +95,7 @@ impl From<appframe::db::query::Error> for TestErr {
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
     db.execute_raw(SCHEMA).await.unwrap();
@@ -110,9 +113,19 @@ async fn parent_count(db: &Db) -> i64 {
     i64::decode_db(&row, "count").unwrap()
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn transaction_commits_on_ok_and_rolls_back_on_err() {
-    let db = database().await;
+    check_transaction_commits_on_ok_and_rolls_back_on_err(database().await).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_transaction_commits_on_ok_and_rolls_back_on_err() {
+    check_transaction_commits_on_ok_and_rolls_back_on_err(sqlite_database().await).await;
+}
+
+async fn check_transaction_commits_on_ok_and_rolls_back_on_err(db: Db) {
     assert!(!db.in_transaction());
 
     db.transaction(|tx| async move {
@@ -144,10 +157,20 @@ async fn transaction_commits_on_ok_and_rolls_back_on_err() {
     assert_eq!(parent_count(&db).await, 1);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn nested_transactions_use_savepoints_and_recover_from_inner_err() {
-    let db = database().await;
+    check_nested_transactions_use_savepoints_and_recover_from_inner_err(database().await).await;
+}
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_nested_transactions_use_savepoints_and_recover_from_inner_err() {
+    check_nested_transactions_use_savepoints_and_recover_from_inner_err(sqlite_database().await)
+        .await;
+}
+
+async fn check_nested_transactions_use_savepoints_and_recover_from_inner_err(db: Db) {
     db.transaction(|tx| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -189,10 +212,19 @@ async fn nested_transactions_use_savepoints_and_recover_from_inner_err() {
     assert_eq!(parent_count(&db).await, 2);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn three_level_nested_transaction_recovers_at_middle() {
-    let db = database().await;
+    check_three_level_nested_transaction_recovers_at_middle(database().await).await;
+}
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_three_level_nested_transaction_recovers_at_middle() {
+    check_three_level_nested_transaction_recovers_at_middle(sqlite_database().await).await;
+}
+
+async fn check_three_level_nested_transaction_recovers_at_middle(db: Db) {
     db.transaction(|l1| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -235,9 +267,20 @@ async fn three_level_nested_transaction_recovers_at_middle() {
     assert_eq!(parent_count(&db).await, 2);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn query_plan_with_includes_runs_inside_transaction_and_rolls_back() {
-    let db = database().await;
+    check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(database().await).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_query_plan_with_includes_runs_inside_transaction_and_rolls_back() {
+    check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(sqlite_database().await)
+        .await;
+}
+
+async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(db: Db) {
     let parent_id = Uuid::from_u128(10);
     let child_id = Uuid::from_u128(11);
 
@@ -258,7 +301,7 @@ async fn query_plan_with_includes_runs_inside_transaction_and_rolls_back() {
             .await?;
 
             let rows: Vec<ParentWithChildrenDto> = DbParent::query()
-                .plan_into(&QueryLimits::default())?
+                .plan_into_for(tx.dialect(), &QueryLimits::default())?
                 .execute(&tx)
                 .await?;
             assert_eq!(rows.len(), 1);
@@ -272,10 +315,19 @@ async fn query_plan_with_includes_runs_inside_transaction_and_rolls_back() {
     assert_eq!(parent_count(&db).await, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn smuggled_tx_handle_errors_after_transaction_finishes() {
-    let db = database().await;
+    check_smuggled_tx_handle_errors_after_transaction_finishes(database().await).await;
+}
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_smuggled_tx_handle_errors_after_transaction_finishes() {
+    check_smuggled_tx_handle_errors_after_transaction_finishes(sqlite_database().await).await;
+}
+
+async fn check_smuggled_tx_handle_errors_after_transaction_finishes(db: Db) {
     let smuggled = db
         .transaction(|tx| async move { Ok::<Db, TestErr>(tx) })
         .await
@@ -292,6 +344,7 @@ async fn smuggled_tx_handle_errors_after_transaction_finishes() {
     assert!(tx_err.is_err());
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> Db {
     let db = Db::connect_sqlite_memory().await.unwrap();
     db.execute_raw(
@@ -312,6 +365,7 @@ async fn sqlite_database() -> Db {
     db
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_transactions_savepoints_and_fk_enforcement() {
     let db = sqlite_database().await;

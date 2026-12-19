@@ -204,8 +204,8 @@ async fn check_summary_orders(db: Db) {
     assert!(
         sql.ends_with("ORDER BY \"total_amount\" DESC, \"tenant_id\" ASC, \"customer_id\" ASC")
             || sql.ends_with(
-                "ORDER BY CAST(\"total_amount\" AS REAL) DESC, \"tenant_id\" ASC, \"customer_id\" \
-                 ASC"
+                "ORDER BY CAST(\"total_amount\" AS TEXT) COLLATE appframe_decimal DESC, \
+                 \"tenant_id\" ASC, \"customer_id\" ASC"
             ),
         "{sql}"
     );

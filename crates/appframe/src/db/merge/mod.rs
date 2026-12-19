@@ -1,6 +1,6 @@
 //! Upsert inputs: `MergeAction`, `MergeOutcome`, and the `MERGE ... USING unnest(...)` builder.
 
-mod query;
+pub(crate) mod query;
 
 use crate::schema::Schema;
 use crate::schema::SchemaExpr;
@@ -13,9 +13,9 @@ pub use query::MergeLimits;
 pub use query::MergeOutcome;
 pub use query::MergeQuery;
 pub use query::MergeRow;
+pub use query::MergeStep;
 pub use query::RenderedMerge;
 pub use query::check_batch_preconditions;
-pub use query::render_merge;
 
 impl Schema for MergeAction {
     fn schema() -> SchemaExpr {

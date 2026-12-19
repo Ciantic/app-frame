@@ -7,8 +7,10 @@ use appframe::db::DbType;
 use appframe::db::FromDbRow;
 use appframe::db::InsertError;
 use chrono::DateTime;
+#[cfg(feature = "postgres")]
 use chrono::TimeZone;
 use chrono::Utc;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -88,6 +90,7 @@ struct AlwaysPointLive {
     point_type: String,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "widget_live" (
         "id" uuid not null default gen_random_uuid(),
@@ -123,10 +126,12 @@ fn id(number: u128) -> WidgetLiveId {
     WidgetLiveId(Uuid::from_u128(number))
 }
 
+#[cfg(feature = "postgres")]
 fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
@@ -158,6 +163,7 @@ async fn row(db: &Db, id: WidgetLiveId) -> WidgetLive {
     WidgetLive::from_db_row(&row).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn one_row_takes_the_database_defaults() {
     let db = database().await;
@@ -178,6 +184,7 @@ async fn one_row_takes_the_database_defaults() {
     assert!(inserted.updated_at <= Utc::now());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn several_keys_return_in_input_order() {
     let db = database().await;
@@ -199,6 +206,7 @@ async fn several_keys_return_in_input_order() {
     assert_eq!(second.note.as_deref(), Some("kept"));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn explicit_values_are_preserved() {
     let db = database().await;
@@ -222,6 +230,7 @@ async fn explicit_values_are_preserved() {
     assert_eq!(inserted.version, 7);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_supplied_created_at_also_supplies_updated_at() {
     let db = database().await;
@@ -237,6 +246,7 @@ async fn a_supplied_created_at_also_supplies_updated_at() {
     assert_eq!(inserted.updated_at, at);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_unique_violation_rolls_back_the_earlier_entries() {
     let db = database().await;
@@ -254,6 +264,7 @@ async fn a_unique_violation_rolls_back_the_earlier_entries() {
     assert_eq!(count(&db).await, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = database().await;
@@ -286,6 +297,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     assert_eq!(count(&db).await, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_composite_key_inserts_and_returns_its_key() {
     let db = database().await;
@@ -313,6 +325,7 @@ async fn a_composite_key_inserts_and_returns_its_key() {
     assert_eq!(inserted.value, "hi");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn an_empty_batch_is_a_no_op() {
     let db = database().await;
@@ -326,6 +339,7 @@ async fn an_empty_batch_is_a_no_op() {
     assert_eq!(count(&db).await, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn insert_accepts_model_and_insert_input() {
     let db = database().await;
@@ -359,6 +373,7 @@ async fn insert_accepts_model_and_insert_input() {
     assert_eq!(loaded.version, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn identity_columns_insert_and_return_generated_pks() {
     let db = database().await;
@@ -386,6 +401,7 @@ async fn identity_columns_insert_and_return_generated_pks() {
     assert_eq!(always[1].id, 2);
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> Db {
     use appframe::db::Model as _;
     let db = Db::connect_sqlite_memory().await.unwrap();
@@ -401,6 +417,7 @@ async fn sqlite_database() -> Db {
     db
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_defaults_composite_keys_identities_and_rollback() {
     let db = sqlite_database().await;

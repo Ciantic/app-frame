@@ -5,6 +5,8 @@ use super::seller::SellerId;
 use crate::db::primitives::date::Date;
 use crate::db::primitives::language::Language;
 use crate::db::primitives::money::Money;
+use appframe::db::SQLITE_NOW_EXPR;
+use appframe::db::SQLITE_UUIDV7_EXPR;
 use appframe::db::db_model;
 use chrono::DateTime;
 use chrono::Utc;
@@ -12,13 +14,13 @@ use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
 db_model! {
-    pub type InvoiceId(Uuid) as "uuid" = "uuidv7()";
+    pub type InvoiceId(Uuid) as postgres("uuid" = "uuidv7()") and sqlite("text" = SQLITE_UUIDV7_EXPR);
 
     pub table Invoice("invoice") {
         columns: {
             id: InvoiceId = inherit,
             tenant_id: TenantId,
-            number: Option<String> as "text",
+            number: Option<String> as postgres("text") and sqlite("text"),
             customer_id: Option<CustomerId>,
             seller_id: Option<SellerId>,
             language: Option<Language>,
@@ -26,12 +28,15 @@ db_model! {
             due_date: Option<Date>,
             net_amount: Money = inherit,
             tax_amount: Money = inherit,
-            total_amount: Money = virtual(r#""net_amount" + "tax_amount""#),
-            notes: Option<String> as "text",
-            created_at: DateTime<Utc> as "timestamptz" = "now()",
-            updated_at: DateTime<Utc> as "timestamptz" = "now()",
-            deleted_at: Option<DateTime<Utc>> as "timestamptz",
-            version: i64 as "bigint" = "0",
+            total_amount: Money = virtual(
+                postgres: r#""net_amount" + "tax_amount""#,
+                sqlite: r#"printf('%.2f', cast("net_amount" as real) + cast("tax_amount" as real))"#,
+            ),
+            notes: Option<String> as postgres("text") and sqlite("text"),
+            created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            updated_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            deleted_at: Option<DateTime<Utc>> as postgres("timestamptz") and sqlite("text"),
+            version: i64 as postgres("bigint" = "0") and sqlite("integer" = "0"),
         }
 
         primary_key: id,
@@ -68,7 +73,7 @@ db_model! {
 
         order: [created_at, updated_at],
 
-        triggers: {
+        postgres_triggers: {
             invoice_totals {
                 timing: before,
                 events: [insert, update],

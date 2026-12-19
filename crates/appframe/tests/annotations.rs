@@ -47,7 +47,10 @@ struct WidgetLog {
 
 /// A read-only row source that is a query rather than a table.
 #[derive(DbModel)]
-#[db(subquery = "SELECT tenant_id, status, total FROM orders WHERE vip")]
+#[db(subquery(
+    postgres = "SELECT tenant_id, status, total FROM orders WHERE vip",
+    sqlite = "SELECT tenant_id, status, total FROM orders WHERE vip"
+))]
 #[expect(dead_code, reason = "the fields exist only to derive the row metadata")]
 struct VipOrders {
     #[db(write_guard)]
@@ -73,7 +76,10 @@ struct Size {
 
 /// A subquery splices a fragment's columns the same way a table does.
 #[derive(DbModel)]
-#[db(subquery = "SELECT width, height FROM sizes")]
+#[db(subquery(
+    postgres = "SELECT width, height FROM sizes",
+    sqlite = "SELECT width, height FROM sizes"
+))]
 #[expect(dead_code, reason = "the field exists only to derive the row metadata")]
 struct SizeRow {
     #[db(flatten)]
@@ -146,12 +152,14 @@ struct Annotated {
     name: String,
 
     #[db(pgtype = "int8")]
-    #[db(pg_virtual = "1")]
+    #[db(generated(postgres = "1", sqlite = "1"))]
     generated: i64,
 }
 
 #[derive(DbModel, appframe::db::DbInsert, appframe::db::DbPatch)]
 #[db(table = "triggered")]
+#[db(sqlite_trigger(name = "triggered_struct", timing = after, events(insert, delete), body = "select 1;"))]
+#[db(sqlite_trigger(name = "triggered_total", on = "other", timing = after, events(insert, update, delete), body = "select 1;"))]
 #[db(pg_trigger(
     name = "triggered_struct",
     timing = after,
@@ -311,7 +319,7 @@ fn derive_generates_relations_constraints_and_generated_columns() {
     assert_eq!(meta.triggers.len(), 1);
     assert_eq!(meta.triggers[0].name, "annotated_trigger");
     assert_eq!(meta.triggers[0].table, "annotated");
-    assert!(meta.trigger_definitions.is_empty());
+    assert!(meta.postgres_trigger_definitions.is_empty());
 
     assert_eq!(meta.unique_keys.len(), 2);
     assert_eq!(meta.unique_keys[0].columns, ["tenant_id", "id"]);
@@ -321,7 +329,7 @@ fn derive_generates_relations_constraints_and_generated_columns() {
     assert_eq!(meta.indexes[0].name, "annotated_name_idx");
     assert_eq!(meta.indexes[0].columns, ["name"]);
 
-    assert_eq!(meta.columns[4].generated, Some("1"));
+    assert_eq!(meta.columns[4].generated.map(|sql| sql.postgres), Some("1"));
     assert_eq!(meta.columns[0].generated, None);
 }
 
@@ -343,8 +351,8 @@ fn derive_generates_trigger_declarations_and_definitions() {
         ]
     );
 
-    assert_eq!(meta.trigger_definitions.len(), 2);
-    let definition = &meta.trigger_definitions[0];
+    assert_eq!(meta.postgres_trigger_definitions.len(), 2);
+    let definition = &meta.postgres_trigger_definitions[0];
     assert_eq!(definition.name, "triggered_struct");
     assert_eq!(definition.table, "triggered");
     assert_eq!(definition.timing, appframe::db::TriggerTiming::After);
@@ -361,7 +369,7 @@ fn derive_generates_trigger_declarations_and_definitions() {
     assert_eq!(definition.language, "plpgsql");
     assert_eq!(definition.body, "begin return null; end;");
 
-    let definition = &meta.trigger_definitions[1];
+    let definition = &meta.postgres_trigger_definitions[1];
     assert_eq!(definition.name, "triggered_total");
     assert_eq!(definition.table, "other");
     assert_eq!(
@@ -461,7 +469,7 @@ fn subquery_metadata_has_sql_and_no_table() {
 
     assert_eq!(meta.table(), None);
     assert_eq!(
-        subquery.sql,
+        subquery.sql.postgres,
         "SELECT tenant_id, status, total FROM orders WHERE vip"
     );
     assert_eq!(

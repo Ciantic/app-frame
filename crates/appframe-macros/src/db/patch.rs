@@ -16,7 +16,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     if let annotations::Shape::SubQuery(_) = annotations.shape {
         return Err(syn::Error::new_spanned(
             input,
-            "`DbPatch` cannot be derived for a `#[db(subquery = \"...\")]` struct; a subquery is \
+            "`DbPatch` cannot be derived for a `#[db(subquery(...))]` struct; a subquery is \
              read-only",
         ));
     }
@@ -152,7 +152,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let inner = non_optional(ty);
         let underlying = annotations::underlying(ty);
         let pg_type_expr = match pg_type {
-            annotations::PgType::Declared(s) => quote!(#s),
+            annotations::PgType::Declared(s, _) => quote!(#s),
             annotations::PgType::Inherited => {
                 quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
             }
@@ -300,7 +300,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let updated_at_default_sql = if is_updated_at {
             match pg_default {
-                PgDefault::Declared(s) => quote!(::core::option::Option::Some(#s)),
+                PgDefault::Declared(s, _) => quote!(::core::option::Option::Some(#s)),
                 PgDefault::Inherited => quote!(<#underlying as ::appframe::db::DbType>::PG_DEFAULT),
                 PgDefault::None => quote!(::core::option::Option::None),
             }
@@ -330,7 +330,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             });
         }
 
-        let is_pg_array = matches!(pg_type, annotations::PgType::Declared(s) if s.trim().ends_with("[]"))
+        let is_pg_array = matches!(pg_type, annotations::PgType::Declared(s, _) if s.trim().ends_with("[]"))
             || is_vec_type(inner);
 
         let bind_single_body = quote! {
@@ -851,7 +851,7 @@ mod tests {
     fn rejects_a_subquery() {
         let input = syn::parse_str::<DeriveInput>(
             r#"
-            #[db(subquery = "SELECT id FROM widget")]
+            #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: Uuid,

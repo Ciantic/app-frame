@@ -38,6 +38,7 @@ use appframe::state::Auth;
 use appframe::state::SetState;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use serde::Deserialize;
 use serde::Serialize;
@@ -241,6 +242,9 @@ impl Authenticator<TestState> for HeaderAuth {
 
 fn state() -> TestState {
     TestState {
+        #[cfg(not(feature = "postgres"))]
+        db: appframe::db::Db::from(sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap()),
+        #[cfg(feature = "postgres")]
         db: appframe::db::Db::from(
             sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/none")
@@ -331,19 +335,21 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
     assert_eq!(method_not_allowed.status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+async fn widget_database(db: appframe::db::Db) -> appframe::db::Db {
+    use appframe::db::Model;
+    let tables = [Widget::meta().into_table()];
+    let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
+    db.execute_raw(&sql).await.unwrap();
+    db
+}
+
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    db.execute_raw(
-        r#"create table "widget" (
-            "id" uuid primary key,
-            "tenant_id" uuid not null,
-            "name" text not null,
-            "version" bigint not null default 0
-        )"#,
-    )
-    .await
-    .unwrap();
+    let db = widget_database(appframe::db::Db::from(
+        PgtestServer::start().await.database().await,
+    ))
+    .await;
 
     let state = TestState { db };
     let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
@@ -460,20 +466,26 @@ async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
     assert_eq!(missing_delete.status, StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    db.execute_raw(
-        r#"create table "widget" (
-            "id" uuid primary key,
-            "tenant_id" uuid not null,
-            "name" text not null,
-            "version" bigint not null default 0
-        )"#,
-    )
-    .await
-    .unwrap();
+    let db = widget_database(appframe::db::Db::from(
+        PgtestServer::start().await.database().await,
+    ))
+    .await;
+    check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(db).await;
+}
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
+    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
+    check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(db).await;
+}
+
+async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(
+    db: appframe::db::Db,
+) {
     let base_state = TestState { db: db.clone() };
     let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
         .add_route(query_route::<Widget>("/widgets"))
@@ -664,20 +676,26 @@ fn custom_authorizers_work_without_has_session_and_control_route_meta() {
     assert!(router.routes()[6].metadata.scoped_permissions.is_empty());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
-    db.execute_raw(
-        r#"create table "widget" (
-            "id" uuid primary key,
-            "tenant_id" uuid not null,
-            "name" text not null,
-            "version" bigint not null default 0
-        )"#,
-    )
-    .await
-    .unwrap();
+    let db = widget_database(appframe::db::Db::from(
+        PgtestServer::start().await.database().await,
+    ))
+    .await;
+    check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(db).await;
+}
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_query_authorize_closure_can_scope_queries_and_run_without_session_trait() {
+    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
+    check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(db).await;
+}
+
+async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(
+    db: appframe::db::Db,
+) {
     let state = TestState { db };
     let tenant_a = Uuid::from_u128(10);
     let tenant_b = Uuid::from_u128(20);
@@ -750,19 +768,10 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
     assert_eq!(rows[0]["name"], "A");
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_live_crud_routes_handle_merge_patch_delete_and_conflicts() {
-    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
-    db.execute_raw(
-        r#"create table "widget" (
-            "id" text primary key not null,
-            "tenant_id" text not null,
-            "name" text not null,
-            "version" integer not null default 0
-        )"#,
-    )
-    .await
-    .unwrap();
+    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
 
     let state = TestState { db };
     let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()

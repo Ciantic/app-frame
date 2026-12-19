@@ -36,7 +36,7 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     fn nullable(self) -> bool;
 
     /// The generated-column expression, or `None` when the column is ordinary.
-    fn generated(self) -> Option<&'static str>;
+    fn generated(self) -> Option<crate::db::DialectSql>;
 
     /// The comparisons the column may be queried with, in declaration order.
     fn query_ops(self) -> &'static [FilterOperator];
@@ -111,7 +111,7 @@ impl<C: Column> ErasedColumn for C {
         Column::nullable(*self)
     }
 
-    fn generated(&self) -> Option<&'static str> {
+    fn generated(&self) -> Option<crate::db::DialectSql> {
         Column::generated(*self)
     }
 

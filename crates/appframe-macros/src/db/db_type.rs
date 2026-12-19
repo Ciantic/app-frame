@@ -10,6 +10,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let pg_type = &annotations.pg_type;
     let pg_default = optional(annotations.pg_default.as_deref());
+    let sqlite_type = optional(annotations.sqlite_type.as_deref());
+    let sqlite_default = match &annotations.sqlite_default {
+        Some(sql) => quote!(::core::option::Option::Some(#sql)),
+        None => quote!(::core::option::Option::None),
+    };
     let schema_impl = expand_type_schema(input, &annotations);
     let codec_impl = super::codec::expand(input).unwrap_or_else(|_| quote!());
 
@@ -17,7 +22,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         #[automatically_derived]
         impl #impl_generics ::appframe::db::DbType for #name #type_generics #where_clause {
             const PG_TYPE: &'static str = #pg_type;
+            const SQLITE_TYPE: ::core::option::Option<&'static str> = #sqlite_type;
             const PG_DEFAULT: ::core::option::Option<&'static str> = #pg_default;
+            const SQLITE_DEFAULT: ::core::option::Option<&'static str> = #sqlite_default;
         }
 
         #codec_impl

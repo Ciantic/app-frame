@@ -31,14 +31,24 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let literal = name.to_string();
                 let literal = literal.trim_start_matches("r#");
                 let ty = annotations::underlying(ty);
+                let sqlite_type = match pg_type {
+                    annotations::PgType::Declared(_, Some(sql)) => quote!(::core::option::Option::Some(#sql)),
+                    annotations::PgType::Inherited => quote!(<#ty as ::appframe::db::DbType>::SQLITE_TYPE),
+                    _ => quote!(::core::option::Option::None),
+                };
                 let pg_type = match pg_type {
-                    annotations::PgType::Declared(pg_type) => quote!(#pg_type),
+                    annotations::PgType::Declared(pg_type, _) => quote!(#pg_type),
                     annotations::PgType::Inherited => {
                         quote!(<#ty as ::appframe::db::DbType>::PG_TYPE)
                     }
                 };
+                let sqlite_default = match pg_default {
+                    annotations::PgDefault::Declared(_, Some(sql)) => quote!(::core::option::Option::Some(#sql)),
+                    annotations::PgDefault::Inherited => quote!(<#ty as ::appframe::db::DbType>::SQLITE_DEFAULT),
+                    _ => quote!(::core::option::Option::None),
+                };
                 let pg_default = match pg_default {
-                    annotations::PgDefault::Declared(default) => {
+                    annotations::PgDefault::Declared(default, _) => {
                         quote!(::core::option::Option::Some(#default))
                     }
                     annotations::PgDefault::None => quote!(::core::option::Option::None),
@@ -47,7 +57,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     }
                 };
                 let generated = match generated {
-                    Some(expression) => quote!(::core::option::Option::Some(#expression)),
+                    Some([pg, sq]) => quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })),
                     None => quote!(::core::option::Option::None),
                 };
                 let identity = match identity {
@@ -88,7 +98,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     columns.push(::appframe::db::ColumnMeta {
                         name: #literal,
                         pg_type: #pg_type,
+                        sqlite_type: #sqlite_type,
                         pg_default: #pg_default,
+                        sqlite_default: #sqlite_default,
                         nullable: #nullable,
                         generated: #generated,
                         identity: #identity,
@@ -135,7 +147,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             }))
         },
-        annotations::Shape::SubQuery(sql) => {
+        annotations::Shape::SubQuery([pg, sq]) => {
             let tiebreaker: Vec<&str> = annotations
                 .tiebreaker
                 .as_deref()
@@ -162,7 +174,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     #(#push_columns)*
 
                     ::appframe::db::SubQuery {
-                        sql: #sql,
+                        sql: ::appframe::db::DialectSql {postgres: #pg, sqlite: #sq},
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
                         tiebreaker: &[#(#tiebreaker),*],
                         query_permissions: &[#(#query_permissions),*],
@@ -256,8 +268,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 })
                 .collect();
 
-            let trigger_definitions: Vec<TokenStream2> = annotations
-                .trigger_definitions
+            let postgres_trigger_definitions: Vec<TokenStream2> = annotations
+                .postgres_trigger_definitions
                 .iter()
                 .map(|trigger| {
                     let name = &trigger.name;
@@ -302,7 +314,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     let body = &trigger.body;
 
                     quote! {
-                        ::appframe::db::Trigger {
+                        ::appframe::db::PostgresTrigger {
                             name: #name,
                             table: #table,
                             timing: #timing,
@@ -397,8 +409,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     let indexes: ::std::vec::Vec<::appframe::db::Index> = vec![#(#indexes),*];
                     let triggers: ::std::vec::Vec<::appframe::db::TriggerRef> =
                         vec![#(#triggers),*];
-                    let trigger_definitions: ::std::vec::Vec<::appframe::db::Trigger> =
-                        vec![#(#trigger_definitions),*];
+                    let postgres_trigger_definitions: ::std::vec::Vec<::appframe::db::PostgresTrigger> =
+                        vec![#(#postgres_trigger_definitions),*];
                     let sqlite_trigger_definitions:
                         ::std::vec::Vec<::appframe::db::SqliteTrigger> =
                         vec![#(#sqlite_trigger_definitions),*];
@@ -415,8 +427,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         unique_keys: ::std::boxed::Box::leak(unique_keys.into_boxed_slice()),
                         indexes: ::std::boxed::Box::leak(indexes.into_boxed_slice()),
                         triggers: ::std::boxed::Box::leak(triggers.into_boxed_slice()),
-                        trigger_definitions:
-                            ::std::boxed::Box::leak(trigger_definitions.into_boxed_slice()),
+                        postgres_trigger_definitions:
+                            ::std::boxed::Box::leak(postgres_trigger_definitions.into_boxed_slice()),
                         sqlite_trigger_definitions: ::std::boxed::Box::leak(
                             sqlite_trigger_definitions.into_boxed_slice(),
                         ),

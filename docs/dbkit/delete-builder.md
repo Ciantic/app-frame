@@ -45,7 +45,7 @@ pub struct UserPKV {
   database value: `Type + Encode + Serialize + PartialEq + Debug`, which a
   transparent `#[derive(sqlx::Type)]` newtype already is.
 
-A `#[db(fragment)]` or `#[db(subquery = "...")]` model has no table and cannot
+A `#[db(fragment)]` or `#[db(subquery(postgres = "...", sqlite = "..."))]` model has no table and cannot
 derive `DbDelete`.
 
 ## Applying deletes

@@ -91,10 +91,12 @@ struct Odd {
 /// A model whose row source is a query, written with a `WITH` clause.
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[expect(dead_code, reason = "the fields exist only to derive the row metadata")]
-#[db(
-    subquery = "WITH vip AS (SELECT status, total FROM orders WHERE vip) SELECT status, total \
-                FROM vip"
-)]
+#[db(subquery(
+    postgres = "WITH vip AS (SELECT status, total FROM orders WHERE vip) SELECT status, total \
+                FROM vip",
+    sqlite = "WITH vip AS (SELECT status, total FROM orders WHERE vip) SELECT status, total FROM \
+              vip"
+))]
 struct VipOrder {
     #[db(pgtype = "varchar(20)")]
     #[db(query_ops(eq, any))]
@@ -138,6 +140,7 @@ fn build_error(query: &Query<Order>) -> String {
         .to_string()
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_subquery_model_renders_its_query_as_a_derived_table() {
     let query = VipOrder::query()
@@ -175,6 +178,7 @@ fn a_subquery_model_supports_both_query_faces() {
         .unwrap();
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn the_goal_example_builds_the_documented_sql() {
     let query = Order::query()
@@ -248,6 +252,7 @@ fn the_json_payload_builds_the_same_query() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_key_without_a_suffix_is_eq() {
     let bare = parse::<Order>(r#"{"vip": true}"#).unwrap();
@@ -260,6 +265,7 @@ fn a_key_without_a_suffix_is_eq() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn several_keys_are_a_conjunction() {
     let query = parse::<Order>(r#"{"status": "open", "vip": true}"#).unwrap();
@@ -310,6 +316,7 @@ fn neq_with_null_is_not_null() {
     }
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_list_is_one_array_parameter() {
     let query = Order::query().filters([c().status.any(["open", "paid"])]);
@@ -331,6 +338,7 @@ fn a_list_is_one_array_parameter() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn not_any_is_all() {
     let query = parse::<Order>(r#"{"status__not_any": ["open"]}"#).unwrap();
@@ -341,6 +349,7 @@ fn not_any_is_all() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn between_binds_two_parameters() {
     let query = Order::query().filters([c().total.between(100, 500)]);
@@ -355,6 +364,7 @@ fn between_binds_two_parameters() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn an_open_range_is_two_leaves() {
     let query = Order::query().filters([c().total.gte(100), c().total.lt(500)]);
@@ -369,6 +379,7 @@ fn an_open_range_is_two_leaves() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_pattern_operator_renders_its_keyword() {
     let query = parse::<Order>(r#"{"status__ilike": "op%"}"#).unwrap();
@@ -382,6 +393,7 @@ fn a_pattern_operator_renders_its_keyword() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn the_array_operators_mirror_in() {
     assert_eq!(
@@ -419,6 +431,7 @@ fn the_array_operators_mirror_in() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_projection_lists_the_selected_columns_in_the_order_they_were_given() {
     let query = Order::query()
@@ -586,6 +599,7 @@ fn select_serializes_before_filters_and_paging() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn ordering_renders_after_the_filters_and_before_paging() {
     let query = Order::query()
@@ -737,6 +751,7 @@ fn the_order_cap_is_sixteen_terms() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn paging_binds_parameters_and_is_absent_when_unset() {
     let query = Order::query()
@@ -768,6 +783,7 @@ fn paging_binds_parameters_and_is_absent_when_unset() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_disjunction_is_parenthesized_even_at_the_top_level() {
     let query = Order::query().filters([Filter::or([c().status.eq("open"), c().vip.eq(true)])]);
@@ -778,6 +794,7 @@ fn a_disjunction_is_parenthesized_even_at_the_top_level() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn mixed_depth_keeps_its_leaves_flat() {
     let payload = r#"{"filters":{"status":"open","or":[{"vip":true},{"and":[{"total__gte":100},{"total__lt":500}]}],"tags__contains":"gift"}}"#;
@@ -800,6 +817,7 @@ fn mixed_depth_keeps_its_leaves_flat() {
     assert_eq!(Query::<Order>::parse(payload).unwrap(), query);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn two_or_children_fall_back_to_the_and_wrapper() {
     let query = Order::query().filters([
@@ -818,6 +836,7 @@ fn two_or_children_fall_back_to_the_and_wrapper() {
     assert_eq!(Query::<Order>::parse(payload).unwrap(), query);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_single_child_group_keeps_its_parentheses() {
     let query = Order::query().filters([Filter::and([c().status.eq("open")])]);
@@ -832,6 +851,7 @@ fn a_single_child_group_keeps_its_parentheses() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn nesting_is_structural_until_normalized() {
     let query = Order::query().filters([Filter::and([
@@ -849,6 +869,7 @@ fn nesting_is_structural_until_normalized() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_redundant_and_stays_nested() {
     let query = Order::query().filters([Filter::and([
@@ -996,6 +1017,7 @@ fn a_duplicate_key_is_rejected() {
     assert!(message.starts_with("duplicate key `vip`"), "{message}");
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn text_contains_renders_escaped_like() {
     let parsed = parse::<Odd>(r#"{"title__contains": "100%_open"}"#).unwrap();
@@ -1032,6 +1054,7 @@ struct Reserved {
     filters: String,
 }
 
+#[cfg(feature = "postgres")]
 fn built_reserved(query: &Query<Reserved>) -> (String, Vec<serde_json::Value>) {
     let built = query.render().expect("the query renders");
     let values = built.values_json();
@@ -1065,6 +1088,7 @@ fn a_column_named_or_wins_over_the_combinator() {
     assert!(message.contains("has no JSON form"), "{message}");
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn paging_lives_beside_the_filters_not_inside_them() {
     // `limit` is not a filter key at all, so inside `filters` it is a column name like any other.
@@ -1101,6 +1125,7 @@ fn filters_must_be_an_object() {
     assert!(message.contains("expected a filters object"), "{message}");
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn empty_filters_match_every_row() {
     let query = Query::<Order>::parse(r#"{"filters": {}, "limit": 20}"#).unwrap();
@@ -1302,6 +1327,7 @@ struct Frame {
     label: String,
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_flattened_handle_builds_a_filter_of_the_parent_model() {
     let query = Frame::query().filters([Frame::columns().size.width.gte(10)]);
@@ -1315,6 +1341,7 @@ fn a_flattened_handle_builds_a_filter_of_the_parent_model() {
     );
 }
 
+#[cfg(feature = "postgres")]
 fn built_frame(query: &Query<Frame>) -> (String, Vec<serde_json::Value>) {
     let built = query.render().expect("the query renders");
     let values = built.values_json();
@@ -1356,6 +1383,7 @@ fn a_value_of_the_wrong_json_kind_names_the_column() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_custom_pgtype_column_decodes_via_its_rust_type() {
     let parsed = parse::<Odd>(r#"{"weight": 1.5}"#).unwrap();
@@ -1470,6 +1498,7 @@ fn project_graph() -> appframe::db::QueryGraph {
         .with_relation(PROJECT_TASKS)
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn starts_and_ends_with_escape_like_wildcards() {
     let ac = Account::columns();
@@ -1498,6 +1527,7 @@ fn starts_and_ends_with_escape_like_wildcards() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn include_round_trips_and_plans_split_queries() {
     let graph = project_graph();
@@ -1645,6 +1675,7 @@ fn add_model_registers_cyclic_relations_and_respects_includable_false() {
     ));
 }
 
+#[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_rendering_uses_dialect_specific_sql() {
     let q = Order::query().filters([

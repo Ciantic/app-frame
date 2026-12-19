@@ -15,7 +15,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     if let annotations::Shape::SubQuery(_) = annotations.shape {
         return Err(syn::Error::new_spanned(
             input,
-            "`DbInsert` cannot be derived for a `#[db(subquery = \"...\")]` struct; a subquery is \
+            "`DbInsert` cannot be derived for a `#[db(subquery(...))]` struct; a subquery is \
              read-only",
         ));
     }
@@ -118,7 +118,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.updated_at.as_ref() == Some(field)
                     || annotations.write_guards.contains(field);
                 let optional = match pg_default {
-                    PgDefault::Declared(_) | PgDefault::Inherited => true,
+                    PgDefault::Declared(_, _) | PgDefault::Inherited => true,
                     PgDefault::None => *nullable || identity.is_some(),
                 };
                 if annotations.version.as_ref() == Some(field) && optional {
@@ -439,7 +439,7 @@ mod tests {
     fn rejects_a_subquery() {
         let input = syn::parse_str::<DeriveInput>(
             r#"
-            #[db(subquery = "SELECT id FROM widget")]
+            #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: Uuid,

@@ -1,11 +1,10 @@
 //! Database handle supporting pool-backed execution and savepoint-nested transactions across backends.
 
+use crate::db::Dialect;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
-use crate::db::codec::Dialect;
 use sqlx::AssertSqlSafe;
 use sqlx::Database;
-use sqlx::Executor;
 #[cfg(feature = "postgres")]
 use sqlx::PgPool;
 #[cfg(feature = "postgres")]
@@ -14,7 +13,7 @@ use sqlx::Postgres;
 use sqlx::Sqlite;
 #[cfg(feature = "sqlite")]
 use sqlx::SqlitePool;
-use sqlx::pool::PoolConnection;
+use sqlx::Transaction;
 #[cfg(feature = "sqlite")]
 use sqlx::sqlite::SqliteConnectOptions;
 #[cfg(feature = "sqlite")]
@@ -53,14 +52,14 @@ enum DbInner {
 
 #[derive(Debug)]
 struct TxState<DB: Database> {
-    conn: Mutex<Option<PoolConnection<DB>>>,
+    conn: Mutex<Option<Transaction<'static, DB>>>,
     next_savepoint: AtomicU64,
 }
 
 #[cfg(feature = "postgres")]
 impl From<PgPool> for Db {
     fn from(pool: PgPool) -> Self {
-        Self::from_pool(pool)
+        Self::from_pg_pool(pool)
     }
 }
 
@@ -74,13 +73,13 @@ impl From<SqlitePool> for Db {
 impl Db {
     /// Wraps an existing `PgPool`.
     #[cfg(feature = "postgres")]
-    pub fn from_pool(pool: PgPool) -> Self {
+    pub fn from_pg_pool(pool: PgPool) -> Self {
         Self {
             inner: DbInner::PgPool(pool),
         }
     }
 
-    /// Wraps an existing `SqlitePool`.
+    /// Use [`crate::db::sqlite::configure`] on the connection options before building a pool with decimal columns.
     #[cfg(feature = "sqlite")]
     pub fn from_sqlite_pool(pool: SqlitePool) -> Self {
         Self {
@@ -92,7 +91,7 @@ impl Db {
     #[cfg(feature = "postgres")]
     pub async fn connect_postgres(url: &str) -> Result<Self, sqlx::Error> {
         let pool = PgPool::connect(url).await?;
-        Ok(Self::from_pool(pool))
+        Ok(Self::from_pg_pool(pool))
     }
 
     /// Connects a new SQLite pool to `url` with foreign keys enabled and WAL mode for file databases.
@@ -100,7 +99,7 @@ impl Db {
     pub async fn connect_sqlite(url: &str) -> Result<Self, sqlx::Error> {
         let is_memory =
             url == "sqlite::memory:" || url.ends_with(":memory:") || url.contains("mode=memory");
-        let mut opts = SqliteConnectOptions::from_str(url)?
+        let mut opts = crate::db::sqlite::configure(SqliteConnectOptions::from_str(url)?)
             .create_if_missing(true)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
@@ -173,12 +172,6 @@ impl Db {
             DbInner::SqliteTx(_) => true,
             _ => false,
         }
-    }
-
-    /// Returns the underlying `PgPool` when backed by PostgreSQL and not inside a transaction.
-    #[cfg(feature = "postgres")]
-    pub fn pool(&self) -> Option<&PgPool> {
-        self.pg_pool()
     }
 
     /// Returns the underlying `PgPool` when backed by PostgreSQL and not inside a transaction.
@@ -416,146 +409,64 @@ impl Db {
         Fut: Future<Output = Result<T, E>>,
         E: From<sqlx::Error>,
     {
-        match &self.inner {
+        let counter = match &self.inner {
             #[cfg(feature = "postgres")]
             DbInner::PgPool(pool) => {
-                let mut conn = pool.acquire().await?;
-                Executor::execute(&mut *conn, "BEGIN").await?;
-                let state = Arc::new(TxState {
-                    conn: Mutex::new(Some(conn)),
-                    next_savepoint: AtomicU64::new(0),
-                });
-                let tx_db = Db {
-                    inner: DbInner::PgTx(Arc::clone(&state)),
-                };
-                let result = f(tx_db).await;
-                let mut guard = state.conn.lock().await;
-                let conn = guard.take();
-                drop(guard);
-
-                match result {
-                    Ok(value) => {
-                        let mut conn = conn.ok_or_else(|| {
-                            sqlx::Error::Protocol("transaction already finished".into())
-                        })?;
-                        Executor::execute(&mut *conn, "COMMIT").await?;
-                        Ok(value)
-                    }
-                    Err(err) => {
-                        if let Some(mut conn) = conn {
-                            let _ = Executor::execute(&mut *conn, "ROLLBACK").await;
-                        }
-                        Err(err)
-                    }
-                }
-            }
-            #[cfg(feature = "postgres")]
-            DbInner::PgTx(state) => {
-                let id = state.next_savepoint.fetch_add(1, Ordering::Relaxed);
-                let sp = format!("dbkit_sp_{id}");
-                {
-                    let mut guard = state.conn.lock().await;
-                    let conn = guard.as_deref_mut().ok_or_else(|| {
-                        sqlx::Error::Protocol("transaction already finished".into())
-                    })?;
-                    let sql = format!("SAVEPOINT {sp}");
-                    Executor::execute(conn, AssertSqlSafe(sql)).await?;
-                }
-
-                let result = f(self.clone()).await;
-
-                match result {
-                    Ok(value) => {
-                        let mut guard = state.conn.lock().await;
-                        let conn = guard.as_deref_mut().ok_or_else(|| {
-                            sqlx::Error::Protocol("transaction already finished".into())
-                        })?;
-                        let sql = format!("RELEASE SAVEPOINT {sp}");
-                        Executor::execute(conn, AssertSqlSafe(sql)).await?;
-                        Ok(value)
-                    }
-                    Err(err) => {
-                        let mut guard = state.conn.lock().await;
-                        if let Some(conn) = guard.as_deref_mut() {
-                            let rollback = format!("ROLLBACK TO SAVEPOINT {sp}");
-                            let _ = Executor::execute(&mut *conn, AssertSqlSafe(rollback)).await;
-                            let release = format!("RELEASE SAVEPOINT {sp}");
-                            let _ = Executor::execute(conn, AssertSqlSafe(release)).await;
-                        }
-                        Err(err)
-                    }
-                }
+                return run_transaction(pool.begin().await?, DbInner::PgTx, f).await;
             }
             #[cfg(feature = "sqlite")]
             DbInner::SqlitePool(pool) => {
-                let mut conn = pool.acquire().await?;
-                // Acquire write lock up front so concurrent SQLite writers wait on busy_timeout.
-                Executor::execute(&mut *conn, "BEGIN IMMEDIATE").await?;
-                let state = Arc::new(TxState {
-                    conn: Mutex::new(Some(conn)),
-                    next_savepoint: AtomicU64::new(0),
-                });
-                let tx_db = Db {
-                    inner: DbInner::SqliteTx(Arc::clone(&state)),
-                };
-                let result = f(tx_db).await;
-                let mut guard = state.conn.lock().await;
-                let conn = guard.take();
-                drop(guard);
-
-                match result {
-                    Ok(value) => {
-                        let mut conn = conn.ok_or_else(|| {
-                            sqlx::Error::Protocol("transaction already finished".into())
-                        })?;
-                        Executor::execute(&mut *conn, "COMMIT").await?;
-                        Ok(value)
-                    }
-                    Err(err) => {
-                        if let Some(mut conn) = conn {
-                            let _ = Executor::execute(&mut *conn, "ROLLBACK").await;
-                        }
-                        Err(err)
-                    }
-                }
+                let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                return run_transaction(tx, DbInner::SqliteTx, f).await;
             }
+            #[cfg(feature = "postgres")]
+            DbInner::PgTx(state) => &state.next_savepoint,
             #[cfg(feature = "sqlite")]
-            DbInner::SqliteTx(state) => {
-                let id = state.next_savepoint.fetch_add(1, Ordering::Relaxed);
-                let sp = format!("dbkit_sp_{id}");
-                {
-                    let mut guard = state.conn.lock().await;
-                    let conn = guard.as_deref_mut().ok_or_else(|| {
-                        sqlx::Error::Protocol("transaction already finished".into())
-                    })?;
-                    let sql = format!("SAVEPOINT {sp}");
-                    Executor::execute(conn, AssertSqlSafe(sql)).await?;
-                }
+            DbInner::SqliteTx(state) => &state.next_savepoint,
+        };
 
-                let result = f(self.clone()).await;
-
-                match result {
-                    Ok(value) => {
-                        let mut guard = state.conn.lock().await;
-                        let conn = guard.as_deref_mut().ok_or_else(|| {
-                            sqlx::Error::Protocol("transaction already finished".into())
-                        })?;
-                        let sql = format!("RELEASE SAVEPOINT {sp}");
-                        Executor::execute(conn, AssertSqlSafe(sql)).await?;
-                        Ok(value)
-                    }
-                    Err(err) => {
-                        let mut guard = state.conn.lock().await;
-                        if let Some(conn) = guard.as_deref_mut() {
-                            let rollback = format!("ROLLBACK TO SAVEPOINT {sp}");
-                            let _ = Executor::execute(&mut *conn, AssertSqlSafe(rollback)).await;
-                            let release = format!("RELEASE SAVEPOINT {sp}");
-                            let _ = Executor::execute(conn, AssertSqlSafe(release)).await;
-                        }
-                        Err(err)
-                    }
-                }
-            }
+        let id = counter.fetch_add(1, Ordering::Relaxed);
+        let sp = format!("dbkit_sp_{id}");
+        self.execute_raw(&format!("SAVEPOINT {sp}")).await?;
+        let result = f(self.clone()).await;
+        if result.is_err() {
+            self.execute_raw(&format!("ROLLBACK TO SAVEPOINT {sp}"))
+                .await?;
         }
+        self.execute_raw(&format!("RELEASE SAVEPOINT {sp}")).await?;
+        result
     }
+}
+
+async fn run_transaction<DB, T, E, F, Fut>(
+    tx: Transaction<'static, DB>,
+    wrap: fn(Arc<TxState<DB>>) -> DbInner,
+    f: F,
+) -> Result<T, E>
+where
+    DB: Database,
+    F: FnOnce(Db) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    E: From<sqlx::Error>,
+{
+    let state = Arc::new(TxState {
+        conn: Mutex::new(Some(tx)),
+        next_savepoint: AtomicU64::new(0),
+    });
+    let result = f(Db {
+        inner: wrap(Arc::clone(&state)),
+    })
+    .await;
+    let tx = state
+        .conn
+        .lock()
+        .await
+        .take()
+        .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+    if result.is_ok() {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    result
 }

@@ -7,6 +7,7 @@ use appframe::db::DeleteError;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -45,6 +46,7 @@ struct NoteLive {
     body: String,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "widget_live" (
         "id" uuid not null,
@@ -70,6 +72,7 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
@@ -78,6 +81,7 @@ async fn database() -> Db {
     db
 }
 
+#[cfg(feature = "postgres")]
 async fn seeded() -> Db {
     let db = database().await;
     let ph = |n| {
@@ -154,6 +158,7 @@ async fn note_count(db: &Db) -> i64 {
     i64::decode_db(&row, "count").unwrap()
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_batch_deletes_every_row() {
     let db = seeded().await;
@@ -183,6 +188,7 @@ async fn a_batch_deletes_every_row() {
     assert_eq!(count(&db).await, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_missing_row_rolls_back_the_earlier_deletes() {
     let db = seeded().await;
@@ -217,6 +223,7 @@ async fn a_missing_row_rolls_back_the_earlier_deletes() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_stale_version_rolls_back_the_earlier_deletes() {
     let db = seeded().await;
@@ -242,6 +249,7 @@ async fn a_stale_version_rolls_back_the_earlier_deletes() {
     assert_eq!(count(&db).await, 3);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_duplicate_key_rolls_back_the_batch() {
     let db = seeded().await;
@@ -264,6 +272,7 @@ async fn a_duplicate_key_rolls_back_the_batch() {
     assert_eq!(count(&db).await, 3);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = seeded().await;
@@ -304,6 +313,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     assert_eq!(count(&db).await, 3);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn an_unversioned_model_deletes_by_key() {
     let db = seeded().await;
@@ -316,6 +326,7 @@ async fn an_unversioned_model_deletes_by_key() {
     assert_eq!(note_count(&db).await, 1);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn an_empty_batch_is_rejected() {
     let db = seeded().await;
@@ -325,6 +336,7 @@ async fn an_empty_batch_is_rejected() {
     assert_eq!(count(&db).await, 3);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn execute_returning_returns_deleted_rows_in_input_order() {
     let db = seeded().await;
@@ -349,6 +361,7 @@ async fn execute_returning_returns_deleted_rows_in_input_order() {
     assert_eq!(count(&db).await, 1);
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_seeded() -> Db {
     let db = Db::connect_sqlite_memory().await.unwrap();
     db.execute_raw(
@@ -401,6 +414,7 @@ async fn sqlite_seeded() -> Db {
     db
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_delete_conflict_not_found_rollback_and_order() {
     let db = sqlite_seeded().await;

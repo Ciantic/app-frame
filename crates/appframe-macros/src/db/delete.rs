@@ -16,8 +16,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         annotations::Shape::SubQuery(_) => {
             return Err(syn::Error::new_spanned(
                 input,
-                "`DbDelete` cannot be derived for a `#[db(subquery = \"...\")]` struct; a \
-                 subquery is read-only",
+                "`DbDelete` cannot be derived for a `#[db(subquery(...))]` struct; a subquery is \
+                 read-only",
             ));
         }
         annotations::Shape::Fragment => {
@@ -426,7 +426,7 @@ fn column_pg_type(
             } if name == field => {
                 let underlying = annotations::underlying(ty);
                 Some(match pg_type {
-                    annotations::PgType::Declared(s) => quote!(#s),
+                    annotations::PgType::Declared(s, _) => quote!(#s),
                     annotations::PgType::Inherited => {
                         quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
                     }
@@ -469,7 +469,7 @@ mod tests {
     fn rejects_a_subquery() {
         let input = syn::parse_str::<DeriveInput>(
             r#"
-            #[db(subquery = "SELECT id FROM widget")]
+            #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: Uuid,

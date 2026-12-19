@@ -97,14 +97,15 @@ async fn check_computed_amounts(db: Db) {
     assert_eq!(header.total_amount, money(2636, 2));
     assert_eq!(header.version, 1);
 
-    InvoiceRow::patch([InvoiceRowPatch::new(row_id, row.version)
+    let returned = InvoiceRow::patch([InvoiceRowPatch::new(row_id, row.version)
         .set_tenant_id(tenant)
         .set_quantity(Quantity(Decimal::new(3, 0)))])
-    .execute(&db)
+    .execute_one_returning(&db)
     .await
     .unwrap();
 
     let row = invoice_row(&db, row_id).await;
+    assert_eq!(returned.total_amount, row.total_amount);
     assert_eq!(row.net_amount, money(3150, 2));
     assert_eq!(row.tax_amount, money(803, 2));
     assert_eq!(row.total_amount, money(3953, 2));

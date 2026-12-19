@@ -98,6 +98,7 @@ fn tenant(n: u128) -> TenantId {
     TenantId(Uuid::from_u128(n))
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn versioned_tenant_merge_renders_expected_sql() {
     let entry = WidgetMerge {
@@ -141,6 +142,7 @@ fn versioned_tenant_merge_renders_expected_sql() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn unversioned_composite_key_merge_renders_without_version_guards() {
     let entry = TranslationMerge {
@@ -198,4 +200,23 @@ fn preconditions_reject_empty_oversized_and_duplicate_batches() {
         matches!(big_err, MergeError::BatchTooLarge { actual: 1, max: 0 }),
         "{big_err}"
     );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_plans_conditional_insert_for_unversioned_merge() {
+    let entry = TranslationMerge {
+        lang: "en".to_owned(),
+        key: "hello".to_owned(),
+        value: "Hello!".to_owned(),
+    };
+    let plan = Translation::merge([entry])
+        .plan_for(appframe::db::Dialect::Sqlite)
+        .unwrap();
+    let [appframe::db::MergeStep::UpdateOrInsert { update, insert }] = plan.as_slice() else {
+        panic!("{plan:?}")
+    };
+    assert!(update.sql.starts_with("UPDATE "));
+    assert!(insert.sql.starts_with("INSERT "));
+    assert_eq!(insert.values.len(), 3);
 }

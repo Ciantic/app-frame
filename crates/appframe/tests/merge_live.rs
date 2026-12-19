@@ -7,6 +7,7 @@ use appframe::db::Patch;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -61,6 +62,7 @@ struct TranslationLive {
     value: String,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "widget_merge_live" (
         "id" uuid not null,
@@ -94,12 +96,14 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
     db.execute_raw(SCHEMA).await.unwrap();
     db
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn merge_inserts_updates_and_preserves_input_order() {
     let db = database().await;
@@ -163,6 +167,7 @@ async fn merge_inserts_updates_and_preserves_input_order() {
     assert!(mixed[1].value.updated_at > old_time());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn cross_tenant_collision_rolls_back_as_not_found() {
     let db = database().await;
@@ -212,6 +217,7 @@ async fn cross_tenant_collision_rolls_back_as_not_found() {
     assert!(matches!(err, MergeError::NotFound { .. }), "{err}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn version_conflict_and_unique_violation_are_classified() {
     let db = database().await;
@@ -246,6 +252,7 @@ async fn version_conflict_and_unique_violation_are_classified() {
     assert!(matches!(err, MergeError::Conflict { .. }), "{err}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn unversioned_merge_performs_unconditional_upsert() {
     let db = database().await;
@@ -287,6 +294,7 @@ async fn unversioned_merge_performs_unconditional_upsert() {
     assert_eq!(second[1].action, MergeAction::Inserted);
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> Db {
     let db = Db::connect_sqlite_memory().await.unwrap();
     db.execute_raw(
@@ -315,6 +323,7 @@ async fn sqlite_database() -> Db {
     db
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_merge_inserts_updates_conflicts_and_unversioned_upsert() {
     let db = sqlite_database().await;

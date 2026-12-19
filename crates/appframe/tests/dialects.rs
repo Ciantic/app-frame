@@ -1,0 +1,92 @@
+use appframe::db::Db;
+use appframe::db::DbModel;
+use appframe::db::DbQuery;
+use rust_decimal::Decimal;
+
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
+#[db(table = "amounts")]
+struct Amount {
+    #[db(primary_key)]
+    #[db(pgtype = "bigint")]
+    id: i64,
+
+    #[db(pgtype = "numeric")]
+    #[db(query_ops(eq, any, gt, between))]
+    #[db(orderable)]
+    amount: Option<Decimal>,
+}
+
+async fn check_amounts(db: Db) {
+    use appframe::db::Model;
+    let tables = [Amount::meta().into_table()];
+    db.execute_raw(&appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap())
+        .await
+        .unwrap();
+    db.execute_raw(
+        "INSERT INTO amounts VALUES (1, '31.50'), (2, NULL), (3, '9007199254740993'), (4, \
+         '9007199254740992'), (5, '-10')",
+    )
+    .await
+    .unwrap();
+    let value = Decimal::new(315, 1);
+    let col = Amount::columns().amount;
+    for filter in [col.eq(value), col.any([value]), col.between(value, value)] {
+        let rows = Amount::query()
+            .filters([filter])
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].amount, Some(value));
+    }
+    let rows = Amount::query()
+        .filters([col.gt(Decimal::from(9007199254740992i64))])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [3]);
+    for (order, expected) in [(col.asc(), [5, 1, 4, 3, 2]), (col.desc(), [2, 3, 4, 1, 5])] {
+        let rows = Amount::query()
+            .order_by([order])
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_decimal_and_null_ordering() {
+    check_amounts(Db::from(
+        pgtest_server::PgtestServer::start().await.database().await,
+    ))
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_decimal_and_null_ordering() {
+    check_amounts(Db::connect_sqlite_memory().await.unwrap()).await;
+}
+
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
+#[db(subquery(postgres = "SELECT 17::bigint AS value", sqlite = "SELECT 29 AS value"))]
+struct EngineValue {
+    #[db(pgtype = "bigint")]
+    value: i64,
+}
+
+#[tokio::test]
+async fn subqueries_select_the_active_dialect() {
+    #[cfg(feature = "postgres")]
+    {
+        let db = Db::from(pgtest_server::PgtestServer::start().await.database().await);
+        assert_eq!(EngineValue::query().fetch_one(&db).await.unwrap().value, 17);
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let db = Db::connect_sqlite_memory().await.unwrap();
+        assert_eq!(EngineValue::query().fetch_one(&db).await.unwrap().value, 29);
+    }
+}

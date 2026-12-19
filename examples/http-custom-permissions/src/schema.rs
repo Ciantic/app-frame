@@ -9,5 +9,8 @@ pub static SCHEMA: DdlSchema = DdlSchema {
     name: "http-custom-permissions",
     models: &MODELS,
     dependencies: &[],
-    source: SchemaSource::Handwritten(include_str!("schema.sql")),
+    source: SchemaSource::Handwritten(appframe::db::DialectSql {
+        postgres: include_str!("postgres.sql"),
+        sqlite: include_str!("sqlite.sql"),
+    }),
 };

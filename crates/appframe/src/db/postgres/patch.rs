@@ -1,0 +1,392 @@
+use crate::db::Db;
+use crate::db::DbArguments;
+use crate::db::DbRow;
+use crate::db::Dialect;
+use crate::db::FromDbRow;
+use crate::db::TableMeta;
+use crate::db::batch::ColPresence;
+use crate::db::batch::is_array_pg_type;
+use crate::db::batch::key_string;
+use crate::db::patch::query::PatchError;
+use crate::db::patch::query::PatchLimits;
+use crate::db::patch::query::PatchRow;
+use crate::db::patch::query::RenderedPatch;
+use crate::db::patch::query::check_batch_preconditions;
+use crate::db::patch::query::map_constraint_error;
+use crate::db::patch::query::render_single_entry;
+use crate::db::patch::query::table_meta;
+use crate::db::query::render::push_identifier;
+use crate::db::query::render::quoted;
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+pub(crate) async fn execute<P, R>(
+    db: &Db,
+    meta: &'static TableMeta,
+    entries: &[P],
+    rendered: RenderedPatch,
+    expected_keys: &[String],
+    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error>,
+) -> Result<Vec<R>, PatchError>
+where
+    P: PatchRow,
+{
+    db.transaction(|tx| async move {
+        let rows = tx
+            .fetch_all_raw(rendered.sql, rendered.arguments)
+            .await
+            .map_err(map_constraint_error)?;
+
+        let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let (key, val) = decode_row(row)?;
+            returned.insert(key, val);
+        }
+
+        if returned.len() == expected_keys.len() {
+            let mut ordered = Vec::with_capacity(expected_keys.len());
+            for key in expected_keys {
+                let val = returned.remove(key).ok_or_else(|| {
+                    PatchError::SqlError(format!("patch RETURNING missing expected key {key}"))
+                })?;
+                ordered.push(val);
+            }
+            return Ok(ordered);
+        }
+
+        let missing_indices: Vec<usize> = expected_keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| !returned.contains_key(key.as_str()))
+            .map(|(idx, _)| idx)
+            .collect();
+        let missing_detail = missing_indices
+            .iter()
+            .map(|&idx| expected_keys[idx].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        if meta.version.is_some() {
+            let id_cols = P::identity_columns();
+            let wg_cols = P::write_guard_columns();
+            if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+                let mut select_sql = String::new();
+                for (idx, col) in meta.primary_key.iter().enumerate() {
+                    if idx > 0 {
+                        select_sql.push_str(", ");
+                    }
+                    select_sql.push_str("_t.");
+                    push_identifier(&mut select_sql, col);
+                }
+                let mut table_sql = String::new();
+                push_identifier(&mut table_sql, meta.table);
+
+                let mut args = DbArguments::for_dialect(tx.dialect());
+                let mut dummy = Vec::new();
+                let diag_sql = if missing_indices.len() == 1 {
+                    let entry = &entries[missing_indices[0]];
+                    entry.bind_single_identity(&mut args, &mut dummy)?;
+                    let mut where_sql = String::new();
+                    let mut ph = 0usize;
+                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            where_sql.push_str(" AND ");
+                        }
+                        ph += 1;
+                        where_sql.push_str("_t.");
+                        push_identifier(&mut where_sql, col);
+                        where_sql.push_str(&format!(" = ${ph}"));
+                    }
+                    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                        if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
+                            ph += 1;
+                            where_sql.push_str(" AND _t.");
+                            push_identifier(&mut where_sql, col);
+                            where_sql.push_str(&format!(" = ${ph}"));
+                        }
+                    }
+                    format!("SELECT {select_sql} FROM {table_sql} AS _t WHERE {where_sql}")
+                } else {
+                    let mut unnest_args = Vec::new();
+                    let mut values_cols = Vec::new();
+                    let mut join_clauses = Vec::new();
+                    let mut ph = 0usize;
+                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                        let alias = format!("k_{idx}");
+                        P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                        ph += 1;
+                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                        values_cols.push(quoted(&alias));
+                        join_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+                    }
+                    let wg_presences: Vec<Vec<bool>> = entries
+                        .iter()
+                        .map(PatchRow::write_guard_presences)
+                        .collect();
+                    for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+                        let has_present = wg_presences.iter().any(|r| r[idx]);
+                        if !has_present {
+                            continue;
+                        }
+                        let has_absent = wg_presences.iter().any(|r| !r[idx]);
+                        let alias = format!("wg_{idx}");
+                        P::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
+                        ph += 1;
+                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                        values_cols.push(quoted(&alias));
+                        if has_absent {
+                            join_clauses.push(format!(
+                                "(_v.{} IS NULL OR _t.{} = _v.{})",
+                                quoted(&alias),
+                                quoted(col),
+                                quoted(&alias)
+                            ));
+                        } else {
+                            join_clauses.push(format!(
+                                "_t.{} = _v.{}",
+                                quoted(col),
+                                quoted(&alias)
+                            ));
+                        }
+                    }
+                    format!(
+                        "SELECT {select_sql} FROM {table_sql} AS _t JOIN unnest({}) AS _v({}) ON \
+                         {}",
+                        unnest_args.join(", "),
+                        values_cols.join(", "),
+                        join_clauses.join(" AND ")
+                    )
+                };
+
+                let existing = tx.fetch_all_raw(diag_sql, args).await?;
+                let existing_keys: HashSet<String> = existing
+                    .iter()
+                    .map(|row| {
+                        let pk = P::Key::from_db_row(row)?;
+                        Ok(key_string(&pk))
+                    })
+                    .collect::<Result<_, sqlx::Error>>()?;
+                if missing_indices
+                    .iter()
+                    .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+                {
+                    return Err(PatchError::VersionConflict {
+                        detail: missing_detail,
+                    });
+                }
+            }
+        }
+
+        Err(PatchError::NotFound {
+            detail: missing_detail,
+        })
+    })
+    .await
+}
+
+/// Renders a single-row `UPDATE ... RETURNING` or multi-row PostgreSQL `UPDATE ... FROM unnest(...) RETURNING`.
+pub(crate) fn render<P: PatchRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: PatchLimits,
+) -> Result<RenderedPatch, PatchError> {
+    let meta = table_meta::<P>()?;
+    check_batch_preconditions(entries, limits)?;
+
+    let id_cols = P::identity_columns();
+    let patch_cols = P::patch_columns();
+    if id_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no identity columns",
+            meta.table
+        )));
+    }
+    if patch_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no patchable columns",
+            meta.table
+        )));
+    }
+    if returning_cols.is_empty() {
+        return Err(PatchError::SqlError(format!(
+            "model '{}' has no RETURNING columns",
+            meta.table
+        )));
+    }
+
+    let dialect = Dialect::Postgres;
+    if entries.len() == 1 {
+        return render_single_entry(meta, &entries[0], returning_cols, dialect);
+    }
+
+    let mut sql = String::new();
+    let mut arguments = DbArguments::for_dialect(dialect);
+    let mut values = Vec::new();
+    let mut placeholders = 0usize;
+
+    let row_presences: Vec<Vec<bool>> = entries.iter().map(PatchRow::cell_presences).collect();
+    let col_presences: Vec<ColPresence> = (0..patch_cols.len())
+        .map(|col_idx| {
+            let has_present = row_presences.iter().any(|r| r[col_idx]);
+            let has_absent = row_presences.iter().any(|r| !r[col_idx]);
+            match (has_present, has_absent) {
+                (false, _) => ColPresence::AllAbsent,
+                (true, false) => ColPresence::AllPresent,
+                (true, true) => ColPresence::Mixed,
+            }
+        })
+        .collect();
+
+    let mut unnest_args = Vec::new();
+    let mut values_cols = Vec::new();
+    let mut set_clauses = Vec::new();
+    let mut where_clauses = Vec::new();
+
+    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+        let alias = format!("k_{idx}");
+        P::bind_identity_column(entries, idx, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
+        values_cols.push(quoted(&alias));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+    }
+
+    let wg_cols = P::write_guard_columns();
+    if !wg_cols.is_empty() {
+        let wg_presences: Vec<Vec<bool>> = entries
+            .iter()
+            .map(PatchRow::write_guard_presences)
+            .collect();
+        for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+            let has_present = wg_presences.iter().any(|r| r[idx]);
+            if !has_present {
+                continue;
+            }
+            let has_absent = wg_presences.iter().any(|r| !r[idx]);
+            let alias = format!("wg_{idx}");
+            P::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
+            placeholders += 1;
+            unnest_args.push(format!("${placeholders}::{pg_ty}[]"));
+            values_cols.push(quoted(&alias));
+            if has_absent {
+                where_clauses.push(format!(
+                    "(_v.{} IS NULL OR _t.{} = _v.{})",
+                    quoted(&alias),
+                    quoted(col),
+                    quoted(&alias)
+                ));
+            } else {
+                where_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
+            }
+        }
+    }
+
+    if let Some(version_col) = meta.version {
+        P::bind_version_column(entries, &mut arguments, &mut values)?;
+        placeholders += 1;
+        unnest_args.push(format!("${placeholders}::int8[]"));
+        values_cols.push(quoted("ver"));
+        set_clauses.push(format!(
+            "{} = _t.{} + 1",
+            quoted(version_col),
+            quoted(version_col)
+        ));
+        where_clauses.push(format!("_t.{} = _v.{}", quoted(version_col), quoted("ver")));
+    }
+
+    for (col_idx, (spec, presence)) in patch_cols.iter().zip(col_presences).enumerate() {
+        match presence {
+            ColPresence::AllAbsent => {
+                if spec.is_updated_at {
+                    let def_sql = spec.updated_at_default_sql.unwrap_or("now()");
+                    set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
+                }
+            }
+            ColPresence::AllPresent => {
+                let v_alias = format!("v_{col_idx}");
+                P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
+                placeholders += 1;
+                let bind_ty = if is_array_pg_type(spec.pg_type) {
+                    "text"
+                } else {
+                    spec.pg_type
+                };
+                unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
+                values_cols.push(quoted(&v_alias));
+                let val_expr = if is_array_pg_type(spec.pg_type) {
+                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                } else {
+                    format!("_v.{}", quoted(&v_alias))
+                };
+                set_clauses.push(format!("{} = {val_expr}", quoted(spec.name)));
+            }
+            ColPresence::Mixed => {
+                let m_alias = format!("m_{col_idx}");
+                let v_alias = format!("v_{col_idx}");
+                let mask: Vec<bool> = row_presences.iter().map(|r| r[col_idx]).collect();
+                values.push(serde_json::to_value(&mask).expect("bool slice serializes"));
+                crate::db::codec::DbCodec::bind_db(&mask, &mut arguments)?;
+                placeholders += 1;
+                unnest_args.push(format!("${placeholders}::boolean[]"));
+                values_cols.push(quoted(&m_alias));
+
+                P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
+                placeholders += 1;
+                let bind_ty = if is_array_pg_type(spec.pg_type) {
+                    "text"
+                } else {
+                    spec.pg_type
+                };
+                unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
+                values_cols.push(quoted(&v_alias));
+
+                let val_expr = if is_array_pg_type(spec.pg_type) {
+                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                } else {
+                    format!("_v.{}", quoted(&v_alias))
+                };
+                let else_expr = if spec.is_updated_at {
+                    spec.updated_at_default_sql.unwrap_or("now()").to_owned()
+                } else {
+                    format!("_t.{}", quoted(spec.name))
+                };
+                set_clauses.push(format!(
+                    "{} = CASE WHEN _v.{} THEN {val_expr} ELSE {else_expr} END",
+                    quoted(spec.name),
+                    quoted(&m_alias),
+                ));
+            }
+        }
+    }
+
+    if placeholders > 65535 {
+        return Err(PatchError::SqlError(
+            "patch exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+        ));
+    }
+
+    let ret_sql: String = returning_cols
+        .iter()
+        .map(|c| format!("_t.{}", quoted(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    sql.push_str("UPDATE ");
+    push_identifier(&mut sql, meta.table);
+    sql.push_str(" AS _t SET ");
+    sql.push_str(&set_clauses.join(", "));
+    sql.push_str(" FROM unnest(");
+    sql.push_str(&unnest_args.join(", "));
+    sql.push_str(") AS _v(");
+    sql.push_str(&values_cols.join(", "));
+    sql.push_str(") WHERE ");
+    sql.push_str(&where_clauses.join(" AND "));
+    sql.push_str(" RETURNING ");
+    sql.push_str(&ret_sql);
+
+    Ok(RenderedPatch {
+        sql,
+        arguments,
+        values,
+    })
+}

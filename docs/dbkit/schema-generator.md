@@ -21,7 +21,7 @@ Generation is per service:
 
 - `SchemaSource::Generated` generates the service's SQL fragment on demand from
   its models.
-- `SchemaSource::Handwritten(&'static str)` supplies hand-written SQL directly.
+- `SchemaSource::Handwritten(DialectSql)` supplies separate [PostgreSQL and SQLite](dialects.md) scripts.
   Calling `generate()` on it returns a problem instead of producing SQL.
 - `SchemaSource::Combined` composes its dependencies and any owned models on
   demand, and can be written to a file with `write(path)`.
@@ -174,7 +174,7 @@ The generator does not create:
 - Check or exclusion constraints.
 - Deferrable constraints.
 - Partial, expression, covering or concurrent indexes.
-- Stored generated columns; `pg_virtual` is virtual only.
+- Stored generated columns; `generated` is virtual only.
 - Domains, enums, composite types, extensions, sequences, views or
   non-trigger functions.
 - Grants, row-level security, policies, comments, collations, partitioning or

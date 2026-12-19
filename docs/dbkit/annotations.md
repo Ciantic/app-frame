@@ -1,5 +1,7 @@
 # dbkit annotations
 
+See [PostgreSQL and SQLite](dialects.md) for paired SQL declarations and backend-specific behavior.
+
 Annotations understood by `#[derive(DbModel)]` from the `dbkit-macros` crate.
 They describe the fixed columns of a table row: which fields form the primary
 key, which one carries the optimistic-locking token, which ones are audit
@@ -15,7 +17,7 @@ A struct is one of three shapes:
 
 - A table row, `#[db(table = "...")]`, which generates `impl appframe::db::Model`
   with `Model::meta()`.
-- A subquery row, `#[db(subquery = "...")]`, whose row source is a query
+- A subquery row, `#[db(subquery(postgres = "...", sqlite = "..."))]`, whose row source is a query
   rather than a table. It generates `impl appframe::db::Model` returning
   `Meta::SubQuery(&SubQuery { sql, columns })` and is read-only.
 - A fragment, `#[db(fragment)]`, which is a group of columns with no table of
@@ -76,12 +78,12 @@ pub struct Email {
 ```
 
 Fields without a role are ordinary business columns. They are the fields a
-generated patch would expose unless they are `pg_virtual` or trigger-maintained;
+generated patch would expose unless they are `generated` or trigger-maintained;
 role-annotated fields never are.
 
 ## Where annotations may appear
 
-- `#[db(table = "...")]`, `#[db(subquery = "...")]` or `#[db(fragment)]` on
+- `#[db(table = "...")]`, `#[db(subquery(postgres = "...", sqlite = "..."))]` or `#[db(fragment)]` on
   the struct, exactly once. They are mutually exclusive; `table` makes the
   struct a table row, `subquery` makes its rows the output of a query, and
   `fragment` makes it a column group.
@@ -101,7 +103,7 @@ role-annotated fields never are.
 - `#[db(query_ops(...))]` on a field, at most once; the parentheses hold a
   comma-separated operator list.
 - `#[db(orderable)]` on a field, at most once.
-- `#[db(pg_virtual = "...")]`, `#[db(unique)]` or `#[db(foreign_key(...))]` on a
+- `#[db(generated(postgres = "...", sqlite = "..."))]`, `#[db(unique)]` or `#[db(foreign_key(...))]` on a
   field, at most once each.
 - `#[db(pg_trigger(...))]` on a field may hold a full definition or reference a
   trigger declared elsewhere; see [`pg_trigger`](#pg_trigger).
@@ -120,7 +122,7 @@ not use that form:
 
 - One annotation per line, each in its own `#[db(...)]` attribute.
 - Role first, then `pgtype`, then `pgdefault`, then `query_ops`, then
-  `orderable`, then `pg_trigger`, then `pg_virtual`, `unique` or `foreign_key`:
+  `orderable`, then `pg_trigger`, then `generated`, `unique` or `foreign_key`:
   `#[db(primary_key)]` above `#[db(pgtype = "uuid")]` above
   `#[db(pgdefault = "uuidv7()")]` above `#[db(query_ops(eq, any))]` above
   `#[db(orderable)]` above `#[db(pg_trigger = "...")]`.
@@ -177,7 +179,10 @@ Makes the struct's rows the output of a query, read as if they were a table.
 
 ```rust
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
-#[db(subquery = "SELECT status, max(total) AS total FROM orders GROUP BY status")]
+#[db(subquery(
+    postgres = "SELECT status, max(total) AS total FROM orders GROUP BY status",
+    sqlite = "SELECT status, max(total) AS total FROM orders GROUP BY status"
+))]
 pub struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
     #[db(query_ops(eq))]
@@ -343,32 +348,16 @@ Names the column type, written the way it is written in `schema.sql`.
 
 ## `pgdefault`
 
-Records the column default, written the way it is written in `schema.sql`.
-
-- Legal on: a field or a `DbType` struct, optional and at most once.
-- On a field, the value is either `inherit` or a non-empty string literal:
-  - `#[db(pgdefault = inherit)]` takes the default from the field type's
-    `DbType::PG_DEFAULT`, even when the field declares its own `pgtype`;
-  - a string holds the default expression: `uuidv7()`, `now()`, `0`,
-    `'{}'::jsonb`.
-- Omitting `pgdefault` on a field means the column has no default, regardless
-  of whether the field declares `pgtype`.
-- On a `DbType` struct, the value is a non-empty string literal or omitted; the
-  keyword forms are field-only.
-- An empty, repeated, bare or unknown `pgdefault` is an error.
-- `inherit` is the only way to use a type-level default. The schema test and
-  `DbModel` read `DbType::PG_DEFAULT` for the column; a non-null insert field
-  also carries a compile-time assertion that the type really has a default.
-- Meant to mirror the database rather than change it: the model does not emit
-  the default. It tells `DbInsert` that the column can be omitted and lets the
-  schema test detect drift.
-- A nullable column may carry a default.
-- The derive does not resolve the expression; the schema test puts it on a
-  probe column and compares PostgreSQL's normalized form (`current_timestamp`
-  compares equal to `now()`) with the real column's default. An expression the
-  database cannot parse fails the test.
-- A defaulted column is still a plain field on the row type: reads always see
-  the value the database stored.
+- Use `#[db(pgdefault = inherit)]` on a field to take the defaults of its
+  `DbType`. Omitting the attribute leaves the field without a default.
+- Built-in defaults include integer literals, booleans, `uuidv7()`,
+  `gen_random_uuid()`, `now()` and `current_timestamp`. For example,
+  `#[db(pgdefault = "now()")]` uses the SQLite UTC expression when running
+  against SQLite.
+- For custom SQL, use separate expressions in one annotation,
+  such as `#[db(default_sql(postgres = "'{}'::jsonb", sqlite = "'{}'"))]`.
+- Defaults make the corresponding insert field optional. The generated DDL
+  and live schema checks use the selected database's expression.
 
 ## `query_ops`
 
@@ -521,13 +510,21 @@ Marks the tenant ownership column.
 
 ## `pg_trigger`
 
-Declares a trigger and, when the annotation has a `body`, its full definition.
+Pair each target table’s PostgreSQL definitions with `#[db(sqlite_trigger(...))]` on the model.
+The `pg_trigger` annotation declares a trigger and, when the annotation has a `body`, its full definition.
 A trigger is installed on a table; that table is the declaring model's table
 unless `on = "..."` names another one. The annotation may sit on the struct or
 on the scalar field the trigger fills.
 
 ```rust
 #[db(table = "invoice")]
+#[db(sqlite_trigger(
+    name = "invoice_row_net_amount",
+    on = "invoice_row",
+    timing = after,
+    events(insert),
+    body = "update invoice set net_amount = (...) where id = new.invoice_id;"
+))]
 pub struct Invoice {
     #[db(primary_key)]
     #[db(pgdefault = inherit)]
@@ -586,8 +583,8 @@ pub struct Invoice {
   fields is fine; repeating it with different fields is a compile error.
 - Any field carrying `pg_trigger`, definition or reference, is
   trigger-maintained: `DbInsert` and `DbPatch` omit it, like
-  `#[db(pg_virtual)]`. Reads, filters and projections keep the column. It
-  cannot combine with a role, `pg_virtual`, `flatten` or `relation`.
+  `#[db(generated)]`. Reads, filters and projections keep the column. It
+  cannot combine with a role, `generated`, `flatten` or `relation`.
 - `pgdefault`, `query_ops`, `orderable`, `unique` and `foreign_key` still work
   on the same field.
 - The schema test collects declarations from every model, groups them by
@@ -684,7 +681,7 @@ pub id: i64,
 - Value: `by_default` (`GENERATED BY DEFAULT AS IDENTITY`) or `always`
   (`GENERATED ALWAYS AS IDENTITY`). Bare `pg_identity` is rejected.
 - Can combine with `primary_key`, but not with other roles (`version`,
-  `created_at`, `updated_at`, `write_guard`), `pgdefault`, `pg_virtual`, or
+  `created_at`, `updated_at`, `write_guard`), `pgdefault`, `generated`, or
   `pg_trigger`.
 - In `#[derive(DbInsert)]`, `by_default` becomes `Option<T>` (omitted when
   `None`), while `always` is omitted from `<Model>Insert` altogether.
@@ -694,12 +691,15 @@ pub id: i64,
   `generated always as identity`, and `SCHEMA.check()` compares
   `pg_attribute.attidentity`.
 
-## `pg_virtual`
+## `generated`
 
-Declares a PostgreSQL generated column and marks the field read-only.
+Declares a generated column for both dialects and marks the field read-only.
 
 ```rust
-#[db(pg_virtual = "\"net_amount\" + \"tax_amount\"")]
+#[db(generated(
+    postgres = "net_amount + tax_amount",
+    sqlite = "printf('%.2f', net_amount + tax_amount)"
+))]
 pub total_amount: Money,
 ```
 
@@ -767,7 +767,7 @@ Every rule below produces a compile error.
 
 - The target must be a struct, not an enum or a union.
 - The struct must have named fields.
-- The struct must carry `#[db(table = "...")]`, `#[db(subquery = "...")]` or
+- The struct must carry `#[db(table = "...")]`, `#[db(subquery(postgres = "...", sqlite = "..."))]` or
   `#[db(fragment)]`, exactly one of the three.
 - `table` and `subquery` must each be a non-empty string literal, and the three
   shapes cannot be combined.
@@ -780,7 +780,7 @@ Every rule below produces a compile error.
 - Every field that is not `#[db(flatten)]` must carry
   `#[db(pgtype = "...")]` or have a type that implements `appframe::db::DbType`.
 - `#[db(flatten)]` cannot be combined with `pgtype`, `pgdefault`, `query_ops`,
-  `orderable`, `pg_trigger`, `pg_virtual`, `unique`, `foreign_key`
+  `orderable`, `pg_trigger`, `generated`, `unique`, `foreign_key`
   or a role, and its field must not be `Option`.
 - A fragment cannot `#[db(flatten)]` another struct.
 - `#[db(pg_trigger)]` is legal only on a table row or a scalar field of a table
@@ -789,11 +789,11 @@ Every rule below produces a compile error.
   `on`. `truncate` requires `level = statement` and no `condition`;
   a `condition` requires a row-level trigger. Conflicting definitions for the
   same `(on, name)` are an error. A trigger field cannot combine with a role,
-  `pg_virtual` or `flatten`.
+  `generated` or `flatten`.
 - `#[db(foreign_key)]` is legal only on a scalar field of a table row; `table`
   and `column` are required, `scope` must name another scalar column, and
   `on_delete`/`on_update` must be one of the accepted actions.
-- `#[db(pg_virtual)]` is legal only on a scalar field of a table row and cannot
+- `#[db(generated)]` is legal only on a scalar field of a table row and cannot
   combine with a role or `pgdefault`.
 - A field-level `#[db(unique)]` is legal only on a scalar, non-primary-key field
   of a table row. The struct form needs a non-empty `columns` list of scalar
@@ -826,7 +826,7 @@ Every rule below produces a compile error.
 - `orderable` appears at most once per field and takes no value.
 - The `DbModel` struct attribute accepts `table`, `subquery`, `fragment`,
   `pg_trigger`, `unique` and `index`; the field-level attribute accepts
-  `pgtype`, `pgdefault`, `query_ops`, `orderable`, `pg_trigger`, `pg_virtual`,
+  `pgtype`, `pgdefault`, `query_ops`, `orderable`, `pg_trigger`, `generated`,
   `unique`, `foreign_key`, `relation`, `flatten` and the five roles. The
   `DbType` struct attribute accepts only `pgtype` and `pgdefault`.
 - A `DbType` struct must not annotate its fields, and it must carry `pgtype`.
@@ -851,7 +851,7 @@ splices columns into dbkit's metadata only: a `FromRow` model whose struct
 should decode flat columns needs `#[sqlx(flatten)]` on the same field, and its
 JSON stays nested unless the field also carries `#[serde(flatten)]`. A
 `#[db(relation)]` field is not a column, so it needs `#[sqlx(skip)]`. A
-`#[db(pg_virtual)]` field is still decoded, but it is omitted from insert and
+`#[db(generated)]` field is still decoded, but it is omitted from insert and
 patch inputs.
 
 ## Error messages
@@ -860,7 +860,7 @@ For reference when reading a compile failure:
 
 - `` `DbModel` can only be derived for structs ``
 - `` `DbModel` requires named fields ``
-- `` missing `#[db(table = "...")]`, `#[db(subquery = "...")]` or `#[db(fragment)]` ``
+- `` missing `#[db(table = "...")]`, `#[db(subquery(postgres = "...", sqlite = "..."))]` or `#[db(fragment)]` ``
 - ``unknown attribute; the struct accepts `table`, `subquery`, `fragment`, `pg_trigger`, `unique` or `index` ``
 - `` `table` must not be empty ``
 - `` `subquery` must not be empty ``
@@ -871,17 +871,17 @@ For reference when reading a compile failure:
 - `` `table`, `subquery` and `fragment` are mutually exclusive ``
 - `` `DbModel` on a table or a subquery cannot have generic parameters; ... ``
 - `` a subquery can carry only the `tenant` role, because its rows are read-only ``
-- `` `DbPatch` cannot be derived for a `#[db(subquery = "...")]` struct; a subquery is read-only ``
+- `` `DbPatch` cannot be derived for a `#[db(subquery(postgres = "...", sqlite = "..."))]` struct; a subquery is read-only ``
 - ``unknown attribute; expected `primary_key`, `version`, `created_at`,
   `updated_at`, `tenant`, `flatten`, `pgtype`, `pgdefault`, `query_ops`,
-  `orderable`, `pg_trigger`, `pg_virtual`, `unique`, `foreign_key` or
+  `orderable`, `pg_trigger`, `generated`, `unique`, `foreign_key` or
   `relation` ``
 - ``duplicate `orderable` ``
 - `` `#[db(flatten)]` cannot be combined with `orderable` ``
 - `` a fragment cannot carry `#[db(...)]` roles ``
 - `` a fragment cannot `#[db(flatten)]` another struct ``
 - `` `#[db(flatten)]` cannot be combined with `pgtype` `` (and the same for
-  `pgdefault`, `query_ops`, `orderable`, `pg_trigger`, `pg_virtual`, `unique`,
+  `pgdefault`, `query_ops`, `orderable`, `pg_trigger`, `generated`, `unique`,
   `foreign_key`, `relation` and a role)
 - `` `#[db(flatten)]` field must not be `Option` ``
 - `` `pgtype` must not be empty ``
@@ -916,12 +916,12 @@ For reference when reading a compile failure:
 - `` `truncate` requires `level = statement` ``
 - `` `truncate` cannot have a `condition` ``
 - `` `condition` is only legal on a row-level trigger ``
-- `` `#[db(pg_trigger)]` cannot be combined with `pg_virtual` ``
+- `` `#[db(pg_trigger)]` cannot be combined with `generated` ``
 - `` `#[db(pg_trigger)]` cannot be combined with a role ``
 - `` `#[db(flatten)]` cannot be combined with `pg_trigger` ``
-- `` `#[db(pg_virtual)]` is only legal on a table row ``
-- `` `#[db(pg_virtual)]` cannot be combined with a role ``
-- `` `#[db(pg_virtual)]` cannot be combined with `pgdefault` ``
+- `` `#[db(generated)]` is only legal on a table row ``
+- `` `#[db(generated)]` cannot be combined with a role ``
+- `` `#[db(generated)]` cannot be combined with `pgdefault` ``
 - `` `#[db(foreign_key)]` is only legal on a table row ``
 - `` `foreign_key` requires `table = "..."` `` (and the same for `column`)
 - `` `scope` `name` is not a scalar column ``
@@ -967,7 +967,7 @@ matches `Meta` and panics on the other variants:
   `nullable` is true exactly when the field type is `Option<_>`, `pg_type` is
   the field's `pgtype` annotation or its `DbType` type's `PG_TYPE`,
   `pg_default` is its `pgdefault` annotation, its `DbType` type's `PG_DEFAULT`,
-  or `None`, `generated` is the `pg_virtual` expression or `None`, `identity` is
+  or `None`, `generated` is the `generated` expression or `None`, `identity` is
   `Some(Identity::ByDefault)` / `Some(Identity::Always)` or `None`, `query_ops`
   is the `query_ops` list in declaration order or an empty slice, `orderable`
   says whether the column declared `#[db(orderable)]`, and `triggers` lists the
@@ -982,14 +982,15 @@ matches `Meta` and panics on the other variants:
 - `triggers` — every `#[db(pg_trigger)]` declaration in declaration order as a
   `appframe::db::TriggerRef { name, table }`. `table` is `on = "..."` or the model's
   table, so an entry may name another model's table.
-- `trigger_definitions` — every declaration that carries a `body`, in
-  declaration order, as a `appframe::db::Trigger` with `name`, `table`, `timing`,
+- `sqlite_trigger_definitions` holds SQLite triggers, including their update columns.
+- `postgres_trigger_definitions` — every declaration that carries a `body`, in
+  declaration order, as a `appframe::db::PostgresTrigger` with `name`, `table`, `timing`,
   `events`, `level`, `condition`, `function`, `language` and `body`. A name-only
   reference has no entry here.
 
-A `#[db(subquery = "...")]` struct emits
+A `#[db(subquery(postgres = "...", sqlite = "..."))]` struct emits
 `Meta::SubQuery(&SubQuery { sql, columns })` instead, where `sql` is the
-annotation's string and `columns` is the same erased list. There is no table,
+annotation's `DialectSql` pair and `columns` is the same erased list. There is no table,
 key or role to fill in.
 
 A `#[db(fragment)]` struct emits `Meta::Fragment(&TableFragment { columns })`,
@@ -1111,7 +1112,7 @@ pub struct UserPatch {
 - A nullable column's field is `Patch<T>`, not `Patch<Option<T>>`, so `null`
   means "clear" rather than "set to null".
 - `created_at` and `updated_at` are not patchable and are omitted.
-- A `#[db(pg_virtual)]` field is omitted; PostgreSQL computes it. A
+- A `#[db(generated)]` field is omitted; PostgreSQL computes it. A
   trigger-maintained field, one with `#[db(pg_trigger)]`, is omitted too.
 - A `#[db(flatten)]` field becomes a `#[serde(flatten)]` field of type
   `<FieldType>Patch`, so the fragment's columns are top-level keys of the same
@@ -1244,7 +1245,7 @@ pub struct UserInsert {
   stores `NULL`.
 - A `#[db(tenant)]` field is always required; the derive rejects a default, so
   the insert cannot leave the tenant to the database.
-- A `#[db(pg_virtual)]`, `#[db(pg_identity = always)]`, or trigger-maintained
+- A `#[db(generated)]`, `#[db(pg_identity = always)]`, or trigger-maintained
   field is omitted; PostgreSQL computes it. A `#[db(pg_identity = by_default)]`
   field becomes `Option<T>` and is omitted when `None`. A `#[db(relation)]`
   field is not a column and is omitted.
@@ -1332,7 +1333,7 @@ impl WidgetColumn {
     pub fn pg_type(self) -> &'static str { /* "uuid", "text", ... */ }
     pub fn pg_default(self) -> Option<&'static str> { /* Some("uuidv7()"), ... */ }
     pub fn nullable(self) -> bool { /* ... */ }
-    pub fn generated(self) -> Option<&'static str> { /* the pg_virtual expression, ... */ }
+    pub fn generated(self) -> Option<DialectSql> { /* the generated expression, ... */ }
     pub fn query_ops(self) -> &'static [FilterOperator] { /* ... */ }
     pub fn orderable(self) -> bool { /* ... */ }
     pub fn triggers(self) -> &'static [TriggerRef] { /* ... */ }
@@ -1420,7 +1421,7 @@ inline, so these are plain lookups with no metadata search:
 WidgetColumn::Id.pg_type();                // "uuid", from the field type's DbType
 WidgetColumn::EmailVerifiedAt.nullable();  // true
 WidgetColumn::Id.pg_default();             // Some("uuidv7()")
-WidgetColumn::Total.generated();           // Some("net_amount + tax_amount"), from #[db(pg_virtual)]
+WidgetColumn::Total.generated();           // Some("net_amount + tax_amount"), from #[db(generated)]
 WidgetColumn::Name.query_ops();            // [Eq, Neq, Like], from #[db(query_ops(...))]
 ```
 
@@ -1526,7 +1527,7 @@ columns use the `pgtype` annotations and compares each column's `atttypid` and
 `atttypmod` with the real table's, so length and precision must match and any
 spelling PostgreSQL accepts works. Defaults and generated expressions are
 compared from the same probe table: the helper adds each `pgdefault` as a
-`DEFAULT` clause, or each `pg_virtual` as a `GENERATED ALWAYS AS (...) VIRTUAL`
+`DEFAULT` clause, or each `generated` as a `GENERATED ALWAYS AS (...) VIRTUAL`
 clause, and compares the normalized expression PostgreSQL reports for it with
 the real column's expression. A missing or extra default, generated kind or
 expression is reported.
@@ -1579,6 +1580,6 @@ These are deliberately out of scope until a model needs them:
 - Generating `schema.sql` covers tables, keys, indexes and triggers, but not
   check constraints, domains, extensions or other unmodelled DDL. See
   [Schema SQL generator](schema-generator.md).
-- Stored generated columns: `#[db(pg_virtual)]` describes a virtual column.
+- Stored generated columns: `#[db(generated)]` describes a virtual column.
 - Propagating foreign keys, unique keys, indexes or triggers through
   `#[db(flatten)]` fragments.

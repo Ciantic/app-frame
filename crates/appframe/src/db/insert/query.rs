@@ -1,11 +1,11 @@
 //! Inserting rows: one `INSERT` per entry, all in one transaction, returning the inserted primary keys.
 
 use crate::db::Db;
+use crate::db::Dialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
-use crate::db::codec::Dialect;
 use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
 use crate::db::query::render::push_identifier;

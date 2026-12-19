@@ -52,6 +52,7 @@ fn id(number: u128) -> Uuid {
     Uuid::from_u128(number)
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_versioned_key_renders_key_and_version_predicates() {
     let rendered = Widget::delete([WidgetDelete {
@@ -68,6 +69,7 @@ fn a_versioned_key_renders_key_and_version_predicates() {
     assert_eq!(rendered.values, vec![json!(id(1)), json!(3)]);
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_composite_key_keeps_declaration_order() {
     let key = TranslationDelete {
@@ -89,6 +91,7 @@ fn a_composite_key_keeps_declaration_order() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn a_model_without_version_deletes_by_key_only() {
     let rendered = AppendOnly::delete([AppendOnlyDelete { id: id(1) }])
@@ -110,6 +113,7 @@ fn a_model_without_version_deletes_by_key_only() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
 fn multi_row_batch_renders_unnest_statement() {
     let rendered = Widget::delete([
@@ -140,4 +144,19 @@ fn an_empty_batch_is_rejected() {
         matches!(error, appframe::db::DeleteError::EmptyBatch),
         "{error}"
     );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_plans_one_delete_per_identity() {
+    let query = Widget::delete([1, 2].map(|key| WidgetDelete {
+        id: id(key),
+        version: 3,
+    }));
+    let steps = query
+        .plan_returning_for(appframe::db::Dialect::Sqlite)
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    assert!(steps[0].sql.contains("\"id\" = ? AND \"version\" = ?"));
+    assert_eq!(steps[1].values, vec![json!(id(2)), json!(3)]);
 }

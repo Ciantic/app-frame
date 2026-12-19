@@ -88,7 +88,7 @@ impl FilterOperator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
     Table(String),
-    SubQuery(String),
+    SubQuery([String; 2]),
     Fragment,
 }
 
@@ -108,7 +108,7 @@ pub struct Annotations {
     /// Trigger declarations in declaration order, from `#[db(pg_trigger)]`.
     pub triggers: Vec<TriggerRef>,
     /// Full trigger definitions in declaration order, from `#[db(pg_trigger(...))]` with a `body`.
-    pub trigger_definitions: Vec<TriggerDefinition>,
+    pub postgres_trigger_definitions: Vec<PostgresTriggerDefinition>,
     /// Full SQLite trigger definitions in declaration order, from `#[db(sqlite_trigger(...))]`.
     pub sqlite_trigger_definitions: Vec<SqliteTriggerDefinition>,
     /// Unique keys in declaration order, from `#[db(unique)]`.
@@ -181,7 +181,7 @@ pub struct TriggerRef {
 
 /// A full trigger definition after the declaring model's table fills in its default.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TriggerDefinition {
+pub struct PostgresTriggerDefinition {
     pub name: String,
     pub table: String,
     pub timing: TriggerTiming,
@@ -288,8 +288,8 @@ pub enum Column {
         query_ops: Vec<FilterOperator>,
         /// Whether the column may be ordered by, from `#[db(orderable)]`.
         orderable: bool,
-        /// The generated-column expression from `#[db(pg_virtual = "...")]`.
-        generated: Option<String>,
+        /// The generated-column expression from `#[db(generated(postgres = "...", sqlite = "..."))]`.
+        generated: Option<[String; 2]>,
         /// Identity column mode from `#[db(pg_identity = ...)]`.
         identity: Option<Identity>,
         /// Triggers that fill this column, from `#[db(pg_trigger)]`.
@@ -303,7 +303,7 @@ pub enum Column {
 #[derive(Debug)]
 pub enum PgType {
     /// Declared on the field with `#[db(pgtype = "...")]`.
-    Declared(String),
+    Declared(String, Option<String>),
     /// Taken from the field type's `appframe::db::DbType` implementation.
     Inherited,
 }
@@ -312,7 +312,7 @@ pub enum PgType {
 #[derive(Debug)]
 pub enum PgDefault {
     /// Declared on the field with `#[db(pgdefault = "...")]`.
-    Declared(String),
+    Declared(String, Option<syn::Expr>),
     /// The field declares no default by omitting `pgdefault`.
     None,
     /// Taken from the field type's `appframe::db::DbType` implementation with `#[db(pgdefault = inherit)]`.
@@ -323,7 +323,7 @@ pub enum PgDefault {
 #[derive(Debug)]
 enum FieldDefault {
     Inherit,
-    Declared(String),
+    Declared(String, Option<syn::Expr>),
 }
 
 /// PostgreSQL identity column mode from `#[db(pg_identity = ...)]`.
@@ -338,11 +338,12 @@ struct FieldAnnotations {
     roles: Vec<Role>,
     flatten: bool,
     pg_type: Option<String>,
+    sqlite_type: Option<String>,
     pg_default: Option<FieldDefault>,
     query_ops: Vec<FilterOperator>,
     orderable: bool,
     foreign_key: Option<ForeignKeyAnnotation>,
-    pg_virtual: Option<String>,
+    generated: Option<[String; 2]>,
     pg_identity: Option<Identity>,
     triggers: Vec<TriggerInput>,
     unique: bool,
@@ -427,12 +428,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         Some(Shape::SubQuery(_)) | Some(Shape::Fragment) | None => "",
     };
     let mut triggers = Vec::new();
-    let mut trigger_definitions = Vec::new();
+    let mut postgres_trigger_definitions = Vec::new();
     resolve_triggers(
         trigger_inputs,
         model_table,
         &mut triggers,
-        &mut trigger_definitions,
+        &mut postgres_trigger_definitions,
         &mut errors,
     );
     let sqlite_trigger_definitions: Vec<SqliteTriggerDefinition> = sqlite_trigger_inputs
@@ -507,10 +508,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(flatten)]` cannot be combined with `foreign_key`",
                 ));
             }
-            if annotations.pg_virtual.is_some() {
+            if annotations.generated.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(flatten)]` cannot be combined with `pg_virtual`",
+                    "`#[db(flatten)]` cannot be combined with `generated`",
                 ));
             }
             if annotations.pg_identity.is_some() {
@@ -576,10 +577,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             ));
         }
         if fragment || subquery {
-            if annotations.pg_virtual.is_some() {
+            if annotations.generated.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_virtual)]` is only legal on a table row",
+                    "`#[db(generated)]` is only legal on a table row",
                 ));
             }
             if annotations.pg_identity.is_some() {
@@ -601,25 +602,25 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                 ));
             }
         }
-        if annotations.pg_virtual.is_some() {
+        if annotations.generated.is_some() {
             if !field_roles.is_empty() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_virtual)]` cannot be combined with a role",
+                    "`#[db(generated)]` cannot be combined with a role",
                 ));
             }
             if annotations.pg_default.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_virtual)]` cannot be combined with `pgdefault`",
+                    "`#[db(generated)]` cannot be combined with `pgdefault`",
                 ));
             }
         }
         if !annotations.triggers.is_empty() {
-            if annotations.pg_virtual.is_some() {
+            if annotations.generated.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_trigger)]` cannot be combined with `pg_virtual`",
+                    "`#[db(pg_trigger)]` cannot be combined with `generated`",
                 ));
             }
             if annotations.pg_identity.is_some() {
@@ -643,10 +644,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(pg_identity)]` cannot be combined with `pgdefault`",
                 ));
             }
-            if annotations.pg_virtual.is_some() {
+            if annotations.generated.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_identity)]` cannot be combined with `pg_virtual`",
+                    "`#[db(pg_identity)]` cannot be combined with `generated`",
                 ));
             }
             if nullable {
@@ -667,7 +668,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             std::mem::take(&mut annotations.triggers),
             model_table,
             &mut triggers,
-            &mut trigger_definitions,
+            &mut postgres_trigger_definitions,
             &mut errors,
         );
         if let Some(foreign_key) = annotations.foreign_key.take() {
@@ -689,12 +690,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         }
 
         let pg_type = match &annotations.pg_type {
-            Some(pg_type) => PgType::Declared(pg_type.clone()),
+            Some(pg_type) => PgType::Declared(pg_type.clone(), annotations.sqlite_type.clone()),
             None => PgType::Inherited,
         };
         let pg_default = match &annotations.pg_default {
             Some(FieldDefault::Inherit) => PgDefault::Inherited,
-            Some(FieldDefault::Declared(default)) => PgDefault::Declared(default.clone()),
+            Some(FieldDefault::Declared(pg, sq)) => PgDefault::Declared(pg.clone(), sq.clone()),
             None => PgDefault::None,
         };
         validate_query_ops(
@@ -713,7 +714,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             pg_default,
             query_ops: annotations.query_ops.clone(),
             orderable: annotations.orderable,
-            generated: annotations.pg_virtual.clone(),
+            generated: annotations.generated.clone(),
             identity: annotations.pg_identity,
             triggers: field_triggers,
         });
@@ -912,6 +913,32 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         }
     }
 
+    for trigger in &postgres_trigger_definitions {
+        if !sqlite_trigger_definitions
+            .iter()
+            .any(|other| other.table == trigger.table)
+        {
+            errors.push(syn::Error::new(
+                input.span(),
+                format!("missing SQLite trigger SQL for table `{}`", trigger.table),
+            ));
+        }
+    }
+    for trigger in &sqlite_trigger_definitions {
+        if !postgres_trigger_definitions
+            .iter()
+            .any(|other| other.table == trigger.table)
+        {
+            errors.push(syn::Error::new(
+                input.span(),
+                format!(
+                    "missing PostgreSQL trigger SQL for table `{}`",
+                    trigger.table
+                ),
+            ));
+        }
+    }
+
     combine(errors)?;
 
     let Some(shape) = shape else {
@@ -928,7 +955,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         columns,
         foreign_keys,
         triggers,
-        trigger_definitions,
+        postgres_trigger_definitions,
         sqlite_trigger_definitions,
         unique_keys,
         indexes,
@@ -942,7 +969,9 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
 #[derive(Debug)]
 pub struct TypeAnnotations {
     pub pg_type: String,
+    pub sqlite_type: Option<String>,
     pub pg_default: Option<String>,
+    pub sqlite_default: Option<syn::Expr>,
 }
 
 /// Parses the struct annotations of a `#[derive(DbType)]` type definition.
@@ -967,7 +996,9 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
     }
 
     let mut pg_type = None;
+    let mut sqlite_type = None;
     let mut pg_default = None;
+    let mut sqlite_default = None;
     for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("pgtype") {
@@ -978,18 +1009,33 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
                 if pg_type.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pgtype`"));
                 }
+            } else if meta.path.is_ident("sqlite_type") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(meta.error("`sqlite_type` must not be empty"));
+                }
+                if sqlite_type.replace(value.value()).is_some() {
+                    return Err(meta.error("duplicate `sqlite_type`"));
+                }
             } else if meta.path.is_ident("pgdefault") {
                 let value: LitStr = meta.value()?.parse()?;
                 if value.value().is_empty() {
                     return Err(meta.error("`pgdefault` must not be empty"));
                 }
+                validate_builtin_default(&value)?;
                 if pg_default.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pgdefault`"));
                 }
+            } else if meta.path.is_ident("default_sql") {
+                let (pg, sq) = parse_default_sql(&meta)?;
+                sqlite_default = Some(sq);
+                if pg_default.replace(pg).is_some() {
+                    return Err(meta.error("duplicate `pgdefault`"));
+                }
             } else {
-                return Err(
-                    meta.error("unknown attribute; the struct accepts `pgtype` or `pgdefault`")
-                );
+                return Err(meta.error(
+                    "unknown attribute; the struct accepts `pgtype`, `pgdefault` or `default_sql`",
+                ));
             }
 
             Ok(())
@@ -1010,8 +1056,10 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
     combine(errors)?;
 
     Ok(TypeAnnotations {
+        sqlite_type,
         pg_type: pg_type.expect("a missing `pgtype` is reported as an error"),
         pg_default,
+        sqlite_default,
     })
 }
 
@@ -1041,17 +1089,9 @@ fn shape(
                 }
                 shape = Some(Shape::Table(value.value()));
             } else if meta.path.is_ident("subquery") {
-                let value: LitStr = meta.value()?.parse()?;
-                let sql = value.value();
-                let trimmed = sql.trim();
-                if trimmed.is_empty() {
-                    return Err(meta.error("`subquery` must not be empty"));
-                }
-                if trimmed.ends_with(';') {
-                    return Err(meta.error(
-                        "`subquery` must not end with a semicolon; the query is wrapped in \
-                         parentheses",
-                    ));
+                let sql = parse_dialect_sql(&meta, "subquery")?;
+                if sql.iter().any(|q| q.trim_end().ends_with(';')) {
+                    return Err(meta.error("`subquery` must not end with a semicolon"));
                 }
                 if shape.is_some() {
                     return Err(meta.error(shape_conflict(&shape, "subquery")));
@@ -1151,7 +1191,7 @@ fn shape(
     if shape.is_none() {
         errors.push(syn::Error::new(
             span,
-            "missing `#[db(table = \"...\")]`, `#[db(subquery = \"...\")]` or `#[db(fragment)]`",
+            "missing `#[db(table = \"...\")]`, `#[db(subquery(...))]` or `#[db(fragment)]`",
         ));
     }
 
@@ -1183,6 +1223,23 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 if annotations.pg_type.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pgtype`"));
                 }
+            } else if meta.path.is_ident("sqlite_type") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(meta.error("`sqlite_type` must not be empty"));
+                }
+                if annotations.sqlite_type.replace(value.value()).is_some() {
+                    return Err(meta.error("duplicate `sqlite_type`"));
+                }
+            } else if meta.path.is_ident("default_sql") {
+                let (pg, sq) = parse_default_sql(&meta)?;
+                if annotations
+                    .pg_default
+                    .replace(FieldDefault::Declared(pg, Some(sq)))
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate `pgdefault`"));
+                }
             } else if meta.path.is_ident("pgdefault") {
                 if annotations.pg_default.is_some() {
                     return Err(meta.error("duplicate `pgdefault`"));
@@ -1200,7 +1257,8 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                     if value.value().is_empty() {
                         return Err(meta.error("`pgdefault` must not be empty"));
                     }
-                    annotations.pg_default = Some(FieldDefault::Declared(value.value()));
+                    validate_builtin_default(&value)?;
+                    annotations.pg_default = Some(FieldDefault::Declared(value.value(), None));
                 } else {
                     let value: Ident = input.parse().map_err(|_| {
                         input.error("expected `inherit` or a string literal after `pgdefault =`")
@@ -1248,13 +1306,13 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                     return Err(meta.error("duplicate `orderable`"));
                 }
                 annotations.orderable = true;
-            } else if meta.path.is_ident("pg_virtual") {
-                let value: LitStr = meta.value()?.parse()?;
-                if value.value().is_empty() {
-                    return Err(meta.error("`pg_virtual` must not be empty"));
-                }
-                if annotations.pg_virtual.replace(value.value()).is_some() {
-                    return Err(meta.error("duplicate `pg_virtual`"));
+            } else if meta.path.is_ident("generated") {
+                if annotations
+                    .generated
+                    .replace(parse_dialect_sql(&meta, "generated")?)
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate `generated`"));
                 }
             } else if meta.path.is_ident("pg_identity") {
                 if annotations.pg_identity.is_some() {
@@ -1384,7 +1442,91 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
         }
     }
 
+    if annotations.sqlite_type.is_some() && annotations.pg_type.is_none() {
+        errors.push(syn::Error::new(
+            field.span(),
+            "`sqlite_type` requires `pgtype`",
+        ));
+    }
     annotations
+}
+
+fn validate_builtin_default(value: &LitStr) -> syn::Result<()> {
+    let literal = value.value();
+    let sql = literal.trim();
+    if matches!(
+        sql,
+        "uuidv7()" | "gen_random_uuid()" | "now()" | "current_timestamp" | "true" | "false"
+    ) || sql.parse::<i128>().is_ok()
+    {
+        return Ok(());
+    }
+    Err(syn::Error::new(
+        value.span(),
+        "custom defaults require `default_sql(postgres = ..., sqlite = ...)`",
+    ))
+}
+
+fn parse_default_sql(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<(String, syn::Expr)> {
+    let mut postgres = None;
+    let mut sqlite = None;
+    meta.parse_nested_meta(|option| {
+        if option.path.is_ident("postgres") {
+            let sql: LitStr = option.value()?.parse()?;
+            if sql.value().trim().is_empty() || postgres.replace(sql.value()).is_some() {
+                return Err(option.error("expected one non-empty PostgreSQL default"));
+            }
+        } else if option.path.is_ident("sqlite") {
+            let sql: syn::Expr = option.value()?.parse()?;
+            match &sql {
+                syn::Expr::Path(_) => (),
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) if !s.value().trim().is_empty() => (),
+                _ => return Err(option.error("expected a SQLite default string or constant")),
+            }
+            if sqlite.replace(sql).is_some() {
+                return Err(option.error("duplicate SQLite default"));
+            }
+        } else {
+            return Err(option.error("expected `postgres` or `sqlite`"));
+        }
+        Ok(())
+    })?;
+    match (postgres, sqlite) {
+        (Some(pg), Some(sq)) => Ok((pg, sq)),
+        _ => Err(meta.error("`default_sql` requires both `postgres` and `sqlite`")),
+    }
+}
+
+fn parse_dialect_sql(
+    meta: &syn::meta::ParseNestedMeta<'_>,
+    kind: &str,
+) -> syn::Result<[String; 2]> {
+    let mut postgres = None;
+    let mut sqlite = None;
+    meta.parse_nested_meta(|option| {
+        let slot = if option.path.is_ident("postgres") {
+            &mut postgres
+        } else if option.path.is_ident("sqlite") {
+            &mut sqlite
+        } else {
+            return Err(option.error("expected `postgres` or `sqlite`"));
+        };
+        let sql: LitStr = option.value()?.parse()?;
+        if sql.value().trim().is_empty() {
+            return Err(option.error(format!("`{kind}` must not be empty")));
+        }
+        if slot.replace(sql.value()).is_some() {
+            return Err(option.error("duplicate SQL dialect"));
+        }
+        Ok(())
+    })?;
+    match (postgres, sqlite) {
+        (Some(pg), Some(sq)) => Ok([pg, sq]),
+        _ => Err(meta.error(format!("`{kind}` requires both `postgres` and `sqlite`"))),
+    }
 }
 
 fn parse_sqlite_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<SqliteTriggerInput> {
@@ -1732,7 +1874,7 @@ fn resolve_triggers(
     inputs: Vec<TriggerInput>,
     model_table: &str,
     triggers: &mut Vec<TriggerRef>,
-    definitions: &mut Vec<TriggerDefinition>,
+    definitions: &mut Vec<PostgresTriggerDefinition>,
     errors: &mut Vec<syn::Error>,
 ) -> Vec<TriggerRef> {
     let mut field_refs = Vec::new();
@@ -1765,7 +1907,7 @@ fn resolve_triggers(
         let Some(definition) = definition else {
             continue;
         };
-        let resolved = TriggerDefinition {
+        let resolved = PostgresTriggerDefinition {
             function: definition.function.unwrap_or_else(|| name.clone()),
             name,
             table,
@@ -2169,7 +2311,7 @@ fn validate_query_ops(
     nullable: bool,
     errors: &mut Vec<syn::Error>,
 ) {
-    let PgType::Declared(pg) = pg_type else {
+    let PgType::Declared(pg, _) = pg_type else {
         for &op in query_ops {
             if matches!(op, FilterOperator::IsNull | FilterOperator::IsNotNull) && !nullable {
                 errors.push(syn::Error::new(
@@ -2331,7 +2473,7 @@ mod tests {
         /// The declared type, or `None` when inherited from the field type.
         fn declared(&self) -> Option<&str> {
             match self {
-                PgType::Declared(pg_type) => Some(pg_type),
+                PgType::Declared(pg_type, _) => Some(pg_type),
                 PgType::Inherited => None,
             }
         }
@@ -2341,7 +2483,7 @@ mod tests {
         /// The field's own default: `Some(None)` for none declared, `None` when inherited from the type.
         fn declared(&self) -> Option<Option<&str>> {
             match self {
-                PgDefault::Declared(pg_default) => Some(Some(pg_default)),
+                PgDefault::Declared(pg_default, _) => Some(Some(pg_default)),
                 PgDefault::None => Some(None),
                 PgDefault::Inherited => None,
             }
@@ -2740,8 +2882,7 @@ mod tests {
 
         assert!(
             message.contains(
-                "missing `#[db(table = \"...\")]`, `#[db(subquery = \"...\")]` or \
-                 `#[db(fragment)]`"
+                "missing `#[db(table = \"...\")]`, `#[db(subquery(...))]` or `#[db(fragment)]`"
             ),
             "{message}"
         );
@@ -2782,7 +2923,7 @@ mod tests {
     fn reads_a_subquery() {
         let model = parse_model(
             r#"
-            #[db(subquery = "SELECT id, name FROM widget")]
+            #[db(subquery(postgres = "SELECT id, name FROM widget", sqlite = "SELECT id, name FROM widget"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: WidgetId,
@@ -2795,7 +2936,10 @@ mod tests {
 
         assert_eq!(
             model.shape,
-            Shape::SubQuery("SELECT id, name FROM widget".to_owned())
+            Shape::SubQuery([
+                "SELECT id, name FROM widget".to_owned(),
+                "SELECT id, name FROM widget".to_owned()
+            ])
         );
         assert!(model.primary_key.is_empty());
         assert!(model.version.is_none());
@@ -2803,10 +2947,36 @@ mod tests {
     }
 
     #[test]
+    fn handwritten_sql_requires_both_dialects() {
+        let missing = error(
+            r#"
+            #[db(subquery(postgres = "SELECT 1 AS id"))]
+            struct Entry { #[db(pgtype = "int8")] id: i64 }
+        "#,
+        );
+        assert!(missing.contains("requires both"), "{missing}");
+        let single = error(
+            r#"
+            #[db(table = "entry")]
+            #[db(pg_trigger(name = "touch", timing = before, events(insert), body = "begin return new; end;"))]
+            struct Entry { #[db(primary_key, pgtype = "int8")] id: i64 }
+        "#,
+        );
+        assert!(single.contains("missing SQLite trigger SQL"), "{single}");
+        let custom = error(
+            r#"
+            #[db(table = "entry")]
+            struct Entry { #[db(primary_key, pgtype = "int8", pgdefault = "custom()")] id: i64 }
+        "#,
+        );
+        assert!(custom.contains("default_sql"), "{custom}");
+    }
+
+    #[test]
     fn rejects_an_empty_subquery() {
         let message = error(
             r#"
-            #[db(subquery = "  ")]
+            #[db(subquery(postgres = "  ", sqlite = "  "))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: WidgetId,
@@ -2824,7 +2994,7 @@ mod tests {
     fn rejects_a_subquery_with_a_trailing_semicolon() {
         let message = error(
             r#"
-            #[db(subquery = "SELECT id FROM widget;")]
+            #[db(subquery(postgres = "SELECT id FROM widget;", sqlite = "SELECT id FROM widget;"))]
             struct WidgetSummary {
                 #[db(pgtype = "uuid")]
                 id: WidgetId,
@@ -2843,7 +3013,7 @@ mod tests {
         let message = error(
             r#"
             #[db(table = "widget")]
-            #[db(subquery = "SELECT id FROM widget")]
+            #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(primary_key, pgtype = "uuid")]
                 id: WidgetId,
@@ -2861,7 +3031,7 @@ mod tests {
     fn rejects_roles_in_a_subquery() {
         let message = error(
             r#"
-            #[db(subquery = "SELECT id FROM widget")]
+            #[db(subquery(postgres = "SELECT id FROM widget", sqlite = "SELECT id FROM widget"))]
             struct WidgetSummary {
                 #[db(primary_key, pgtype = "uuid")]
                 id: WidgetId,
@@ -2879,7 +3049,7 @@ mod tests {
     fn reads_write_guard_roles_in_a_subquery() {
         let model = parse_model(
             r#"
-            #[db(subquery = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id")]
+            #[db(subquery(postgres = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id", sqlite = "SELECT tenant_id, count(*) AS total FROM widget GROUP BY tenant_id"))]
             struct WidgetSummary {
                 #[db(write_guard, pgtype = "uuid")]
                 tenant_id: TenantId,
@@ -3407,7 +3577,7 @@ mod tests {
         );
 
         assert!(
-            message.contains("the struct accepts `pgtype` or `pgdefault`"),
+            message.contains("the struct accepts `pgtype`, `pgdefault` or `default_sql`"),
             "{message}"
         );
     }
@@ -3533,19 +3703,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_pg_virtual_on_a_role_field() {
+    fn rejects_generated_on_a_role_field() {
         let message = error(
             r#"
             #[db(table = "widget")]
             struct Widget {
-                #[db(primary_key, pgtype = "uuid", pg_virtual = "1")]
+                #[db(primary_key, pgtype = "uuid", generated(postgres = "1", sqlite = "1"))]
                 id: Uuid,
             }
         "#,
         );
 
         assert!(
-            message.contains("`#[db(pg_virtual)]` cannot be combined with a role"),
+            message.contains("`#[db(generated)]` cannot be combined with a role"),
             "{message}"
         );
     }
@@ -3592,6 +3762,7 @@ mod tests {
         let model = parse_model(
             r#"
             #[db(table = "invoice")]
+            #[db(sqlite_trigger(name = "invoice_totals", timing = after, events(insert, update), body = "select 1;"))]
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
                 id: Uuid,
@@ -3614,8 +3785,8 @@ mod tests {
                 table: "invoice".to_owned(),
             }]
         );
-        assert_eq!(model.trigger_definitions.len(), 1);
-        let trigger = &model.trigger_definitions[0];
+        assert_eq!(model.postgres_trigger_definitions.len(), 1);
+        let trigger = &model.postgres_trigger_definitions[0];
         assert_eq!(trigger.name, "invoice_totals");
         assert_eq!(trigger.table, "invoice");
         assert_eq!(trigger.timing, TriggerTiming::Before);
@@ -3661,7 +3832,7 @@ mod tests {
                 },
             ]
         );
-        assert!(model.trigger_definitions.is_empty());
+        assert!(model.postgres_trigger_definitions.is_empty());
     }
 
     #[test]
@@ -3869,7 +4040,7 @@ mod tests {
             struct Invoice {
                 #[db(primary_key, pgtype = "uuid")]
                 id: Uuid,
-                #[db(pg_virtual = "1")]
+                #[db(generated(postgres = "1", sqlite = "1"))]
                 #[db(pg_trigger = "invoice_totals")]
                 net_amount: i64,
             }
@@ -3877,7 +4048,7 @@ mod tests {
         );
 
         assert!(
-            message.contains("`#[db(pg_trigger)]` cannot be combined with `pg_virtual`"),
+            message.contains("`#[db(pg_trigger)]` cannot be combined with `generated`"),
             "{message}"
         );
     }
@@ -4029,7 +4200,7 @@ mod tests {
             ),
             (
                 r#"
-                #[db(subquery = "select 1 as id")]
+                #[db(subquery(postgres = "select 1 as id", sqlite = "select 1 as id"))]
                 struct S {
                     #[db(pgtype = "bigint", pg_identity = by_default)]
                     id: i64,
@@ -4063,11 +4234,11 @@ mod tests {
                 struct T {
                     #[db(primary_key, pgtype = "bigint")]
                     id: i64,
-                    #[db(pgtype = "bigint", pg_virtual = "1", pg_identity = always)]
+                    #[db(pgtype = "bigint", generated(postgres = "1", sqlite = "1"), pg_identity = always)]
                     v: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` cannot be combined with `pg_virtual`",
+                "`#[db(pg_identity)]` cannot be combined with `generated`",
             ),
             (
                 r#"

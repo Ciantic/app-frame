@@ -1,7 +1,7 @@
 use crate::db::ColumnMeta;
 use crate::db::ForeignKeyAction;
+use crate::db::PostgresTrigger;
 use crate::db::TableMeta;
-use crate::db::Trigger;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -91,6 +91,7 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
         column.pg_type,
     );
     if let Some(expression) = column.generated {
+        let expression = expression.postgres;
         definition.push_str(&format!(" generated always as ({expression}) virtual"));
     }
     if let Some(identity) = column.identity {
@@ -167,9 +168,9 @@ fn trigger_statements(
     owned_tables: &BTreeSet<&str>,
     problems: &mut Vec<String>,
 ) -> Vec<String> {
-    let mut definitions: BTreeMap<(&str, &str), &Trigger> = BTreeMap::new();
+    let mut definitions: BTreeMap<(&str, &str), &PostgresTrigger> = BTreeMap::new();
     for meta in owned {
-        for trigger in meta.trigger_definitions {
+        for trigger in meta.postgres_trigger_definitions {
             if !owned_tables.contains(trigger.table) {
                 problems.push(format!(
                     "trigger `{}` is installed on table \"{}\", which this service does not own",

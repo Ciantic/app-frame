@@ -1,3 +1,5 @@
+#![cfg(feature = "postgres")]
+
 use appframe::db::DbModel;
 use appframe::db::Model;
 use pgtest_server::PgtestServer;
@@ -38,7 +40,11 @@ struct Broken {
     reason = "the fields exist only to derive the table metadata"
 )]
 struct BrokenDefault {
-    #[db(primary_key, pgtype = "uuid", pgdefault = "no_such_function()")]
+    #[db(
+        primary_key,
+        pgtype = "uuid",
+        default_sql(postgres = "no_such_function()", sqlite = "(randomblob(16))")
+    )]
     id: Uuid,
 }
 
@@ -59,7 +65,7 @@ struct Generated {
     tax: i64,
 
     #[db(pgtype = "int8")]
-    #[db(pg_virtual = "\"net\" + \"tax\"")]
+    #[db(generated(postgres = "\"net\" + \"tax\"", sqlite = "\"net\" + \"tax\""))]
     total: i64,
 }
 
@@ -130,6 +136,7 @@ struct Duplicated {
 
 #[derive(DbModel)]
 #[db(table = "conditional")]
+#[db(sqlite_trigger(name = "conditional_trigger", timing = before, events(update), body = "select 1;"))]
 #[db(pg_trigger(
     name = "conditional_trigger",
     timing = before,
@@ -153,6 +160,7 @@ struct Conditional {
 
 #[derive(DbModel)]
 #[db(table = "invalid_conditional")]
+#[db(sqlite_trigger(name = "invalid_conditional_trigger", timing = before, events(update), body = "select 1;"))]
 #[db(pg_trigger(
     name = "invalid_conditional_trigger",
     timing = before,
@@ -186,6 +194,10 @@ struct Source {
 }
 
 #[derive(DbModel)]
+#[db(sqlite_trigger(
+    name = "source_writes_target", on = "source", timing = after, events(insert),
+    body = "update target set value = 1 where id = new.id;"
+))]
 #[db(table = "target")]
 #[expect(
     dead_code,
@@ -231,6 +243,7 @@ struct Parent {
 
 #[derive(DbModel)]
 #[db(table = "child")]
+#[db(sqlite_trigger(name = "child_trigger", timing = before, events(insert), body = "select 1;"))]
 #[db(pg_trigger(
     name = "child_trigger",
     timing = before,
@@ -269,7 +282,7 @@ async fn problems(schema: &str, meta: &[appframe::db::TableMeta]) -> Vec<String>
         .unwrap();
     let mut connection = db.acquire().await.unwrap();
 
-    appframe::db::ddl::check_live_schema_against_models(&mut connection, meta)
+    appframe::db::postgres::schema::check_live_schema_against_models(&mut connection, meta)
         .await
         .unwrap()
 }
@@ -896,63 +909,5 @@ async fn reports_an_extra_unique_key() {
     assert_eq!(
         problems(&schema, &constraint_models()).await,
         ["parent: unique index `parent_tenant_id_key` on (tenant_id) has no model declaration"]
-    );
-}
-
-#[derive(DbModel)]
-#[db(table = "sq_item")]
-#[db(index(columns = [name]))]
-#[db(sqlite_trigger(
-    name = "sq_item_touch",
-    timing = after,
-    events(insert),
-    body = "update \"sq_item\" set \"note\" = 'touched' where \"id\" = new.\"id\";"
-))]
-#[expect(dead_code, reason = "fields exist to derive table metadata")]
-struct SqliteItem {
-    #[db(primary_key, pgtype = "uuid", pgdefault = "uuidv7()")]
-    id: Uuid,
-
-    #[db(pgtype = "text")]
-    #[db(unique)]
-    name: String,
-
-    #[db(pgtype = "text")]
-    note: Option<String>,
-}
-
-#[tokio::test]
-async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
-    let models = vec![SqliteItem::meta().into_table()];
-    let sql =
-        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &models, &models).unwrap();
-
-    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
-    db.execute_raw(&sql).await.unwrap();
-    let problems = appframe::db::ddl::sqlite::check_live_schema_against_models(&db, &models)
-        .await
-        .unwrap();
-    assert!(problems.is_empty(), "{problems:?}");
-
-    let drifted = appframe::db::Db::connect_sqlite_memory().await.unwrap();
-    drifted
-        .execute_raw(
-            r#"
-            create table "sq_item" (
-                "id" text primary key not null,
-                "name" text
-            );
-            "#,
-        )
-        .await
-        .unwrap();
-    let drift = appframe::db::ddl::sqlite::check_live_schema_against_models(&drifted, &models)
-        .await
-        .unwrap();
-    assert!(!drift.is_empty(), "expected schema drift to be reported");
-    assert!(drift.iter().any(|p| p.contains("note")), "{drift:?}");
-    assert!(
-        drift.iter().any(|p| p.contains("sq_item_touch")),
-        "{drift:?}"
     );
 }

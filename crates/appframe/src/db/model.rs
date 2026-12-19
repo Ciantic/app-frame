@@ -18,7 +18,7 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     fn nullable(&self) -> bool;
 
     /// The generated-column expression, or `None` when the column is ordinary.
-    fn generated(&self) -> Option<&'static str>;
+    fn generated(&self) -> Option<crate::db::DialectSql>;
 
     /// Operators the column may be queried with, in declaration order.
     fn query_ops(&self) -> &'static [FilterOperator];
@@ -211,7 +211,7 @@ pub struct TriggerRef {
 
 /// The full definition of a trigger, from `#[db(pg_trigger(...))]` with a `body`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Trigger {
+pub struct PostgresTrigger {
     pub name: &'static str,
     pub table: &'static str,
     pub timing: TriggerTiming,
@@ -261,9 +261,11 @@ impl Identity {
 pub struct ColumnMeta {
     pub name: &'static str,
     pub pg_type: &'static str,
+    pub sqlite_type: Option<&'static str>,
     pub pg_default: Option<&'static str>,
+    pub sqlite_default: Option<&'static str>,
     pub nullable: bool,
-    pub generated: Option<&'static str>,
+    pub generated: Option<crate::db::DialectSql>,
     pub identity: Option<Identity>,
     pub orderable: bool,
     pub query_ops: &'static [FilterOperator],
@@ -296,7 +298,7 @@ pub struct TableMeta {
     /// Every trigger declaration in declaration order, including triggers installed on another table.
     pub triggers: &'static [TriggerRef],
     /// Full trigger definitions from `#[db(pg_trigger(...))]` with a `body`, in declaration order.
-    pub trigger_definitions: &'static [Trigger],
+    pub postgres_trigger_definitions: &'static [PostgresTrigger],
     /// Full SQLite trigger definitions from `#[db(sqlite_trigger(...))]`, in declaration order.
     pub sqlite_trigger_definitions: &'static [SqliteTrigger],
 }
@@ -312,7 +314,7 @@ pub struct TableFragment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubQuery {
     /// The SQL of the derived table, as the annotation spells it.
-    pub sql: &'static str,
+    pub sql: crate::db::DialectSql,
     /// Every column the query returns, in declaration order.
     pub columns: &'static [ColumnMeta],
     /// Optional `ORDER BY` tiebreaker columns.
@@ -376,8 +378,7 @@ impl Meta {
         match self {
             Meta::Table(meta) => *meta,
             Meta::SubQuery(_) => panic!(
-                "a `#[db(subquery = \"...\")]` struct is not a table and cannot be listed in \
-                 `MODELS`"
+                "a `#[db(subquery(...))]` struct is not a table and cannot be listed in `MODELS`"
             ),
             Meta::Fragment(_) => {
                 panic!("a `#[db(fragment)]` struct is not a table and cannot be listed in `MODELS`")
@@ -408,9 +409,11 @@ impl Meta {
 pub trait DbType {
     /// Column type as DDL spells it: `uuid`, `text`, `varchar(255)`.
     const PG_TYPE: &'static str;
+    const SQLITE_TYPE: Option<&'static str> = None;
 
     /// Column default as DDL spells it, or `None` when the type has none.
     const PG_DEFAULT: Option<&'static str> = None;
+    const SQLITE_DEFAULT: Option<&'static str> = None;
 }
 
 /// A row type of one table, the rows one query produces, or a group of columns embedded in a table or a subquery.

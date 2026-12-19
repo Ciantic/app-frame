@@ -61,7 +61,7 @@ where
         DbArguments::Pg(pg) => {
             use sqlx::Arguments as _;
             let col: Vec<Option<String>> = values
-                .map(|opt| opt.map(|elems| crate::db::codec::to_pg_array_literal(elems)))
+                .map(|opt| opt.map(|elems| crate::db::postgres::codec::to_pg_array_literal(elems)))
                 .collect();
             pg.add(col).map_err(sqlx::Error::Encode)
         }

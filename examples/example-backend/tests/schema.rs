@@ -14,7 +14,7 @@ fn schema_sql_is_generated() {
 async fn models_and_schema_share_columns() {
     let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
+    let mut connection = db.pg_pool().unwrap().acquire().await.unwrap();
 
     let problems = SCHEMA.check(&mut connection).await.unwrap();
 

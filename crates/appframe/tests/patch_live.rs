@@ -6,6 +6,7 @@ use appframe::db::PatchError;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -31,6 +32,7 @@ struct WidgetLive {
     version: i64,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "widget_live" (
         "id" uuid not null,
@@ -50,6 +52,7 @@ fn old_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
@@ -58,6 +61,7 @@ async fn database() -> Db {
     db
 }
 
+#[cfg(feature = "postgres")]
 async fn seeded() -> Db {
     let db = database().await;
     let ph = |n| {
@@ -104,6 +108,7 @@ async fn row(db: &Db, id: Uuid) -> WidgetLive {
     appframe::db::FromDbRow::from_db_row(&row).unwrap()
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_batch_updates_every_row() {
     let db = seeded().await;
@@ -146,6 +151,7 @@ async fn a_batch_updates_every_row() {
     assert_eq!(second.version, 1);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_stale_version_rolls_back_the_earlier_entries() {
     let db = seeded().await;
@@ -184,6 +190,7 @@ async fn a_stale_version_rolls_back_the_earlier_entries() {
     assert_eq!(second.version, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_nested_batch_uses_a_savepoint() {
     let db = seeded().await;
@@ -227,6 +234,7 @@ async fn a_nested_batch_uses_a_savepoint() {
     assert_eq!(after.version, 0);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_deleted_row_is_not_updated() {
     let db = seeded().await;
@@ -253,6 +261,7 @@ async fn a_deleted_row_is_not_updated() {
     assert!(matches!(error, PatchError::NotFound { .. }), "{error}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn an_empty_batch_is_rejected() {
     let db = seeded().await;
@@ -261,6 +270,7 @@ async fn an_empty_batch_is_rejected() {
     assert!(matches!(error, PatchError::EmptyBatch), "{error}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn empty_patch_and_execute_returning_preserve_input_order() {
     let db = seeded().await;
@@ -285,6 +295,7 @@ async fn empty_patch_and_execute_returning_preserve_input_order() {
     assert_eq!(returned[1].version, 1);
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_seeded() -> Db {
     let db = Db::connect_sqlite_memory().await.unwrap();
     db.execute_raw(
@@ -318,6 +329,7 @@ async fn sqlite_seeded() -> Db {
     db
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_batch_patch_conflict_savepoint_not_found_and_order() {
     let db = sqlite_seeded().await;

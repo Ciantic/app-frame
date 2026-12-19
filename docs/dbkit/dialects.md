@@ -1,0 +1,73 @@
+# PostgreSQL and SQLite
+
+Appframe enables `postgres` and `sqlite` by default. For a single backend, disable
+default features and enable the desired feature. `Db::connect` chooses the driver
+from `postgres://`, `postgresql://` or `sqlite:`. Tests can use
+`Db::connect_sqlite_memory()` for an isolated database.
+
+## Models
+
+Use both storage declarations in `db_model!` when specifying a column or
+newtype's SQL type. Put a default inside each declaration or omit both defaults.
+
+```rust
+use appframe::db::{db_model, SQLITE_NOW_EXPR, SQLITE_UUIDV7_EXPR};
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+db_model! {
+    pub type EntryId(Uuid) as postgres("uuid" = "uuidv7()") and sqlite("text" = SQLITE_UUIDV7_EXPR);
+
+    pub table Entry("entry") {
+        columns: {
+            id: EntryId = inherit,
+            created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            version: i64 as postgres("bigint" = "0") and sqlite("integer" = "0"),
+        }
+
+        primary_key: id,
+    }
+}
+```
+
+- A field with no `as` uses its Rust type's `DbType`. Use `= inherit` to take
+  its defaults too.
+- Derive annotations use `#[db(pgtype = "timestamptz")]`,
+  `#[db(sqlite_type = "text")]` and
+  `#[db(default_sql(postgres = "now()", sqlite = SQLITE_NOW_EXPR))]`.
+  For derives without an explicit SQLite type, SQLite maps PostgreSQL integer
+  types and booleans to integer, floating-point types to real, bytea to blob
+  and other types to text. The built-in `pgdefault` shorthand supports integers,
+  booleans, `now()`, `current_timestamp`, `uuidv7()` and `gen_random_uuid()`.
+- Use `virtual(postgres: "...", sqlite: "...")` for generated expressions and
+  `sql: { postgres: "...", sqlite: "..." }` for a subquery's row source.
+- Define triggers in separate `postgres_triggers` and `sqlite_triggers`
+  sections. Each entry has its own `timing`, `events` and `body`. Each target
+  table needs definitions for both engines. Trigger names and counts can differ.
+  See [invoice rows](../../examples/invoice-service/src/db/models/invoice_row.rs).
+- Handwritten schemas use `SchemaSource::Handwritten(DialectSql { postgres:
+  include_str!("postgres.sql"), sqlite: include_str!("sqlite.sql") })`.
+  Use `SCHEMA.apply(&db)` and `SCHEMA.check_db(&db)` for the connected backend.
+
+## Execution
+
+- Explicit rendering and planning take a dialect, for example
+  `query.render_for(db.dialect())`. Without a dialect, inspection defaults to
+  PostgreSQL when enabled. Execution through a builder uses the connected backend.
+- For patch, delete and merge, `plan_for` and `plan_returning_for` expose the
+  write statements. PostgreSQL batches use one statement. SQLite runs one step
+  per entry inside a transaction. An unversioned merge tries its update before
+  its conditional insert. A single-statement render rejects multi-step plans.
+- SQLite transactions start with `BEGIN IMMEDIATE`. Both engines use savepoints
+  for nested transactions. SQLite can reread a row inside the transaction
+  because `RETURNING` precedes changes made by `AFTER` triggers.
+- PostgreSQL uses native arrays and decimals. SQLite uses JSON text for arrays,
+  UTC timestamp text, and a decimal collation for exact comparisons of stored
+  decimal strings. SQLite arithmetic such as `SUM` may still use floating point.
+  Nullable ordering follows PostgreSQL defaults on both engines.
+- `Db::connect_sqlite` installs the decimal collation. When supplying a pool,
+  pass its options through `appframe::db::sqlite::configure` before connecting.
+  Other SQL clients also need the collation to use generated decimal schemas.
+
+The PostgreSQL tests use Podman and PostgreSQL 18. SQLite tests use the SQLx
+SQLite driver, with JSON functions, `RETURNING` and subsecond date functions.

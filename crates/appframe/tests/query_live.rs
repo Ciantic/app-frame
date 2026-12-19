@@ -1,12 +1,14 @@
 use appframe::db::Db;
 use appframe::db::DbModel;
 use appframe::db::DbQuery;
+#[cfg(feature = "postgres")]
 use appframe::db::Filter;
 use appframe::db::Query;
 use appframe::db::QueryLimits;
 use appframe::db::Selected;
 use chrono::DateTime;
 use chrono::Utc;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -46,7 +48,10 @@ struct OrderLive {
 
 /// A model whose rows come from a query rather than a table.
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
-#[db(subquery = "SELECT status, max(total) AS total FROM orders_live GROUP BY status")]
+#[db(subquery(
+    postgres = "SELECT status, max(total) AS total FROM orders_live GROUP BY status",
+    sqlite = "SELECT status, max(total) AS total FROM orders_live GROUP BY status"
+))]
 struct StatusTotal {
     #[db(pgtype = "varchar(20)")]
     #[db(query_ops(eq))]
@@ -59,6 +64,7 @@ struct StatusTotal {
     total: i64,
 }
 
+#[cfg(feature = "postgres")]
 const SCHEMA: &str = r#"
     create table "orders_live" (
         "id" uuid not null default uuidv7(),
@@ -70,6 +76,7 @@ const SCHEMA: &str = r#"
     )
 "#;
 
+#[cfg(feature = "postgres")]
 async fn database() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
 
@@ -79,6 +86,7 @@ async fn database() -> Db {
 }
 
 /// The rows the fixtures insert, in the order a test expects them back.
+#[cfg(feature = "postgres")]
 async fn seeded() -> Db {
     let db = database().await;
 
@@ -112,6 +120,7 @@ fn c() -> OrderLiveColumns {
     OrderLive::columns()
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_filter_returns_the_expected_rows() {
     let db = seeded().await;
@@ -122,6 +131,7 @@ async fn a_filter_returns_the_expected_rows() {
     assert_eq!(totals(&db, &query).await, [100, 250]);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_disjunction_is_not_flattened() {
     let db = seeded().await;
@@ -135,6 +145,7 @@ async fn a_disjunction_is_not_flattened() {
     assert_eq!(totals(&db, &query).await, [100]);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_list_length_does_not_change_the_statement() {
     let db = seeded().await;
@@ -153,6 +164,7 @@ async fn a_list_length_does_not_change_the_statement() {
     assert!(totals(&db, &many).await.is_empty());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn paging_binds_its_parameters() {
     let db = seeded().await;
@@ -177,6 +189,7 @@ async fn paging_binds_its_parameters() {
     ));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_array_operators_compare_elements() {
     let db = seeded().await;
@@ -215,6 +228,7 @@ async fn the_array_operators_compare_elements() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn every_scalar_type_binds() {
     let db = seeded().await;
@@ -253,6 +267,7 @@ async fn every_scalar_type_binds() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_sparse_selection_returns_its_columns() {
     let db = seeded().await;
@@ -273,6 +288,7 @@ async fn a_sparse_selection_returns_its_columns() {
     assert_eq!(row.total, Selected::Set(100));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_handles_build_a_projection_that_runs() {
     let db = seeded().await;
@@ -291,6 +307,7 @@ async fn the_handles_build_a_projection_that_runs() {
     assert_eq!(row.status, Selected::Set("open".to_owned()));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_projected_row_reports_the_columns_it_lacks() {
     let db = seeded().await;
@@ -307,6 +324,7 @@ async fn a_projected_row_reports_the_columns_it_lacks() {
     assert!(row.tags.is_absent());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_json_face_and_the_rust_face_agree() {
     let db = seeded().await;
@@ -324,6 +342,7 @@ async fn the_json_face_and_the_rust_face_agree() {
     assert_eq!(totals(&db, &rust).await, [100, 500]);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn build_returns_a_query_that_decodes_selected_rows() {
     let db = seeded().await;
@@ -342,6 +361,7 @@ async fn build_returns_a_query_that_decodes_selected_rows() {
     assert!(rows[0].tags.is_absent());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_subquery_model_reads_the_rows_its_query_produces() {
     let db = seeded().await;
@@ -371,6 +391,7 @@ async fn a_subquery_model_reads_the_rows_its_query_produces() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn ordering_sorts_the_rows_it_matches() {
     let db = seeded().await;
@@ -403,6 +424,7 @@ async fn ordering_sorts_the_rows_it_matches() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_subquery_model_orders_by_its_output_columns() {
     let db = seeded().await;
@@ -423,6 +445,7 @@ async fn a_subquery_model_orders_by_its_output_columns() {
     assert_eq!(summary, [("paid", 500), ("void", 500), ("open", 250)]);
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_subquery_model_projects_and_pages_like_a_table() {
     let db = seeded().await;
@@ -445,6 +468,7 @@ async fn a_subquery_model_projects_and_pages_like_a_table() {
     assert!(row.total.is_absent(), "the projection left it out");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn fetch_all_decodes_the_whole_row_into_the_model() {
     let db = seeded().await;
@@ -475,6 +499,7 @@ async fn plan_selected_rejects_a_query_without_a_selection() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_selection_of_every_column_sets_every_field() {
     let db = seeded().await;
@@ -492,6 +517,7 @@ async fn a_selection_of_every_column_sets_every_field() {
     assert_eq!(rows[0].deleted_at, Selected::Set(None));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_query_can_be_held_before_it_runs() {
     let db = seeded().await;
@@ -505,6 +531,7 @@ async fn the_query_can_be_held_before_it_runs() {
     assert_eq!(row.total, Selected::Set(250));
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn fetch_one_errors_and_fetch_optional_reports_none() {
     let db = seeded().await;
@@ -533,6 +560,7 @@ async fn fetch_one_errors_and_fetch_optional_reports_none() {
     assert!(optional.is_none());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_query_runs_a_filter_and_paging() {
     let db = seeded().await;
@@ -568,6 +596,7 @@ async fn plan_selected_surfaces_the_render_error_before_any_sql_runs() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn the_query_takes_a_transaction() {
     let db = seeded().await;
@@ -687,6 +716,7 @@ struct InvoiceDto {
     items: Vec<InvoiceItemDto>,
 }
 
+#[cfg(feature = "postgres")]
 async fn seeded_relations() -> Db {
     let db = Db::from(PgtestServer::start().await.database().await);
     db.execute_raw(
@@ -730,6 +760,7 @@ async fn seeded_relations() -> Db {
     db
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
     let db = seeded_relations().await;
@@ -834,6 +865,7 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
     assert_eq!(dtos[1].items.len(), 1);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_queries_arrays_subquery_and_includes() {
     let db = Db::connect_sqlite_memory().await.unwrap();
@@ -906,7 +938,7 @@ async fn sqlite_queries_arrays_subquery_and_includes() {
     assert_eq!(
         totals(
             &db,
-            &OrderLive::query().filters([c().tags.contains_all(["rust", "sql"])])
+            &OrderLive::query().filters([c().tags.contains_all(["rust", "sql", "rust"])])
         )
         .await,
         [100]
@@ -1045,6 +1077,8 @@ async fn sqlite_queries_arrays_subquery_and_includes() {
         .execute(&db)
         .await
         .unwrap();
+    assert_eq!(dtos[0].number, "INV-001");
+    assert_eq!(dtos[0].items[0].amount, 100);
     assert_eq!(dtos[0].customer.as_ref().unwrap().name, "Acme");
     assert_eq!(dtos[0].items.len(), 2);
     assert_eq!(dtos[0].items[0].description, "Hosting");

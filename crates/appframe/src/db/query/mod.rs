@@ -3,8 +3,8 @@
 use crate::db::Column;
 use crate::db::Columns;
 use crate::db::Db;
+use crate::db::Dialect;
 use crate::db::Queryable;
-use crate::db::codec::Dialect;
 use crate::db::codec::FromDbRow;
 use crate::schema::FilterOperator;
 use indexmap::IndexMap;
@@ -21,7 +21,7 @@ pub mod relation;
 pub(crate) mod render;
 mod serde;
 pub mod spec;
-mod value;
+pub(crate) mod value;
 
 pub use crate::schema::QueryEntitySpec;
 pub use crate::schema::QueryFieldSpec;

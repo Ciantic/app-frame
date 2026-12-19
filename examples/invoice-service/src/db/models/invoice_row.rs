@@ -3,6 +3,8 @@ use crate::db::primitives::money::Money;
 use crate::db::primitives::quantity::Quantity;
 use crate::db::primitives::tax_rate::TaxRate;
 use crate::db::primitives::unit::Unit;
+use appframe::db::SQLITE_NOW_EXPR;
+use appframe::db::SQLITE_UUIDV7_EXPR;
 use appframe::db::db_model;
 use chrono::DateTime;
 use chrono::Utc;
@@ -10,14 +12,14 @@ use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
 db_model! {
-    pub type InvoiceRowId(Uuid) as "uuid" = "uuidv7()";
+    pub type InvoiceRowId(Uuid) as postgres("uuid" = "uuidv7()") and sqlite("text" = SQLITE_UUIDV7_EXPR);
 
     pub table InvoiceRow("invoice_row") {
         columns: {
             id: InvoiceRowId = inherit,
             tenant_id: TenantId,
             invoice_id: InvoiceId,
-            description: Option<String> as "text",
+            description: Option<String> as postgres("text") and sqlite("text"),
             quantity: Option<Quantity>,
             unit: Option<Unit>,
             unit_price: Option<Money>,
@@ -25,9 +27,9 @@ db_model! {
             net_amount: Money = inherit,
             tax_amount: Money = inherit,
             total_amount: Money = inherit,
-            created_at: DateTime<Utc> as "timestamptz" = "now()",
-            updated_at: DateTime<Utc> as "timestamptz" = "now()",
-            version: i64 as "bigint" = "0",
+            created_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            updated_at: DateTime<Utc> as postgres("timestamptz" = "now()") and sqlite("text" = SQLITE_NOW_EXPR),
+            version: i64 as postgres("bigint" = "0") and sqlite("integer" = "0"),
         }
 
         primary_key: id,
@@ -49,7 +51,7 @@ db_model! {
 
         order: [total_amount],
 
-        triggers: {
+        postgres_triggers: {
             invoice_row_totals {
                 timing: after,
                 events: [insert, update, delete],
