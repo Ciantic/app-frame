@@ -13,7 +13,7 @@ use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::AnyDb::from(PgtestServer::start().await.database().await);
     let ids = mockdata::setup_db(&db).await.unwrap();
     let raw_router = build_router(dev_authenticator(ids.tenant_id));
     let router = CompiledRouter::from_router(&raw_router);
@@ -308,7 +308,7 @@ async fn ws_clock_and_crud_query() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
 
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::AnyDb::from(PgtestServer::start().await.database().await);
     let ids = mockdata::setup_db(&db).await.unwrap();
     let router = build_router(dev_authenticator(ids.tenant_id));
 

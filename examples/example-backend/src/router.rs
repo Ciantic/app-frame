@@ -9,7 +9,7 @@ use appframe::crud::insert_route;
 use appframe::crud::merge_route;
 use appframe::crud::patch_route;
 use appframe::crud::query_route;
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::schema::Schema;
 use appframe::state::Auth;
 use appframe::state::Stateful;
@@ -29,7 +29,8 @@ use user_service::permissions::TenantUserAuth;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
-    pub db: Db,
+    #[state(db)]
+    pub db: AnyDb,
 }
 
 type RequestState = WithCtx<Auth<TenantUserAuth<DevSession>>, AppState>;

@@ -1,5 +1,8 @@
 use appframe::api::Authenticator;
 use appframe::api::Request;
+use appframe::db::Db;
+use appframe::db::PgDb;
+use appframe::db::SqliteDb;
 use chrono::Duration;
 use chrono::Utc;
 use http::header;
@@ -13,7 +16,7 @@ use uuid::Uuid;
 
 const TOKEN: &str = "secret-session-token";
 
-async fn state_for(db: appframe::db::Db) -> (AppState, Uuid) {
+async fn state_for<D: Db>(db: D) -> (AppState<D>, Uuid) {
     SCHEMA.apply(&db).await.unwrap();
 
     let user_id = Uuid::from_u128(1);
@@ -64,18 +67,15 @@ async fn state_for(db: appframe::db::Db) -> (AppState, Uuid) {
     (AppState::new(db), session_id)
 }
 
-async fn state() -> (AppState, Uuid) {
-    state_for(appframe::db::Db::from(
-        PgtestServer::start().await.database().await,
-    ))
-    .await
+async fn state() -> (AppState<PgDb>, Uuid) {
+    state_for(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
-async fn sqlite_state() -> (AppState, Uuid) {
-    state_for(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await
+async fn sqlite_state() -> (AppState<SqliteDb>, Uuid) {
+    state_for(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn check_cookie_session(state: AppState, session_id: Uuid) {
+async fn check_cookie_session<D: Db>(state: AppState<D>, session_id: Uuid) {
     let req = Request::get("/").with_header(header::COOKIE, &format!("other=1; session={TOKEN}"));
     let session = SessionAuthenticator
         .authenticate(&state, &req)
@@ -84,7 +84,7 @@ async fn check_cookie_session(state: AppState, session_id: Uuid) {
     assert_eq!(session.0.id.0, session_id);
 }
 
-async fn check_bearer_session(state: AppState, session_id: Uuid) {
+async fn check_bearer_session<D: Db>(state: AppState<D>, session_id: Uuid) {
     let req = Request::get("/").with_header(header::AUTHORIZATION, &format!("Bearer {TOKEN}"));
     let session = SessionAuthenticator
         .authenticate(&state, &req)
@@ -93,7 +93,7 @@ async fn check_bearer_session(state: AppState, session_id: Uuid) {
     assert_eq!(session.0.id.0, session_id);
 }
 
-async fn check_unknown_token(state: AppState) {
+async fn check_unknown_token<D: Db>(state: AppState<D>) {
     let req = Request::get("/").with_header(header::COOKIE, "session=wrong");
     assert!(
         SessionAuthenticator

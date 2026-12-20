@@ -1,5 +1,6 @@
 //! Static typed DTO projections (`#[derive(DbProjection)]`) with batched nested relation loading.
 
+use crate::db::AnyDb;
 use crate::db::Cardinality;
 use crate::db::Db;
 use crate::db::Dialect;
@@ -38,7 +39,7 @@ pub trait QueryProjection<M: Queryable>: Sized + Send + 'static {
     ) -> Result<Vec<PlannedChildQuery>, Error>;
 
     fn load_rows(
-        pool: Db,
+        pool: AnyDb,
         limits: QueryLimits,
         depth: usize,
         parent_rows: Vec<DbRow>,
@@ -178,7 +179,7 @@ pub fn plan_projection_relation<Src: Queryable, Dst: Queryable, ChildDto: QueryP
 }
 
 async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProjection<Dst>>(
-    pool: &Db,
+    pool: &AnyDb,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -244,7 +245,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
 
 /// Batch-loads a `Cardinality::One` relation into a `Vec<ChildDto>` aligned with `parent_rows`.
 pub async fn load_projection_one<Src: Queryable, Dst: Queryable, ChildDto: QueryProjection<Dst>>(
-    pool: &Db,
+    pool: &AnyDb,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -288,7 +289,7 @@ pub async fn load_projection_opt_one<
     Dst: Queryable,
     ChildDto: QueryProjection<Dst>,
 >(
-    pool: &Db,
+    pool: &AnyDb,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,
@@ -327,7 +328,7 @@ pub async fn load_projection_many<
     Dst: Queryable,
     ChildDto: QueryProjection<Dst>,
 >(
-    pool: &Db,
+    pool: &AnyDb,
     limits: QueryLimits,
     depth: usize,
     rel: Relation<Src, Dst>,

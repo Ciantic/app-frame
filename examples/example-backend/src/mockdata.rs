@@ -46,11 +46,13 @@ fn timestamp(value: &str) -> DateTime<Utc> {
         .with_timezone(&Utc)
 }
 
-pub async fn init_schema(db: &Db) -> sqlx::Result<()> {
+pub async fn init_schema(db: &impl Db) -> sqlx::Result<()> {
     SCHEMA.apply(db).await
 }
 
-pub async fn seed_mockdata(db: &Db) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn seed_mockdata(
+    db: &impl Db,
+) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
     let ids = default_seed_ids();
     let customer_time = timestamp("2026-01-01T00:00:00Z");
     let invoice1_time = timestamp("2026-01-10T10:00:00Z");
@@ -250,7 +252,7 @@ pub async fn seed_mockdata(db: &Db) -> Result<SeedIds, Box<dyn std::error::Error
     .await
 }
 
-pub async fn setup_db(db: &Db) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn setup_db(db: &impl Db) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
     init_schema(db).await?;
     seed_mockdata(db).await
 }

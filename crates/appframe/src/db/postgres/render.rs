@@ -3,12 +3,36 @@ use crate::db::ErasedColumn;
 use crate::db::FilterOperator;
 use crate::db::FilterOperator::*;
 use crate::db::Operand;
+use crate::db::OrderDirection;
 use crate::db::RawLeaf;
 use crate::db::query::Error;
 use crate::db::query::render::Renderer;
 use crate::db::query::render::extract_text;
+use crate::db::query::render::push_identifier;
 use crate::db::query::value::is_array;
 use std::sync::Arc;
+
+pub(crate) fn push_placeholder(sql: &mut String, index: usize) {
+    sql.push('$');
+    sql.push_str(&index.to_string());
+}
+
+pub(crate) fn push_comparison_column(sql: &mut String, col: &dyn ErasedColumn) {
+    push_identifier(sql, col.name());
+}
+
+pub(crate) fn push_order_term(
+    sql: &mut String,
+    _col: Option<&dyn ErasedColumn>,
+    column_name: &str,
+    direction: OrderDirection,
+) {
+    push_identifier(sql, column_name);
+    sql.push_str(match direction {
+        OrderDirection::Asc => " ASC",
+        OrderDirection::Desc => " DESC",
+    });
+}
 
 /// Escapes `\`, `%`, and `_` for use in `LIKE ... ESCAPE '\'`.
 fn escape_like_pattern(value: &str) -> String {
@@ -87,7 +111,8 @@ pub(crate) fn list(
         ContainsAll | NotContainsAll => " @> ",
         _ => unreachable!(),
     });
-    r.push_list(Arc::clone(values), 1)?;
+    r.next_placeholder();
+    r.bind_list(Arc::clone(values))?;
     if negated || matches!(op, Any | NotAny) {
         r.sql.push(')');
     }

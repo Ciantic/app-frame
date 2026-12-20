@@ -506,7 +506,8 @@ fn explicit_storage_applies_to_columns_and_inherited_defaults() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_uses_declared_column_types_and_defaults() {
-    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    use appframe::db::Db;
+    let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     let tables = [EngineRecord::meta().into_table()];
     let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
     db.execute_raw(&sql).await.unwrap();

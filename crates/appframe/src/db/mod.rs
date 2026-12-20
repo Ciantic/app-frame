@@ -102,7 +102,10 @@ pub use patch::PatchQuery;
 pub use patch::PatchRow;
 pub use patch::RenderedPatch;
 pub use patch::check_batch_preconditions as check_patch_preconditions;
+pub use pool::AnyDb;
 pub use pool::Db;
+#[cfg(feature = "postgres")]
+pub use postgres::PgDb;
 pub use query::Bind;
 pub use query::BindList;
 pub use query::ColumnRef;
@@ -137,3 +140,5 @@ pub use select::Selected;
 pub use select::selected;
 pub use select::selected_if;
 pub use serde_json;
+#[cfg(feature = "sqlite")]
+pub use sqlite::SqliteDb;

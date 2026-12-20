@@ -95,4 +95,25 @@ impl<Sess, S> HasAuth for WithCtx<Auth<Sess>, S> {
     }
 }
 
+/// Proof that state `S` carries a database handle `Self::Db`.
+pub trait HasDb {
+    type Db: crate::db::Db;
+
+    fn db(&self) -> &Self::Db;
+
+    fn set_db(&mut self, db: Self::Db);
+}
+
+impl<E, S: HasDb> HasDb for WithCtx<E, S> {
+    type Db = S::Db;
+
+    fn db(&self) -> &Self::Db {
+        self.inner.db()
+    }
+
+    fn set_db(&mut self, db: Self::Db) {
+        self.inner.set_db(db);
+    }
+}
+
 pub use appframe_macros::Stateful;

@@ -1,5 +1,6 @@
 #![cfg(feature = "sqlite")]
 
+use appframe::db::Db;
 use appframe::db::DbModel;
 use appframe::db::Model;
 use uuid::Uuid;
@@ -45,14 +46,14 @@ async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
     let sql =
         appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &models, &models).unwrap();
 
-    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(&sql).await.unwrap();
     let problems = appframe::db::sqlite::schema::check_live_schema_against_models(&db, &models)
         .await
         .unwrap();
     assert!(problems.is_empty(), "{problems:?}");
 
-    let altered = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    let altered = appframe::db::SqliteDb::connect_memory().await.unwrap();
     altered
         .execute_raw(
             &sql.replace("'touched'", "'TOUCHED'")
@@ -67,7 +68,7 @@ async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
     assert!(changes.iter().any(|p| p.contains("sq_item_touch")));
     assert!(changes.iter().any(|p| p.contains("normalized")));
 
-    let drifted = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    let drifted = appframe::db::SqliteDb::connect_memory().await.unwrap();
     drifted
         .execute_raw(
             r#"

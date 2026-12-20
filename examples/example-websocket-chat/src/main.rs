@@ -1,4 +1,4 @@
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::ws::WsConfig;
 use example_websocket_chat::ChatState;
 use example_websocket_chat::SCHEMA;
@@ -16,8 +16,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     let db = match std::env::var("DATABASE_URL") {
-        Ok(url) => Db::connect(&url).await?,
-        Err(_) => Db::from(PgtestServer::start().await.database().await),
+        Ok(url) => AnyDb::connect(&url).await?,
+        Err(_) => AnyDb::from(PgtestServer::start().await.database().await),
     };
     SCHEMA.apply(&db).await?;
 

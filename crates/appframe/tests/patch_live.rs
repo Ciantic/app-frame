@@ -3,6 +3,10 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::Patch;
 use appframe::db::PatchError;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
@@ -58,8 +62,8 @@ fn old_time() -> DateTime<Utc> {
 }
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
 
     db.execute_raw(SCHEMA).await.unwrap();
 
@@ -67,7 +71,7 @@ async fn database() -> Db {
 }
 
 #[cfg(feature = "postgres")]
-async fn seeded() -> Db {
+async fn seeded() -> PgDb {
     let db = database().await;
     let ph = |n| {
         if db.dialect().is_sqlite() {
@@ -101,7 +105,7 @@ async fn seeded() -> Db {
     db
 }
 
-async fn row(db: &Db, id: Uuid) -> WidgetLive {
+async fn row(db: &impl Db, id: Uuid) -> WidgetLive {
     let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     let sql = if db.dialect().is_sqlite() {
@@ -301,8 +305,8 @@ async fn empty_patch_and_execute_returning_preserve_input_order() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_seeded() -> Db {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+async fn sqlite_seeded() -> SqliteDb {
+    let db = SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(
         r#"
         create table "widget_live" (

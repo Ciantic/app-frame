@@ -3,9 +3,9 @@ use pgtest_server::PgtestServer;
 
 #[tokio::test]
 async fn models_and_schema_share_columns() {
-    let db = appframe::db::Db::from(PgtestServer::start().await.database().await);
+    let db = appframe::db::PgDb::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.pg_pool().unwrap().acquire().await.unwrap();
+    let mut connection = db.pool().unwrap().acquire().await.unwrap();
 
     let problems = SCHEMA.check(&mut connection).await.unwrap();
 
@@ -18,7 +18,7 @@ async fn models_and_schema_share_columns() {
 
 #[tokio::test]
 async fn sqlite_models_and_schema_share_columns() {
-    let db = appframe::db::Db::connect_sqlite_memory().await.unwrap();
+    let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     SCHEMA.apply(&db).await.unwrap();
 
     let problems = SCHEMA.check_db(&db).await.unwrap();

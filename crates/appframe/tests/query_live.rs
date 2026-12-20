@@ -3,9 +3,13 @@ use appframe::db::DbModel;
 use appframe::db::DbQuery;
 #[cfg(feature = "postgres")]
 use appframe::db::Filter;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
 use appframe::db::Query;
 use appframe::db::QueryLimits;
 use appframe::db::Selected;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use chrono::DateTime;
 use chrono::Utc;
 #[cfg(feature = "postgres")]
@@ -86,8 +90,8 @@ const SCHEMA: &str = r#"
 "#;
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
 
     db.execute_raw(SCHEMA).await.unwrap();
 
@@ -96,7 +100,7 @@ async fn database() -> Db {
 
 /// The rows the fixtures insert, in the order a test expects them back.
 #[cfg(feature = "postgres")]
-async fn seeded() -> Db {
+async fn seeded() -> PgDb {
     let db = database().await;
 
     let statements = [
@@ -115,7 +119,7 @@ async fn seeded() -> Db {
 }
 
 /// Runs the query and returns the `total` of every row, in table order.
-async fn totals(db: &Db, query: &Query<OrderLive>) -> Vec<i64> {
+async fn totals(db: &impl Db, query: &Query<OrderLive>) -> Vec<i64> {
     query
         .fetch_all(db)
         .await
@@ -738,8 +742,8 @@ struct InvoiceDto {
 }
 
 #[cfg(feature = "postgres")]
-async fn seeded_relations() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn seeded_relations() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     db.execute_raw(
         r#"
         CREATE TABLE customers_live (
@@ -889,7 +893,7 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_queries_arrays_subquery_and_includes() {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+    let db = SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(
         r#"
         CREATE TABLE orders_live (

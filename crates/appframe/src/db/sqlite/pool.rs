@@ -1,0 +1,173 @@
+//! SQLite database handle backed by a `SqlitePool` or an active transaction connection.
+
+use crate::db::Dialect;
+use crate::db::codec::DbArguments;
+use crate::db::codec::DbRow;
+use crate::db::pool::AnyDb;
+use crate::db::pool::BackendRef;
+use crate::db::pool::Db;
+use crate::db::pool::DbHandle;
+use crate::db::pool::run_savepoint;
+use crate::db::pool::run_transaction;
+use crate::db::pool::sealed;
+use sqlx::Sqlite;
+use sqlx::SqlitePool;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::sqlite::SqliteJournalMode;
+use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::sqlite::SqliteSynchronous;
+use std::future::Future;
+use std::str::FromStr;
+use std::time::Duration;
+
+/// Cloneable SQLite database handle supporting pools and savepoint-nested transactions.
+#[derive(Clone, Debug)]
+pub struct SqliteDb {
+    pub(crate) handle: DbHandle<Sqlite>,
+}
+
+impl From<SqlitePool> for SqliteDb {
+    fn from(pool: SqlitePool) -> Self {
+        Self::from_pool(pool)
+    }
+}
+
+impl SqliteDb {
+    /// Use [`crate::db::sqlite::configure`] on the connection options before building a pool with decimal columns.
+    pub fn from_pool(pool: SqlitePool) -> Self {
+        Self {
+            handle: DbHandle::from_pool(pool),
+        }
+    }
+
+    /// Connects a new SQLite pool to `url` with foreign keys enabled and WAL mode for file databases.
+    pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
+        let is_memory =
+            url == "sqlite::memory:" || url.ends_with(":memory:") || url.contains("mode=memory");
+        let mut opts = crate::db::sqlite::configure(SqliteConnectOptions::from_str(url)?)
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5));
+        if !is_memory {
+            opts = opts
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal);
+        }
+        let mut pool_opts = SqlitePoolOptions::new();
+        if is_memory {
+            pool_opts = pool_opts.max_connections(1);
+        }
+        let pool = pool_opts.connect_with(opts).await?;
+        Ok(Self::from_pool(pool))
+    }
+
+    /// Opens an isolated single-connection in-memory SQLite database with foreign keys enabled.
+    pub async fn connect_memory() -> Result<Self, sqlx::Error> {
+        Self::connect("sqlite::memory:").await
+    }
+
+    /// Returns the underlying `SqlitePool` when not inside a transaction.
+    pub fn pool(&self) -> Option<&SqlitePool> {
+        self.handle.pool()
+    }
+}
+
+impl sealed::Sealed for SqliteDb {}
+
+impl Db for SqliteDb {
+    fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.handle.in_transaction()
+    }
+
+    async fn close(&self) {
+        self.handle.close().await;
+    }
+
+    async fn execute_raw(&self, sql: &str) -> Result<(), sqlx::Error> {
+        self.handle.execute_raw(sql).await
+    }
+
+    async fn fetch_all_raw(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> Result<Vec<DbRow>, sqlx::Error> {
+        match args {
+            DbArguments::Sqlite(sq_args) => Ok(self
+                .handle
+                .fetch_all(sql, sq_args)
+                .await?
+                .into_iter()
+                .map(DbRow::Sqlite)
+                .collect()),
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(_) => Err(sqlx::Error::Protocol(
+                "query arguments dialect does not match database handle".into(),
+            )),
+        }
+    }
+
+    async fn fetch_optional_raw(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> Result<Option<DbRow>, sqlx::Error> {
+        match args {
+            DbArguments::Sqlite(sq_args) => Ok(self
+                .handle
+                .fetch_optional(sql, sq_args)
+                .await?
+                .map(DbRow::Sqlite)),
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(_) => Err(sqlx::Error::Protocol(
+                "query arguments dialect does not match database handle".into(),
+            )),
+        }
+    }
+
+    async fn execute_with(&self, sql: String, args: DbArguments) -> Result<u64, sqlx::Error> {
+        match args {
+            DbArguments::Sqlite(sq_args) => self.handle.execute_with(sql, sq_args).await,
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(_) => Err(sqlx::Error::Protocol(
+                "query arguments dialect does not match database handle".into(),
+            )),
+        }
+    }
+
+    async fn transaction<T, E, F, Fut>(&self, f: F) -> Result<T, E>
+    where
+        T: Send,
+        F: FnOnce(Self) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+        E: From<sqlx::Error> + Send,
+    {
+        if let Some(counter) = self.handle.savepoint_counter() {
+            return run_savepoint(self, counter, f).await;
+        }
+        let Some(pool) = self.handle.pool() else {
+            return Err(sqlx::Error::Protocol("transaction already finished".into()).into());
+        };
+        let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        run_transaction(
+            tx,
+            |state| SqliteDb {
+                handle: DbHandle::from_tx(state),
+            },
+            f,
+        )
+        .await
+    }
+
+    fn as_backend(&self) -> BackendRef<'_> {
+        BackendRef::Sqlite(self)
+    }
+
+    fn into_any(&self) -> AnyDb {
+        AnyDb::Sqlite(self.clone())
+    }
+}

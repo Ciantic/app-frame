@@ -6,6 +6,10 @@ use appframe::db::DbModel;
 use appframe::db::DbType;
 use appframe::db::FromDbRow;
 use appframe::db::InsertError;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use chrono::DateTime;
 #[cfg(feature = "postgres")]
 use chrono::TimeZone;
@@ -149,15 +153,15 @@ fn old_time() -> DateTime<Utc> {
 }
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
 
     db.execute_raw(SCHEMA).await.unwrap();
 
     db
 }
 
-async fn count(db: &Db) -> i64 {
+async fn count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "widget_live""#.to_owned(),
@@ -168,7 +172,7 @@ async fn count(db: &Db) -> i64 {
     i64::decode_db(&row, "count").unwrap()
 }
 
-async fn row(db: &Db, id: WidgetLiveId) -> WidgetLive {
+async fn row(db: &impl Db, id: WidgetLiveId) -> WidgetLive {
     let mut args = DbArguments::for_dialect(db.dialect());
     id.bind_db(&mut args).unwrap();
     let sql = if db.dialect().is_sqlite() {
@@ -419,9 +423,9 @@ async fn identity_columns_insert_and_return_generated_pks() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_database() -> Db {
+async fn sqlite_database() -> SqliteDb {
     use appframe::db::Model as _;
-    let db = Db::connect_sqlite_memory().await.unwrap();
+    let db = SqliteDb::connect_memory().await.unwrap();
     let models = vec![
         WidgetLive::meta().into_table(),
         TranslationLive::meta().into_table(),

@@ -1,4 +1,4 @@
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::db::DbProjection;
 use appframe::db::QueryLimits;
 use clap::Parser;
@@ -57,8 +57,8 @@ struct Cli {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     let pool = match cli.database_url {
-        Some(url) => Db::connect(&url).await?,
-        None => Db::from(PgtestServer::start().await.database().await),
+        Some(url) => AnyDb::connect(&url).await?,
+        None => AnyDb::from(PgtestServer::start().await.database().await),
     };
     let ids = mockdata::setup_db(&pool).await?;
     let graph = appframe::db::QueryGraph::new().add_model::<Invoice>();

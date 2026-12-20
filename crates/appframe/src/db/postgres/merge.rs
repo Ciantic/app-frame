@@ -4,6 +4,7 @@ use crate::db::DbCodec;
 use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::FromDbRow;
+use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
 use crate::db::batch::is_array_pg_type;
@@ -23,15 +24,16 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 pub(crate) async fn execute<P, R>(
-    db: &Db,
+    db: &PgDb,
     meta: &'static TableMeta,
     entries: &[P],
     rendered: RenderedMerge,
     expected_keys: &[String],
-    decode_row: impl Fn(&DbRow) -> Result<(String, MergeOutcome<R>), sqlx::Error>,
+    decode_row: impl Fn(&DbRow) -> Result<(String, MergeOutcome<R>), sqlx::Error> + Send,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
     P: MergeRow,
+    R: Send,
 {
     db.transaction(|tx| async move {
         let rows = tx

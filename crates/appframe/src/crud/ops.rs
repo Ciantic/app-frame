@@ -122,7 +122,7 @@ pub fn parse_query_with_graph<M: Queryable>(
     Ok(query)
 }
 
-pub async fn query<M>(db: &Db, query: Query<M>) -> ApiResult<Vec<M>>
+pub async fn query<M>(db: &impl Db, query: Query<M>) -> ApiResult<Vec<M>>
 where
     M: Queryable + Serialize + Send + Unpin + crate::db::FromDbRow,
 {
@@ -132,7 +132,7 @@ where
 }
 
 pub async fn query_projections<M>(
-    db: &Db,
+    db: &impl Db,
     query: Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,
@@ -149,7 +149,7 @@ where
     Ok(rows)
 }
 
-pub async fn insert<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
+pub async fn insert<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
 where
     P: InsertRow + DeserializeOwned + Validate,
     P::Key: Serialize,
@@ -170,7 +170,7 @@ where
     Ok(keys)
 }
 
-pub async fn patch<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
+pub async fn patch<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
@@ -179,7 +179,7 @@ where
 }
 
 pub async fn patch_with_limits<P>(
-    db: &Db,
+    db: &impl Db,
     entries: Vec<P>,
     limits: PatchLimits,
 ) -> ApiResult<Vec<P::Result>>
@@ -200,7 +200,7 @@ where
     Ok(results)
 }
 
-pub async fn merge<P>(db: &Db, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
+pub async fn merge<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
 where
     P: MergeRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
@@ -209,7 +209,7 @@ where
 }
 
 pub async fn merge_with_limits<P>(
-    db: &Db,
+    db: &impl Db,
     entries: Vec<P>,
     limits: MergeLimits,
 ) -> ApiResult<Vec<MergeOutcome<P::Result>>>
@@ -230,7 +230,7 @@ where
     Ok(outcomes)
 }
 
-pub async fn delete<K>(db: &Db, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
+pub async fn delete<K>(db: &impl Db, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
 where
     K: DeleteKey + DeserializeOwned + Serialize,
 {
@@ -238,7 +238,7 @@ where
 }
 
 pub async fn delete_with_limits<K>(
-    db: &Db,
+    db: &impl Db,
     keys: Vec<K>,
     limits: DeleteLimits,
 ) -> ApiResult<Vec<K::Key>>

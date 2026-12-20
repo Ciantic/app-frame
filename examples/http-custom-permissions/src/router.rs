@@ -9,14 +9,15 @@ use appframe::crud::insert_route;
 use appframe::crud::patch_route;
 use appframe::crud::public_insert_route;
 use appframe::crud::query_route;
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::state::Auth;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
 
 #[derive(Clone, Stateful)]
 pub struct AppState {
-    pub db: Db,
+    #[state(db)]
+    pub db: AnyDb,
 }
 
 pub type RequestState = WithCtx<Auth<UserSession>, AppState>;

@@ -4,6 +4,10 @@ use appframe::db::DbCodec;
 use appframe::db::DbDelete;
 use appframe::db::DbModel;
 use appframe::db::DeleteError;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
@@ -80,8 +84,8 @@ fn old_time() -> DateTime<Utc> {
 }
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
 
     db.execute_raw(SCHEMA).await.unwrap();
 
@@ -89,7 +93,7 @@ async fn database() -> Db {
 }
 
 #[cfg(feature = "postgres")]
-async fn seeded() -> Db {
+async fn seeded() -> PgDb {
     let db = database().await;
     let ph = |n| {
         if db.dialect().is_sqlite() {
@@ -143,7 +147,7 @@ async fn seeded() -> Db {
     db
 }
 
-async fn count(db: &Db) -> i64 {
+async fn count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "widget_live""#.to_owned(),
@@ -154,7 +158,7 @@ async fn count(db: &Db) -> i64 {
     i64::decode_db(&row, "count").unwrap()
 }
 
-async fn note_count(db: &Db) -> i64 {
+async fn note_count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "note_live""#.to_owned(),
@@ -369,8 +373,8 @@ async fn execute_returning_returns_deleted_rows_in_input_order() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_seeded() -> Db {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+async fn sqlite_seeded() -> SqliteDb {
+    let db = SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(
         r#"
         create table "widget_live" (

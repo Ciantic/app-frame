@@ -17,7 +17,6 @@ use crate::db::query::RawLeaf;
 use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
 use crate::db::query::value::is_array;
-use crate::db::query::value::is_sqlite_decimal;
 use crate::db::query::value::is_text;
 use crate::schema::FilterOperator;
 use std::any::Any;
@@ -303,20 +302,21 @@ pub(crate) fn push_order_by(
             sql.push_str(", ");
         }
         let col = find_col(columns, &term.column);
-        if dialect.is_sqlite() && col.is_some_and(|c| is_sqlite_decimal(c.sqlite_type())) {
-            sql.push_str("CAST(");
-            push_identifier(sql, &term.column);
-            sql.push_str(" AS TEXT) COLLATE appframe_decimal");
-        } else {
-            push_identifier(sql, &term.column);
+        match dialect {
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                crate::db::postgres::render::push_order_term(
+                    sql,
+                    col,
+                    &term.column,
+                    term.direction,
+                );
+            }
+            #[cfg(feature = "sqlite")]
+            Dialect::Sqlite => {
+                crate::db::sqlite::render::push_order_term(sql, col, &term.column, term.direction);
+            }
         }
-        let explicit_nulls = dialect.is_sqlite() && col.is_some_and(|c| c.nullable());
-        sql.push_str(match (term.direction, explicit_nulls) {
-            (OrderDirection::Asc, true) => " ASC NULLS LAST",
-            (OrderDirection::Desc, true) => " DESC NULLS FIRST",
-            (OrderDirection::Asc, false) => " ASC",
-            (OrderDirection::Desc, false) => " DESC",
-        });
     }
 
     Ok(())
@@ -354,11 +354,15 @@ impl<'a> Renderer<'a> {
 
     pub(crate) fn next_placeholder(&mut self) {
         self.placeholders += 1;
-        if self.dialect.is_sqlite() {
-            self.sql.push('?');
-        } else {
-            self.sql.push('$');
-            self.sql.push_str(&self.placeholders.to_string());
+        match self.dialect {
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                crate::db::postgres::render::push_placeholder(&mut self.sql, self.placeholders);
+            }
+            #[cfg(feature = "sqlite")]
+            Dialect::Sqlite => {
+                crate::db::sqlite::render::push_placeholder(&mut self.sql, self.placeholders);
+            }
         }
     }
 
@@ -413,15 +417,6 @@ impl<'a> Renderer<'a> {
 
                 Ok(())
             }
-        }
-    }
-
-    fn push_placeholders_list(&mut self, len: usize) {
-        for i in 0..len {
-            if i > 0 {
-                self.sql.push_str(", ");
-            }
-            self.next_placeholder();
         }
     }
 
@@ -570,12 +565,15 @@ impl<'a> Renderer<'a> {
     }
 
     pub(crate) fn comparison_column(&mut self, col: &dyn ErasedColumn) {
-        if self.dialect.is_sqlite() && is_sqlite_decimal(col.sqlite_type()) {
-            self.sql.push_str("CAST(");
-            self.column(col.name());
-            self.sql.push_str(" AS TEXT) COLLATE appframe_decimal");
-        } else {
-            self.column(col.name());
+        match self.dialect {
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                crate::db::postgres::render::push_comparison_column(&mut self.sql, col);
+            }
+            #[cfg(feature = "sqlite")]
+            Dialect::Sqlite => {
+                crate::db::sqlite::render::push_comparison_column(&mut self.sql, col);
+            }
         }
     }
 
@@ -591,16 +589,7 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    pub(crate) fn push_list(
-        &mut self,
-        values: Arc<dyn BindList>,
-        placeholder_count: usize,
-    ) -> Result<(), Error> {
-        if self.dialect.is_sqlite() {
-            self.push_placeholders_list(placeholder_count);
-        } else {
-            self.next_placeholder();
-        }
+    pub(crate) fn bind_list(&mut self, values: Arc<dyn BindList>) -> Result<(), Error> {
         values.bind_list(&mut self.arguments)?;
         self.values.push(Arc::new(ListBind(values)));
 

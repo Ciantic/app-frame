@@ -1,6 +1,10 @@
 use appframe::db::Db;
 use appframe::db::DbModel;
 use appframe::db::DbQuery;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use rust_decimal::Decimal;
 
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
@@ -18,7 +22,7 @@ struct Amount {
     amount: Option<Decimal>,
 }
 
-async fn check_amounts(db: Db) {
+async fn check_amounts(db: impl Db) {
     use appframe::db::Model;
     let tables = [Amount::meta().into_table()];
     db.execute_raw(&appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap())
@@ -60,7 +64,7 @@ async fn check_amounts(db: Db) {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_decimal_and_null_ordering() {
-    check_amounts(Db::from(
+    check_amounts(PgDb::from(
         pgtest_server::PgtestServer::start().await.database().await,
     ))
     .await;
@@ -69,7 +73,7 @@ async fn postgres_decimal_and_null_ordering() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_decimal_and_null_ordering() {
-    check_amounts(Db::connect_sqlite_memory().await.unwrap()).await;
+    check_amounts(SqliteDb::connect_memory().await.unwrap()).await;
 }
 
 #[derive(DbModel, DbQuery, sqlx::FromRow)]
@@ -84,12 +88,12 @@ struct EngineValue {
 async fn subqueries_select_the_active_dialect() {
     #[cfg(feature = "postgres")]
     {
-        let db = Db::from(pgtest_server::PgtestServer::start().await.database().await);
+        let db = PgDb::from(pgtest_server::PgtestServer::start().await.database().await);
         assert_eq!(EngineValue::query().fetch_one(&db).await.unwrap().value, 17);
     }
     #[cfg(feature = "sqlite")]
     {
-        let db = Db::connect_sqlite_memory().await.unwrap();
+        let db = SqliteDb::connect_memory().await.unwrap();
         assert_eq!(EngineValue::query().fetch_one(&db).await.unwrap().value, 29);
     }
 }

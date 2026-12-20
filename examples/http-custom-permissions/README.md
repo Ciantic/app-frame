@@ -5,7 +5,7 @@ CRUD routes via `QueryAuthorizer`, `InsertAuthorizer`, `PatchAuthorizer`,
 `DeleteAuthorizer`, and `public_insert_route`.
 
 `UserSession` implements those authorizer traits for `Estate` and `Building`
-using `FromState` to extract `Db` without implementing
+using `HasDb` to access the database handle without implementing
 `httpkit::Session` or declaring fake `#[db(tenant)]` columns:
 
 - `estate` insert uses `public_insert_route::<Estate>` so any authenticated user can create an estate.

@@ -1,5 +1,7 @@
 use appframe::db::Db;
 use appframe::db::InsertError;
+use appframe::db::PgDb;
+use appframe::db::SqliteDb;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::customer::CustomerInsert;
@@ -17,20 +19,20 @@ fn email(text: &str) -> EmailAddress {
     EmailAddress(text.to_owned())
 }
 
-async fn database_with(db: Db) -> Db {
+async fn database_with<D: Db>(db: D) -> D {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn database() -> Db {
-    database_with(Db::from(PgtestServer::start().await.database().await)).await
+async fn database() -> PgDb {
+    database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
-async fn sqlite_database() -> Db {
-    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+async fn sqlite_database() -> SqliteDb {
+    database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn ensure_tenant(db: &Db, id: TenantId) {
+async fn ensure_tenant(db: &impl Db, id: TenantId) {
     let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
@@ -42,7 +44,7 @@ async fn ensure_tenant(db: &Db, id: TenantId) {
     db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
-async fn customer(db: &Db, id: CustomerId) -> Customer {
+async fn customer(db: &impl Db, id: CustomerId) -> Customer {
     Customer::query()
         .filters([Customer::columns().id.eq(id)])
         .fetch_one(db)
@@ -50,7 +52,7 @@ async fn customer(db: &Db, id: CustomerId) -> Customer {
         .unwrap()
 }
 
-async fn check_customer_defaults(db: Db) {
+async fn check_customer_defaults(db: impl Db) {
     let tenant = TenantId(Uuid::from_u128(30));
     ensure_tenant(&db, tenant).await;
 
@@ -81,7 +83,7 @@ async fn check_customer_defaults(db: Db) {
     assert!(customer.created_at <= chrono::Utc::now());
 }
 
-async fn check_cross_tenant_customer_fk(db: Db) {
+async fn check_cross_tenant_customer_fk(db: impl Db) {
     let tenant_a = TenantId(Uuid::from_u128(40));
     let tenant_b = TenantId(Uuid::from_u128(41));
     ensure_tenant(&db, tenant_a).await;

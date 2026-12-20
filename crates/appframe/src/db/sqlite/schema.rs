@@ -2,13 +2,14 @@ use super::ddl::identifier;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbCodec;
+use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// Compares `models` against a live SQLite database using `sqlite_master` and `PRAGMA`s.
 pub async fn check_live_schema_against_models(
-    db: &Db,
+    db: &SqliteDb,
     models: &[TableMeta],
 ) -> sqlx::Result<Vec<String>> {
     let mut problems = Vec::new();

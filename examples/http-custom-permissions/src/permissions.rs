@@ -20,12 +20,12 @@ use appframe::db::Deletable;
 use appframe::db::Dialect;
 use appframe::db::Insertable;
 use appframe::db::Patchable;
-use appframe::state::FromState;
+use appframe::state::HasDb;
 use std::collections::HashSet;
 use uuid::Uuid;
 
 async fn require_estate_members(
-    db: &Db,
+    db: &impl Db,
     user_id: Uuid,
     estate_ids: impl IntoIterator<Item = Uuid>,
 ) -> ApiResult<()> {
@@ -67,7 +67,7 @@ async fn require_estate_members(
 }
 
 async fn require_building_access(
-    db: &Db,
+    db: &impl Db,
     user_id: Uuid,
     building_ids: impl IntoIterator<Item = Uuid>,
 ) -> ApiResult<()> {
@@ -132,7 +132,7 @@ async fn require_building_access(
     }
 }
 
-async fn member_estate_ids(db: &Db, user_id: Uuid) -> ApiResult<Vec<EstateId>> {
+async fn member_estate_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<EstateId>> {
     let mut args = DbArguments::for_dialect(db.dialect());
     user_id.bind_db(&mut args).map_err(ApiError::from)?;
     let sql = match db.dialect() {
@@ -152,7 +152,7 @@ async fn member_estate_ids(db: &Db, user_id: Uuid) -> ApiResult<Vec<EstateId>> {
     Ok(ids)
 }
 
-async fn accessible_building_ids(db: &Db, user_id: Uuid) -> ApiResult<Vec<BuildingId>> {
+async fn accessible_building_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<BuildingId>> {
     let mut args = DbArguments::for_dialect(db.dialect());
     let sql = match db.dialect() {
         Dialect::Postgres => {
@@ -201,7 +201,7 @@ impl QueryAuthorizer<RequestState, Estate> for UserSession {
         ctx: QueryAuthContext<'a, Estate>,
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
 
             if let Some(ids) = filter_values::<Uuid>(ctx.query.filter_nodes(), "id")? {
                 return require_estate_members(db, self.user_id, ids).await;
@@ -226,7 +226,7 @@ impl PatchAuthorizer<RequestState, Estate> for UserSession {
         entries: &'a [<Estate as Patchable>::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
             require_estate_members(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }
@@ -239,7 +239,7 @@ impl DeleteAuthorizer<RequestState, Estate> for UserSession {
         entries: &'a [<Estate as Deletable>::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
             require_estate_members(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }
@@ -252,7 +252,7 @@ impl QueryAuthorizer<RequestState, Building> for UserSession {
         ctx: QueryAuthContext<'a, Building>,
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
 
             if let Some(estate_ids) = filter_values::<Uuid>(ctx.query.filter_nodes(), "estate_id")?
             {
@@ -278,7 +278,7 @@ impl InsertAuthorizer<RequestState, Building> for UserSession {
         entries: &'a [<Building as Insertable>::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
             require_estate_members(
                 db,
                 self.user_id,
@@ -296,7 +296,7 @@ impl PatchAuthorizer<RequestState, Building> for UserSession {
         entries: &'a [<Building as Patchable>::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
             require_building_access(db, self.user_id, entries.iter().map(|entry| entry.id.0))
                 .await?;
             require_estate_members(
@@ -318,7 +318,7 @@ impl DeleteAuthorizer<RequestState, Building> for UserSession {
         entries: &'a [<Building as Deletable>::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async move {
-            let db: &Db = FromState::from_state(state);
+            let db = state.db();
             require_building_access(db, self.user_id, entries.iter().map(|entry| entry.id.0)).await
         })
     }

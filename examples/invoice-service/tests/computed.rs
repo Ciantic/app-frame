@@ -1,4 +1,7 @@
+use appframe::db::AnyDb;
 use appframe::db::Db;
+use appframe::db::PgDb;
+use appframe::db::SqliteDb;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceDelete;
 use invoice_service::db::models::invoice::InvoiceId;
@@ -23,20 +26,20 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database_with(db: Db) -> Db {
+async fn database_with<D: Db>(db: D) -> D {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn database() -> Db {
-    database_with(Db::from(PgtestServer::start().await.database().await)).await
+async fn database() -> PgDb {
+    database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
-async fn sqlite_database() -> Db {
-    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+async fn sqlite_database() -> SqliteDb {
+    database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn ensure_tenant(db: &Db, id: TenantId) {
+async fn ensure_tenant(db: &impl Db, id: TenantId) {
     let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
@@ -48,7 +51,7 @@ async fn ensure_tenant(db: &Db, id: TenantId) {
     db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
-async fn invoice(db: &Db, id: InvoiceId) -> Invoice {
+async fn invoice(db: &impl Db, id: InvoiceId) -> Invoice {
     Invoice::query()
         .filters([Invoice::columns().id.eq(id)])
         .fetch_one(db)
@@ -56,7 +59,7 @@ async fn invoice(db: &Db, id: InvoiceId) -> Invoice {
         .unwrap()
 }
 
-async fn invoice_row(db: &Db, id: InvoiceRowId) -> InvoiceRow {
+async fn invoice_row(db: &impl Db, id: InvoiceRowId) -> InvoiceRow {
     InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(id)])
         .fetch_one(db)
@@ -64,7 +67,7 @@ async fn invoice_row(db: &Db, id: InvoiceRowId) -> InvoiceRow {
         .unwrap()
 }
 
-async fn check_computed_amounts(db: Db) {
+async fn check_computed_amounts(db: impl Db) {
     let tenant = TenantId(Uuid::from_u128(10));
     ensure_tenant(&db, tenant).await;
 
@@ -152,7 +155,7 @@ async fn check_computed_amounts(db: Db) {
     assert!(rows.is_empty());
 }
 
-async fn check_cascade_delete(db: Db) {
+async fn check_cascade_delete(db: impl Db) {
     let tenant = TenantId(Uuid::from_u128(20));
     ensure_tenant(&db, tenant).await;
 
@@ -215,7 +218,10 @@ async fn sqlite_deleting_an_invoice_cascades_its_rows() {
 
 #[tokio::test]
 async fn both_dialects_round_half_cents_away_from_zero_and_sum_exactly() {
-    for db in [database().await, sqlite_database().await] {
+    for db in [
+        AnyDb::from(database().await),
+        AnyDb::from(sqlite_database().await),
+    ] {
         let tenant = TenantId(Uuid::from_u128(10));
         ensure_tenant(&db, tenant).await;
         let id = Invoice::insert([InvoiceInsert::new(tenant)])

@@ -97,7 +97,7 @@ impl DdlSchema {
     }
 
     /// Applies every dependency fragment and this fragment, dependencies first, for `db.dialect()`.
-    pub async fn apply(&self, db: &Db) -> sqlx::Result<()> {
+    pub async fn apply(&self, db: &impl Db) -> sqlx::Result<()> {
         let sql = self
             .all_sql_for(db.dialect())
             .map_err(|problems| sqlx::Error::Protocol(problems.join("\n")))?;
@@ -105,21 +105,13 @@ impl DdlSchema {
     }
 
     /// Checks a live database (`Db`) against this fragment and all of its dependencies.
-    pub async fn check_db(&self, db: &Db) -> sqlx::Result<Vec<String>> {
-        match db.dialect() {
+    pub async fn check_db(&self, db: &impl Db) -> sqlx::Result<Vec<String>> {
+        match db.as_backend() {
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                let Some(pool) = db.pg_pool() else {
-                    return Err(sqlx::Error::Protocol(
-                        "check_db requires a pool-backed PostgreSQL Db".into(),
-                    ));
-                };
-                let mut conn = pool.acquire().await?;
-                check_live_schema_against_models(&mut conn, &self.all_models()).await
-            }
+            crate::db::pool::BackendRef::Postgres(pg) => pg.check_schema(&self.all_models()).await,
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::schema::check_live_schema_against_models(db, &self.all_models())
+            crate::db::pool::BackendRef::Sqlite(sq) => {
+                crate::db::sqlite::schema::check_live_schema_against_models(sq, &self.all_models())
                     .await
             }
         }

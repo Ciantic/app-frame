@@ -17,7 +17,7 @@ use appframe::crud::insert_route;
 use appframe::crud::merge_route;
 use appframe::crud::patch_route;
 use appframe::crud::query_route;
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::db::DbDelete;
 use appframe::db::DbInsert;
 use appframe::db::DbMerge;
@@ -104,7 +104,8 @@ struct Item {
 
 #[derive(Clone, Stateful)]
 struct TestState {
-    db: Db,
+    #[state(db)]
+    db: AnyDb,
 }
 
 #[derive(Clone)]

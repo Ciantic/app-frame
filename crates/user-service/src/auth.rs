@@ -1,11 +1,11 @@
 use crate::db::models::user_session::UserSession;
 use crate::db::primitives::session_token::SessionToken;
 use crate::permissions::TenantUserAuth;
-use crate::state::AppState;
 use appframe::api::ApiError;
 use appframe::api::Authenticator;
 use appframe::api::BoxFuture;
 use appframe::api::Request;
+use appframe::state::HasDb;
 use chrono::Utc;
 use http::header;
 use sha2::Digest;
@@ -20,12 +20,12 @@ pub type CurrentSession = TenantUserAuth<UserSession>;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SessionAuthenticator;
 
-impl Authenticator<AppState> for SessionAuthenticator {
+impl<S: HasDb + Sync> Authenticator<S> for SessionAuthenticator {
     type Session = CurrentSession;
 
     fn authenticate<'a>(
         &'a self,
-        state: &'a AppState,
+        state: &'a S,
         req: &'a Request,
     ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
         Box::pin(async move {
@@ -35,7 +35,7 @@ impl Authenticator<AppState> for SessionAuthenticator {
             let session = UserSession::query()
                 .filters([UserSession::columns().token_hash.eq(SessionToken(hash))])
                 .limit(1)
-                .fetch_optional(&state.db)
+                .fetch_optional(state.db())
                 .await
                 .map_err(ApiError::from)?;
 

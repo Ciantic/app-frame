@@ -1,8 +1,11 @@
 pub(crate) mod codec;
 pub mod ddl;
 pub(crate) mod delete;
+pub(crate) mod insert;
 pub(crate) mod merge;
 pub(crate) mod patch;
+pub(crate) mod plan;
+mod pool;
 pub(crate) mod render;
 pub mod schema;
 
@@ -11,6 +14,7 @@ use crate::db::DbArguments;
 use crate::db::DbRow;
 use crate::db::TableMeta;
 use crate::db::query::render::quoted;
+pub use pool::SqliteDb;
 use rust_decimal::Decimal;
 use sqlx::sqlite::SqliteConnectOptions;
 
@@ -29,9 +33,13 @@ pub fn configure(options: SqliteConnectOptions) -> SqliteConnectOptions {
     })
 }
 
+pub(crate) fn is_sqlite_decimal(sqlite_type: &str) -> bool {
+    sqlite_type.trim().eq_ignore_ascii_case("decimal_text")
+}
+
 // SQLite RETURNING observes the row before AFTER triggers run.
 async fn after_triggers(
-    tx: &Db,
+    tx: &SqliteDb,
     meta: &TableMeta,
     identity: &[(&str, &str)],
     returning: &[&str],

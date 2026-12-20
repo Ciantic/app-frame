@@ -1,9 +1,10 @@
 # PostgreSQL and SQLite
 
 Appframe enables `postgres` and `sqlite` by default. For a single backend, disable
-default features and enable the desired feature. `Db::connect` chooses the driver
-from `postgres://`, `postgresql://` or `sqlite:`. Tests can use
-`Db::connect_sqlite_memory()` for an isolated database.
+default features and enable the desired feature. Use `PgDb` and `SqliteDb` for
+typed backend handles implementing the sealed `Db` trait, or `AnyDb::connect` to
+choose the driver from `postgres://`, `postgresql://` or `sqlite:`. Tests can use
+`SqliteDb::connect_memory()` for an isolated database.
 
 ## Models
 
@@ -65,7 +66,7 @@ db_model! {
   affinity and selects the `appframe_decimal` collation. The invoice example
   computes and sums integer cents, then formats the totals as decimal strings.
   Nullable ordering follows PostgreSQL defaults on both engines.
-- `Db::connect_sqlite` installs the decimal collation. When supplying a pool,
+- `SqliteDb::connect` installs the decimal collation. When supplying a pool,
   pass its options through `appframe::db::sqlite::configure` before connecting.
   Other SQL clients also need the collation to use generated decimal schemas.
 

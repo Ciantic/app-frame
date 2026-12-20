@@ -15,7 +15,6 @@ use crate::api::Validated;
 use crate::api::respond;
 use crate::crud::ListParams;
 use crate::crud::ops;
-use crate::db::Db;
 use crate::db::Deletable;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
@@ -34,8 +33,8 @@ use crate::db::Queryable;
 use crate::schema::QueryRouteSpec;
 use crate::schema::Schema;
 use crate::schema::SchemaExpr;
-use crate::state::FromState;
 use crate::state::HasAuth;
+use crate::state::HasDb;
 use crate::state::WithCtx;
 use garde::Validate;
 use serde::Serialize;
@@ -214,7 +213,7 @@ impl<M, A> QueryRoute<M, A> {
         }
     }
 
-    fn build_base<S, DbIdx>(
+    fn build_base<S>(
         self,
     ) -> (
         Route<S, WithCtx<Validated<Query<M>>, S>>,
@@ -224,8 +223,7 @@ impl<M, A> QueryRoute<M, A> {
     where
         M: Queryable,
         M::Select: Serialize + Send + Sync + Unpin,
-        S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-        DbIdx: 'static,
+        S: HasDb + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
         let effective_graph = self
@@ -253,7 +251,7 @@ impl<M, A> QueryRoute<M, A> {
         let handle: Handler<WithCtx<Validated<Query<M>>, S>> = Arc::new(move |w, _req| {
             let exec_graph = exec_graph.clone();
             Box::pin(async move {
-                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let pool = w.inner.db();
                 let rows = ops::query_projections::<M>(pool, w.ctx.0, &exec_graph, &limits).await?;
                 Response::json(StatusCode::OK, &rows)
             })
@@ -277,12 +275,11 @@ impl<M, A> QueryRoute<M, A> {
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for QueryRoute<M, Public>
+impl<M, S> IntoRoute<S> for QueryRoute<M, Public>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let (route, _, _) = self.build_base();
@@ -290,13 +287,12 @@ where
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for QueryRoute<M, ModelAuthorizer>
+impl<M, S> IntoRoute<S> for QueryRoute<M, ModelAuthorizer>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: HasAuth + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
     S::Auth: QueryAuthorizer<S, M>,
-    DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let (route, effective_graph, limits) = self.build_base();
@@ -330,12 +326,11 @@ where
     }
 }
 
-impl<M, S, DbIdx, F, Fut> IntoRoute<S, DbIdx> for QueryRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut> IntoRoute<S> for QueryRoute<M, FnAuthorizer<F>>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
     F: Fn(&S, &mut Query<M>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
@@ -437,14 +432,13 @@ impl<M, A> InsertRoute<M, A> {
         }
     }
 
-    fn build_base<S, DbIdx>(self) -> Route<S, WithCtx<Validated<Vec<M::Insert>>, S>>
+    fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Insert>>, S>>
     where
         M: Insertable,
         M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Insert as InsertRow>::Key: Schema + Serialize,
         <M::Insert as Validate>::Context: Default,
-        S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-        DbIdx: 'static,
+        S: HasDb + Clone + Send + Sync + 'static,
     {
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Insert>>(&req.body)?;
@@ -453,7 +447,7 @@ impl<M, A> InsertRoute<M, A> {
 
         let handle: Handler<WithCtx<Validated<Vec<M::Insert>>, S>> = Arc::new(move |w, _req| {
             Box::pin(async move {
-                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let pool = w.inner.db();
                 let keys = ops::insert::<M::Insert>(pool, w.ctx.0).await?;
                 Response::json(StatusCode::CREATED, &keys)
             })
@@ -477,29 +471,27 @@ impl<M, A> InsertRoute<M, A> {
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for InsertRoute<M, Public>
+impl<M, S> IntoRoute<S> for InsertRoute<M, Public>
 where
     M: Insertable,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for InsertRoute<M, ModelAuthorizer>
+impl<M, S> IntoRoute<S> for InsertRoute<M, ModelAuthorizer>
 where
     M: Insertable,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: HasAuth + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
     S::Auth: InsertAuthorizer<S, M>,
-    DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base()
@@ -522,14 +514,13 @@ where
     }
 }
 
-impl<M, S, DbIdx, F, Fut> IntoRoute<S, DbIdx> for InsertRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut> IntoRoute<S> for InsertRoute<M, FnAuthorizer<F>>
 where
     M: Insertable,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Insert]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
@@ -644,14 +635,13 @@ impl<M, A> PatchRoute<M, A> {
         }
     }
 
-    fn build_base<S, DbIdx>(self) -> Route<S, WithCtx<Validated<Vec<M::Patch>>, S>>
+    fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Patch>>, S>>
     where
         M: Patchable,
         M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Patch as PatchRow>::Result: Schema,
         <M::Patch as Validate>::Context: Default,
-        S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-        DbIdx: 'static,
+        S: HasDb + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
@@ -666,7 +656,7 @@ impl<M, A> PatchRoute<M, A> {
 
         let handle: Handler<WithCtx<Validated<Vec<M::Patch>>, S>> = Arc::new(move |w, _req| {
             Box::pin(async move {
-                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let pool = w.inner.db();
                 let results = ops::patch_with_limits::<M::Patch>(pool, w.ctx.0, limits).await?;
                 Response::json(StatusCode::OK, &results)
             })
@@ -690,29 +680,27 @@ impl<M, A> PatchRoute<M, A> {
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for PatchRoute<M, Public>
+impl<M, S> IntoRoute<S> for PatchRoute<M, Public>
 where
     M: Patchable,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for PatchRoute<M, ModelAuthorizer>
+impl<M, S> IntoRoute<S> for PatchRoute<M, ModelAuthorizer>
 where
     M: Patchable,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: HasAuth + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
     S::Auth: PatchAuthorizer<S, M>,
-    DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base()
@@ -735,14 +723,13 @@ where
     }
 }
 
-impl<M, S, DbIdx, F, Fut> IntoRoute<S, DbIdx> for PatchRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut> IntoRoute<S> for PatchRoute<M, FnAuthorizer<F>>
 where
     M: Patchable,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Patch]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
@@ -858,14 +845,13 @@ impl<M, A> MergeRoute<M, A> {
         }
     }
 
-    fn build_base<S, DbIdx>(self) -> Route<S, WithCtx<Validated<Vec<M::Merge>>, S>>
+    fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Merge>>, S>>
     where
         M: Mergeable,
         M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Merge as MergeRow>::Result: Schema,
         <M::Merge as Validate>::Context: Default,
-        S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-        DbIdx: 'static,
+        S: HasDb + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
@@ -880,7 +866,7 @@ impl<M, A> MergeRoute<M, A> {
 
         let handle: Handler<WithCtx<Validated<Vec<M::Merge>>, S>> = Arc::new(move |w, _req| {
             Box::pin(async move {
-                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let pool = w.inner.db();
                 let outcomes = ops::merge_with_limits::<M::Merge>(pool, w.ctx.0, limits).await?;
                 Response::json(StatusCode::OK, &outcomes)
             })
@@ -905,29 +891,27 @@ impl<M, A> MergeRoute<M, A> {
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for MergeRoute<M, Public>
+impl<M, S> IntoRoute<S> for MergeRoute<M, Public>
 where
     M: Mergeable,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for MergeRoute<M, ModelAuthorizer>
+impl<M, S> IntoRoute<S> for MergeRoute<M, ModelAuthorizer>
 where
     M: Mergeable,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: HasAuth + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
     S::Auth: MergeAuthorizer<S, M>,
-    DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base()
@@ -950,14 +934,13 @@ where
     }
 }
 
-impl<M, S, DbIdx, F, Fut> IntoRoute<S, DbIdx> for MergeRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut> IntoRoute<S> for MergeRoute<M, FnAuthorizer<F>>
 where
     M: Mergeable,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Merge]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
@@ -1073,13 +1056,12 @@ impl<M, A> DeleteRoute<M, A> {
         }
     }
 
-    fn build_base<S, DbIdx>(self) -> Route<S, WithCtx<Validated<Vec<M::DeleteKey>>, S>>
+    fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::DeleteKey>>, S>>
     where
         M: Deletable,
         M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
         <M::DeleteKey as DeleteKey>::Key: Schema,
-        S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-        DbIdx: 'static,
+        S: HasDb + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
@@ -1091,7 +1073,7 @@ impl<M, A> DeleteRoute<M, A> {
 
         let handle: Handler<WithCtx<Validated<Vec<M::DeleteKey>>, S>> = Arc::new(move |w, _req| {
             Box::pin(async move {
-                let pool = FromState::<Db, DbIdx>::from_state(&w.inner);
+                let pool = w.inner.db();
                 let keys = ops::delete_with_limits::<M::DeleteKey>(pool, w.ctx.0, limits).await?;
                 Response::json(StatusCode::OK, &keys)
             })
@@ -1115,27 +1097,25 @@ impl<M, A> DeleteRoute<M, A> {
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for DeleteRoute<M, Public>
+impl<M, S> IntoRoute<S> for DeleteRoute<M, Public>
 where
     M: Deletable,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S, DbIdx> IntoRoute<S, DbIdx> for DeleteRoute<M, ModelAuthorizer>
+impl<M, S> IntoRoute<S> for DeleteRoute<M, ModelAuthorizer>
 where
     M: Deletable,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: HasAuth + FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
     S::Auth: DeleteAuthorizer<S, M>,
-    DbIdx: 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base()
@@ -1158,13 +1138,12 @@ where
     }
 }
 
-impl<M, S, DbIdx, F, Fut> IntoRoute<S, DbIdx> for DeleteRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut> IntoRoute<S> for DeleteRoute<M, FnAuthorizer<F>>
 where
     M: Deletable,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: FromState<Db, DbIdx> + Clone + Send + Sync + 'static,
-    DbIdx: 'static,
+    S: HasDb + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::DeleteKey]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {

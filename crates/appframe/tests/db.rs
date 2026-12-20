@@ -6,7 +6,11 @@ use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbProjection;
 use appframe::db::DbQuery;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
 use appframe::db::QueryLimits;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use appframe::db::query::Relation;
 #[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
@@ -101,13 +105,13 @@ impl From<appframe::db::query::Error> for TestErr {
 }
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     db.execute_raw(SCHEMA).await.unwrap();
     db
 }
 
-async fn parent_count(db: &Db) -> i64 {
+async fn parent_count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "db_parent""#.to_owned(),
@@ -130,7 +134,7 @@ async fn sqlite_transaction_commits_on_ok_and_rolls_back_on_err() {
     check_transaction_commits_on_ok_and_rolls_back_on_err(sqlite_database().await).await;
 }
 
-async fn check_transaction_commits_on_ok_and_rolls_back_on_err(db: Db) {
+async fn check_transaction_commits_on_ok_and_rolls_back_on_err(db: impl Db) {
     assert!(!db.in_transaction());
 
     db.transaction(|tx| async move {
@@ -175,7 +179,7 @@ async fn sqlite_nested_transactions_use_savepoints_and_recover_from_inner_err() 
         .await;
 }
 
-async fn check_nested_transactions_use_savepoints_and_recover_from_inner_err(db: Db) {
+async fn check_nested_transactions_use_savepoints_and_recover_from_inner_err(db: impl Db) {
     db.transaction(|tx| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -229,7 +233,7 @@ async fn sqlite_three_level_nested_transaction_recovers_at_middle() {
     check_three_level_nested_transaction_recovers_at_middle(sqlite_database().await).await;
 }
 
-async fn check_three_level_nested_transaction_recovers_at_middle(db: Db) {
+async fn check_three_level_nested_transaction_recovers_at_middle(db: impl Db) {
     db.transaction(|l1| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -285,7 +289,7 @@ async fn sqlite_query_plan_with_includes_runs_inside_transaction_and_rolls_back(
         .await;
 }
 
-async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(db: Db) {
+async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(db: impl Db) {
     let parent_id = Uuid::from_u128(10);
     let child_id = Uuid::from_u128(11);
 
@@ -332,9 +336,9 @@ async fn sqlite_smuggled_tx_handle_errors_after_transaction_finishes() {
     check_smuggled_tx_handle_errors_after_transaction_finishes(sqlite_database().await).await;
 }
 
-async fn check_smuggled_tx_handle_errors_after_transaction_finishes(db: Db) {
+async fn check_smuggled_tx_handle_errors_after_transaction_finishes<D: Db>(db: D) {
     let smuggled = db
-        .transaction(|tx| async move { Ok::<Db, TestErr>(tx) })
+        .transaction(|tx| async move { Ok::<D, TestErr>(tx) })
         .await
         .unwrap();
 
@@ -350,8 +354,8 @@ async fn check_smuggled_tx_handle_errors_after_transaction_finishes(db: Db) {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_database() -> Db {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+async fn sqlite_database() -> SqliteDb {
+    let db = SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(
         r#"
         create table "db_parent" (
@@ -437,7 +441,7 @@ async fn sqlite_transactions_savepoints_and_fk_enforcement() {
     assert_eq!(parent_count(&db).await, 1);
 
     let smuggled = db
-        .transaction(|tx| async move { Ok::<Db, TestErr>(tx) })
+        .transaction(|tx| async move { Ok::<SqliteDb, TestErr>(tx) })
         .await
         .unwrap();
     assert!(smuggled.execute_raw("select 1").await.is_err());
@@ -447,4 +451,51 @@ async fn sqlite_transactions_savepoints_and_fk_enforcement() {
             .await
             .is_err()
     );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn any_db_connects_sqlite_memory_and_exposes_pool_outside_tx() {
+    let db = appframe::db::AnyDb::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    assert!(db.as_sqlite().is_some());
+    assert!(db.as_sqlite().unwrap().pool().is_some());
+    db.transaction(|tx| async move {
+        assert!(tx.in_transaction());
+        assert!(tx.as_sqlite().unwrap().pool().is_none());
+        Ok::<(), sqlx::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_pool_accessor_and_check_db_inside_transaction() {
+    use appframe::db::Model;
+    let db = PgDb::from(PgtestServer::start().await.database().await);
+    assert!(db.pool().is_some());
+    db.execute_raw(r#"create table "db_parent" ("id" uuid primary key, "name" text not null);"#)
+        .await
+        .unwrap();
+    static MODELS: std::sync::LazyLock<Vec<appframe::db::TableMeta>> =
+        std::sync::LazyLock::new(|| vec![DbParent::meta().into_table()]);
+    let schema = appframe::db::ddl::DdlSchema {
+        name: "db_tx_check",
+        models: &MODELS,
+        dependencies: &[],
+        source: appframe::db::ddl::SchemaSource::Generated,
+    };
+    db.transaction(|tx| {
+        let schema = &schema;
+        async move {
+            assert!(tx.pool().is_none());
+            let problems = schema.check_db(&tx).await?;
+            assert!(problems.is_empty(), "{problems:?}");
+            Ok::<(), sqlx::Error>(())
+        }
+    })
+    .await
+    .unwrap();
 }

@@ -1,4 +1,4 @@
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::db::Dialect;
 use appframe::sdk::TsOptions;
 use appframe::ws::WsConfig;
@@ -96,8 +96,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let _ = cli.serve;
     let db = match cli.database_url {
-        Some(url) => Db::connect(&url).await?,
-        None => Db::from(PgtestServer::start().await.database().await),
+        Some(url) => AnyDb::connect(&url).await?,
+        None => AnyDb::from(PgtestServer::start().await.database().await),
     };
 
     let ids = mockdata::setup_db(&db).await?;

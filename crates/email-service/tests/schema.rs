@@ -5,6 +5,8 @@ use appframe::db::DbRow;
 use appframe::db::Dialect;
 use appframe::db::FromDbRow;
 use appframe::db::Model;
+use appframe::db::PgDb;
+use appframe::db::SqliteDb;
 use email_service::db::models::MODELS;
 use email_service::db::models::email::Email;
 use email_service::db::models::email::EmailId;
@@ -78,7 +80,7 @@ fn every_model_has_an_insert_fixture() {
     }
 }
 
-async fn check_models_and_schema(db: Db) {
+async fn check_models_and_schema(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     let problems = SCHEMA.check_db(&db).await.unwrap();
     assert!(
@@ -88,7 +90,7 @@ async fn check_models_and_schema(db: Db) {
     );
 }
 
-async fn check_models_insert(db: Db) {
+async fn check_models_insert(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
@@ -103,7 +105,7 @@ async fn check_models_insert(db: Db) {
     }
 }
 
-async fn check_models_select(db: Db) {
+async fn check_models_select(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
@@ -124,36 +126,36 @@ async fn check_models_select(db: Db) {
 
 #[tokio::test]
 async fn models_and_schema_share_columns() {
-    let db = Db::from(PgtestServer::start().await.database().await);
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_and_schema(db).await;
 }
 
 #[tokio::test]
 async fn models_insert() {
-    let db = Db::from(PgtestServer::start().await.database().await);
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_insert(db).await;
 }
 
 #[tokio::test]
 async fn models_select() {
-    let db = Db::from(PgtestServer::start().await.database().await);
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_select(db).await;
 }
 
 #[tokio::test]
 async fn sqlite_models_and_schema_share_columns() {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+    let db = SqliteDb::connect_memory().await.unwrap();
     check_models_and_schema(db).await;
 }
 
 #[tokio::test]
 async fn sqlite_models_insert() {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+    let db = SqliteDb::connect_memory().await.unwrap();
     check_models_insert(db).await;
 }
 
 #[tokio::test]
 async fn sqlite_models_select() {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+    let db = SqliteDb::connect_memory().await.unwrap();
     check_models_select(db).await;
 }

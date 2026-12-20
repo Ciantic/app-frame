@@ -1,4 +1,5 @@
-use appframe::db::Db;
+use appframe::db::AnyDb;
+use appframe::db::SqliteDb;
 use example_websocket_chat::ChatState;
 use example_websocket_chat::SCHEMA;
 use example_websocket_chat::build_router;
@@ -13,7 +14,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-async fn spawn_server_with(db: Db) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_server_with(db: AnyDb) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     SCHEMA.apply(&db).await.unwrap();
     let router = build_router();
     let state = ChatState::new(db);
@@ -33,11 +34,11 @@ async fn spawn_server_with(db: Db) -> (std::net::SocketAddr, tokio::task::JoinHa
 }
 
 async fn spawn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    spawn_server_with(Db::from(PgtestServer::start().await.database().await)).await
+    spawn_server_with(AnyDb::from(PgtestServer::start().await.database().await)).await
 }
 
 async fn spawn_sqlite_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    spawn_server_with(Db::connect_sqlite_memory().await.unwrap()).await
+    spawn_server_with(SqliteDb::connect_memory().await.unwrap().into()).await
 }
 
 async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> Value {

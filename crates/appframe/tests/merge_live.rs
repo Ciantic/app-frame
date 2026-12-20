@@ -4,6 +4,10 @@ use appframe::db::DbModel;
 use appframe::db::MergeAction;
 use appframe::db::MergeError;
 use appframe::db::Patch;
+#[cfg(feature = "postgres")]
+use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
+use appframe::db::SqliteDb;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono::Utc;
@@ -111,8 +115,8 @@ fn old_time() -> DateTime<Utc> {
 }
 
 #[cfg(feature = "postgres")]
-async fn database() -> Db {
-    let db = Db::from(PgtestServer::start().await.database().await);
+async fn database() -> PgDb {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
     db.execute_raw(SCHEMA).await.unwrap();
     db
 }
@@ -309,8 +313,8 @@ async fn unversioned_merge_performs_unconditional_upsert() {
 }
 
 #[cfg(feature = "sqlite")]
-async fn sqlite_database() -> Db {
-    let db = Db::connect_sqlite_memory().await.unwrap();
+async fn sqlite_database() -> SqliteDb {
+    let db = SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(
         r#"
         create table "widget_merge_live" (

@@ -409,7 +409,7 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes the query on `db` and decodes all matching rows into `M`.
-    pub async fn fetch_all(&self, db: &Db) -> Result<Vec<M>, Error>
+    pub async fn fetch_all(&self, db: &impl Db) -> Result<Vec<M>, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -437,7 +437,7 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes the query on `db` and decodes exactly one matching row into `M`.
-    pub async fn fetch_one(&self, db: &Db) -> Result<M, Error>
+    pub async fn fetch_one(&self, db: &impl Db) -> Result<M, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -447,7 +447,7 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes the query on `db` and decodes at most one matching row into `M`.
-    pub async fn fetch_optional(&self, db: &Db) -> Result<Option<M>, Error>
+    pub async fn fetch_optional(&self, db: &impl Db) -> Result<Option<M>, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -474,7 +474,7 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes a projected query on `db` and decodes rows into `{Model}Select`.
-    pub async fn fetch_selected(&self, db: &Db) -> Result<Vec<M::Select>, Error> {
+    pub async fn fetch_selected(&self, db: &impl Db) -> Result<Vec<M::Select>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
         }
@@ -494,14 +494,14 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes a projected query on `db` and decodes exactly one row into `{Model}Select`.
-    pub async fn fetch_one_selected(&self, db: &Db) -> Result<M::Select, Error> {
+    pub async fn fetch_one_selected(&self, db: &impl Db) -> Result<M::Select, Error> {
         self.fetch_optional_selected(db)
             .await?
             .ok_or_else(|| Error::Encode(sqlx::Error::RowNotFound))
     }
 
     /// Executes a projected query on `db` and decodes at most one row into `{Model}Select`.
-    pub async fn fetch_optional_selected(&self, db: &Db) -> Result<Option<M::Select>, Error> {
+    pub async fn fetch_optional_selected(&self, db: &impl Db) -> Result<Option<M::Select>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
         }

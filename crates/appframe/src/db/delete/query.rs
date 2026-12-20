@@ -10,7 +10,6 @@ use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
-use crate::db::query::render::push_identifier;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt;
@@ -30,7 +29,7 @@ impl Default for DeleteLimits {
 }
 
 /// The delete key contract of `{Model}Delete` from `#[derive(DbDelete)]`.
-pub trait DeleteKey: crate::db::WriteGuardRow + Sized {
+pub trait DeleteKey: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
 
@@ -162,25 +161,20 @@ impl<K: DeleteKey> DeleteQuery<K> {
             )?]),
             #[cfg(feature = "sqlite")]
             Dialect::Sqlite => {
-                let meta = table_meta::<K>()?;
-                check_batch_preconditions(&self.entries, self.limits)?;
-                self.entries
-                    .iter()
-                    .map(|entry| render_single_entry(meta, entry, returning, dialect))
-                    .collect()
+                crate::db::sqlite::delete::plan(&self.entries, returning, self.limits)
             }
         }
     }
 
     /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
-    pub async fn execute(self, db: &Db) -> Result<Vec<K::Key>, DeleteError> {
+    pub async fn execute(self, db: &impl Db) -> Result<Vec<K::Key>, DeleteError> {
         let meta = table_meta::<K>()?;
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
                 crate::db::sqlite::delete::execute(
-                    db,
+                    sq,
                     meta,
                     &self.entries,
                     meta.primary_key,
@@ -189,7 +183,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered = crate::db::postgres::delete::render(
                     &self.entries,
                     meta.primary_key,
@@ -201,7 +195,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::delete::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -218,7 +212,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes a single-row delete and returns its `K::Key` (`PK`).
-    pub async fn execute_one(self, db: &Db) -> Result<K::Key, DeleteError> {
+    pub async fn execute_one(self, db: &impl Db) -> Result<K::Key, DeleteError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -226,23 +220,23 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes the delete batch and returns full deleted `K::Model` rows in input order.
-    pub async fn execute_returning(self, db: &Db) -> Result<Vec<K::Model>, DeleteError>
+    pub async fn execute_returning(self, db: &impl Db) -> Result<Vec<K::Model>, DeleteError>
     where
         K::Model: FromDbRow + Send + Unpin,
     {
         let meta = table_meta::<K>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::delete::execute(db, meta, &self.entries, &returning, |row| {
+                crate::db::sqlite::delete::execute(sq, meta, &self.entries, &returning, |row| {
                     K::Model::from_db_row(row)
                 })
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered =
                     crate::db::postgres::delete::render(&self.entries, &returning, self.limits)?;
                 let expected_keys: Vec<String> = self
@@ -251,7 +245,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::delete::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -268,7 +262,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes a single-row delete and returns the full deleted `K::Model` row.
-    pub async fn execute_one_returning(self, db: &Db) -> Result<K::Model, DeleteError>
+    pub async fn execute_one_returning(self, db: &impl Db) -> Result<K::Model, DeleteError>
     where
         K::Model: FromDbRow + Send + Unpin,
     {
@@ -318,98 +312,6 @@ pub fn check_batch_preconditions<K: DeleteKey>(
     }
 
     Ok(())
-}
-
-pub(crate) fn render_single_entry<K: DeleteKey>(
-    meta: &TableMeta,
-    entry: &K,
-    returning_cols: &[&str],
-    dialect: Dialect,
-) -> Result<RenderedDelete, DeleteError> {
-    let id_cols = K::identity_columns();
-    let sqlite = dialect.is_sqlite();
-    let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(dialect);
-    let mut values = Vec::new();
-    let mut placeholders = 0usize;
-
-    sql.push_str("DELETE FROM ");
-    push_identifier(&mut sql, meta.table);
-    sql.push_str(" WHERE ");
-
-    let before_id = values.len();
-    entry.bind_single_identity(&mut arguments, &mut values)?;
-    let bound_ids = values.len() - before_id;
-    if bound_ids != id_cols.len() {
-        return Err(DeleteError::KeyColumns {
-            expected: id_cols.len(),
-            actual: bound_ids,
-        });
-    }
-
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
-        if idx > 0 {
-            sql.push_str(" AND ");
-        }
-        placeholders += 1;
-        push_identifier(&mut sql, col);
-        if sqlite {
-            sql.push_str(" = ?");
-        } else {
-            sql.push_str(" = $");
-            sql.push_str(&placeholders.to_string());
-        }
-    }
-
-    let wg_cols = K::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
-        if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
-            placeholders += 1;
-            sql.push_str(" AND ");
-            push_identifier(&mut sql, col);
-            if sqlite {
-                sql.push_str(" = ?");
-            } else {
-                sql.push_str(" = $");
-                sql.push_str(&placeholders.to_string());
-            }
-        }
-    }
-
-    if let Some(version_col) = meta.version {
-        if !entry.bind_single_version(&mut arguments, &mut values)? {
-            return Err(DeleteError::VersionColumns);
-        }
-        placeholders += 1;
-        sql.push_str(" AND ");
-        push_identifier(&mut sql, version_col);
-        if sqlite {
-            sql.push_str(" = ?");
-        } else {
-            sql.push_str(" = $");
-            sql.push_str(&placeholders.to_string());
-        }
-    }
-
-    if !sqlite && placeholders > 65535 {
-        return Err(DeleteError::SqlError(
-            "delete exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
-        ));
-    }
-
-    sql.push_str(" RETURNING ");
-    for (idx, col) in returning_cols.iter().enumerate() {
-        if idx > 0 {
-            sql.push_str(", ");
-        }
-        push_identifier(&mut sql, col);
-    }
-
-    Ok(RenderedDelete {
-        sql,
-        arguments,
-        values,
-    })
 }
 
 /// Everything a delete batch can be rejected for.

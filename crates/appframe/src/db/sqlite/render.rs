@@ -3,11 +3,58 @@ use crate::db::ErasedColumn;
 use crate::db::FilterOperator;
 use crate::db::FilterOperator::*;
 use crate::db::Operand;
+use crate::db::OrderDirection;
 use crate::db::RawLeaf;
 use crate::db::query::Error;
 use crate::db::query::render::Renderer;
 use crate::db::query::render::extract_text;
+use crate::db::query::render::push_identifier;
 use std::sync::Arc;
+
+pub(crate) fn push_placeholder(sql: &mut String, _index: usize) {
+    sql.push('?');
+}
+
+pub(crate) fn push_comparison_column(sql: &mut String, col: &dyn ErasedColumn) {
+    if super::is_sqlite_decimal(col.sqlite_type()) {
+        sql.push_str("CAST(");
+        push_identifier(sql, col.name());
+        sql.push_str(" AS TEXT) COLLATE appframe_decimal");
+    } else {
+        push_identifier(sql, col.name());
+    }
+}
+
+pub(crate) fn push_order_term(
+    sql: &mut String,
+    col: Option<&dyn ErasedColumn>,
+    column_name: &str,
+    direction: OrderDirection,
+) {
+    if col.is_some_and(|c| super::is_sqlite_decimal(c.sqlite_type())) {
+        sql.push_str("CAST(");
+        push_identifier(sql, column_name);
+        sql.push_str(" AS TEXT) COLLATE appframe_decimal");
+    } else {
+        push_identifier(sql, column_name);
+    }
+    let explicit_nulls = col.is_some_and(|c| c.nullable());
+    sql.push_str(match (direction, explicit_nulls) {
+        (OrderDirection::Asc, true) => " ASC NULLS LAST",
+        (OrderDirection::Desc, true) => " DESC NULLS FIRST",
+        (OrderDirection::Asc, false) => " ASC",
+        (OrderDirection::Desc, false) => " DESC",
+    });
+}
+
+fn push_placeholders(r: &mut Renderer<'_>, count: usize) {
+    for i in 0..count {
+        if i > 0 {
+            r.sql.push_str(", ");
+        }
+        r.next_placeholder();
+    }
+}
 
 /// Escapes `*`, `?`, and `[` for use in SQLite case-sensitive `GLOB`.
 fn push_glob_literal_char(out: &mut String, ch: char) {
@@ -109,7 +156,8 @@ pub(crate) fn list(
             r.comparison_column(col);
             r.sql
                 .push_str(if op == Any { " IN (" } else { " NOT IN (" });
-            r.push_list(Arc::clone(values), values.len())?;
+            push_placeholders(r, values.len());
+            r.bind_list(Arc::clone(values))?;
             r.sql.push(')');
         }
         Overlaps | NotOverlaps => {
@@ -119,7 +167,8 @@ pub(crate) fn list(
             r.sql.push_str("EXISTS (SELECT 1 FROM json_each(");
             r.column(col.name());
             r.sql.push_str(") WHERE value IN (");
-            r.push_list(Arc::clone(values), values.len())?;
+            push_placeholders(r, values.len());
+            r.bind_list(Arc::clone(values))?;
             r.sql.push_str("))");
         }
         ContainsAll | NotContainsAll => {

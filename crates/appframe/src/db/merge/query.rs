@@ -73,7 +73,7 @@ pub struct MergeColumnSpec {
 }
 
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
-pub trait MergeRow: crate::db::WriteGuardRow + Sized {
+pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -278,23 +278,23 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
-    pub async fn execute(self, db: &Db) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
+    pub async fn execute(self, db: &impl Db) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
         let meta = table_meta::<P>()?;
         let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::merge::execute(db, meta, &self.entries, &returning, |row| {
+                crate::db::sqlite::merge::execute(sq, meta, &self.entries, &returning, |row| {
                     P::Result::from_db_row(row)
                 })
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered =
                     crate::db::postgres::merge::render(&self.entries, &returning, self.limits)?;
                 let expected_keys: Vec<String> = self
@@ -303,7 +303,7 @@ impl<P: MergeRow> MergeQuery<P> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::merge::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -323,7 +323,7 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Result>`.
-    pub async fn execute_one(self, db: &Db) -> Result<MergeOutcome<P::Result>, MergeError> {
+    pub async fn execute_one(self, db: &impl Db) -> Result<MergeOutcome<P::Result>, MergeError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -331,23 +331,26 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes the merge batch and returns `MergeOutcome<P::Model>` in input order.
-    pub async fn execute_returning(self, db: &Db) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
+    pub async fn execute_returning(
+        self,
+        db: &impl Db,
+    ) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::merge::execute(db, meta, &self.entries, &returning, |row| {
+                crate::db::sqlite::merge::execute(sq, meta, &self.entries, &returning, |row| {
                     P::Model::from_db_row(row)
                 })
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered =
                     crate::db::postgres::merge::render(&self.entries, &returning, self.limits)?;
                 let expected_keys: Vec<String> = self
@@ -356,7 +359,7 @@ impl<P: MergeRow> MergeQuery<P> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::merge::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -382,7 +385,10 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.
-    pub async fn execute_one_returning(self, db: &Db) -> Result<MergeOutcome<P::Model>, MergeError>
+    pub async fn execute_one_returning(
+        self,
+        db: &impl Db,
+    ) -> Result<MergeOutcome<P::Model>, MergeError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {

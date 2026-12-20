@@ -1,6 +1,8 @@
 use appframe::db::Db;
 use appframe::db::Model;
+use appframe::db::PgDb;
 use appframe::db::QueryLimits;
+use appframe::db::SqliteDb;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::customer::CustomerInsert;
@@ -24,20 +26,20 @@ fn money(value: i64, scale: u32) -> Money {
     Money(Decimal::new(value, scale))
 }
 
-async fn database_with(db: Db) -> Db {
+async fn database_with<D: Db>(db: D) -> D {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn database() -> Db {
-    database_with(Db::from(PgtestServer::start().await.database().await)).await
+async fn database() -> PgDb {
+    database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
-async fn sqlite_database() -> Db {
-    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+async fn sqlite_database() -> SqliteDb {
+    database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn ensure_tenant(db: &Db, id: TenantId) {
+async fn ensure_tenant(db: &impl Db, id: TenantId) {
     let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
@@ -49,7 +51,7 @@ async fn ensure_tenant(db: &Db, id: TenantId) {
     db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
-async fn add_customer(db: &Db, tenant: TenantId, name: &str) -> CustomerId {
+async fn add_customer(db: &impl Db, tenant: TenantId, name: &str) -> CustomerId {
     let keys = Customer::insert([CustomerInsert::new(
         tenant,
         name,
@@ -64,7 +66,7 @@ async fn add_customer(db: &Db, tenant: TenantId, name: &str) -> CustomerId {
 }
 
 async fn add_invoice(
-    db: &Db,
+    db: &impl Db,
     tenant: TenantId,
     customer: Option<CustomerId>,
     number: &str,
@@ -81,7 +83,7 @@ async fn add_invoice(
 }
 
 async fn add_row(
-    db: &Db,
+    db: &impl Db,
     tenant: TenantId,
     invoice: InvoiceId,
     quantity: i64,
@@ -98,15 +100,15 @@ async fn add_row(
 }
 
 /// Seeds customer A (2 live, 1 deleted), customer B (1 live), and 1 live invoice without a customer.
-async fn seeded() -> (Db, TenantId, CustomerId, CustomerId) {
+async fn seeded() -> (PgDb, TenantId, CustomerId, CustomerId) {
     seeded_with(database().await).await
 }
 
-async fn sqlite_seeded() -> (Db, TenantId, CustomerId, CustomerId) {
+async fn sqlite_seeded() -> (SqliteDb, TenantId, CustomerId, CustomerId) {
     seeded_with(sqlite_database().await).await
 }
 
-async fn seeded_with(db: Db) -> (Db, TenantId, CustomerId, CustomerId) {
+async fn seeded_with<D: Db>(db: D) -> (D, TenantId, CustomerId, CustomerId) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 
@@ -131,7 +133,7 @@ async fn seeded_with(db: Db) -> (Db, TenantId, CustomerId, CustomerId) {
     (db, tenant, customer_a, customer_b)
 }
 
-async fn summaries(db: &Db, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
+async fn summaries(db: &impl Db, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
     let columns = CustomerInvoiceSummary::columns();
     let mut rows: Vec<CustomerInvoiceSummary> = CustomerInvoiceSummary::query()
         .filters([columns.tenant_id.eq(tenant)])
@@ -156,7 +158,7 @@ fn summary_declares_its_order_and_permissions() {
 }
 
 async fn check_summary_aggregates(
-    db: Db,
+    db: impl Db,
     tenant: TenantId,
     customer_a: CustomerId,
     customer_b: CustomerId,
@@ -197,7 +199,7 @@ async fn check_summary_aggregates(
     assert_eq!(matching.len(), 2, "filters apply to the aggregated columns");
 }
 
-async fn check_summary_orders(db: Db) {
+async fn check_summary_orders(db: impl Db) {
     let columns = CustomerInvoiceSummary::columns();
     let query = CustomerInvoiceSummary::query().order_by([columns.total_amount.desc()]);
     let sql = query.render_for(db.dialect()).unwrap().sql;
@@ -215,7 +217,7 @@ async fn check_summary_orders(db: Db) {
     assert_eq!(totals, [money(3136, 2), money(660, 2)]);
 }
 
-async fn check_summary_relations(db: Db, tenant: TenantId) {
+async fn check_summary_relations(db: impl Db, tenant: TenantId) {
     let graph = appframe::db::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
     let limits = QueryLimits::default();
 

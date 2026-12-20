@@ -1,133 +1,370 @@
-//! Database handle supporting pool-backed execution and savepoint-nested transactions across backends.
+//! Database trait, generic pool/transaction handle, and runtime-dispatched `AnyDb` wrapper.
 
 use crate::db::Dialect;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
+#[cfg(feature = "postgres")]
+use crate::db::postgres::PgDb;
+#[cfg(feature = "sqlite")]
+use crate::db::sqlite::SqliteDb;
 use sqlx::AssertSqlSafe;
 use sqlx::Database;
+use sqlx::Executor;
+use sqlx::IntoArguments;
 #[cfg(feature = "postgres")]
 use sqlx::PgPool;
-#[cfg(feature = "postgres")]
-use sqlx::Postgres;
-#[cfg(feature = "sqlite")]
-use sqlx::Sqlite;
+use sqlx::Pool;
 #[cfg(feature = "sqlite")]
 use sqlx::SqlitePool;
 use sqlx::Transaction;
-#[cfg(feature = "sqlite")]
-use sqlx::sqlite::SqliteConnectOptions;
-#[cfg(feature = "sqlite")]
-use sqlx::sqlite::SqliteJournalMode;
-#[cfg(feature = "sqlite")]
-use sqlx::sqlite::SqlitePoolOptions;
-#[cfg(feature = "sqlite")]
-use sqlx::sqlite::SqliteSynchronous;
+use std::fmt;
 use std::future::Future;
-#[cfg(feature = "sqlite")]
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-#[cfg(feature = "sqlite")]
-use std::time::Duration;
 use tokio::sync::Mutex;
 
-/// A cloneable database handle backed by either a connection pool or an active transaction connection.
-#[derive(Clone, Debug)]
-pub struct Db {
-    inner: DbInner,
-}
-
-#[derive(Clone, Debug)]
-enum DbInner {
-    #[cfg(feature = "postgres")]
-    PgPool(PgPool),
-    #[cfg(feature = "postgres")]
-    PgTx(Arc<TxState<Postgres>>),
-    #[cfg(feature = "sqlite")]
-    SqlitePool(SqlitePool),
-    #[cfg(feature = "sqlite")]
-    SqliteTx(Arc<TxState<Sqlite>>),
+pub(crate) mod sealed {
+    pub trait Sealed {}
 }
 
 #[derive(Debug)]
-struct TxState<DB: Database> {
-    conn: Mutex<Option<Transaction<'static, DB>>>,
-    next_savepoint: AtomicU64,
+pub(crate) struct TxState<DB: Database> {
+    pub(crate) conn: Mutex<Option<Transaction<'static, DB>>>,
+    pub(crate) next_savepoint: AtomicU64,
+}
+
+#[derive(Debug)]
+pub(crate) enum HandleInner<DB: Database> {
+    Pool(Pool<DB>),
+    Tx(Arc<TxState<DB>>),
+}
+
+impl<DB: Database> Clone for HandleInner<DB> {
+    fn clone(&self) -> Self {
+        match self {
+            HandleInner::Pool(pool) => HandleInner::Pool(pool.clone()),
+            HandleInner::Tx(state) => HandleInner::Tx(Arc::clone(state)),
+        }
+    }
+}
+
+/// Cloneable pool-or-transaction handle shared by `PgDb` and `SqliteDb`.
+#[derive(Debug)]
+pub(crate) struct DbHandle<DB: Database> {
+    pub(crate) inner: HandleInner<DB>,
+}
+
+impl<DB: Database> Clone for DbHandle<DB> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<DB: Database> DbHandle<DB> {
+    pub(crate) fn from_pool(pool: Pool<DB>) -> Self {
+        Self {
+            inner: HandleInner::Pool(pool),
+        }
+    }
+
+    pub(crate) fn from_tx(state: Arc<TxState<DB>>) -> Self {
+        Self {
+            inner: HandleInner::Tx(state),
+        }
+    }
+
+    pub(crate) fn pool(&self) -> Option<&Pool<DB>> {
+        match &self.inner {
+            HandleInner::Pool(pool) => Some(pool),
+            HandleInner::Tx(_) => None,
+        }
+    }
+
+    pub(crate) fn in_transaction(&self) -> bool {
+        matches!(&self.inner, HandleInner::Tx(_))
+    }
+
+    pub(crate) fn savepoint_counter(&self) -> Option<&AtomicU64> {
+        match &self.inner {
+            HandleInner::Pool(_) => None,
+            HandleInner::Tx(state) => Some(&state.next_savepoint),
+        }
+    }
+
+    pub(crate) async fn close(&self) {
+        if let HandleInner::Pool(pool) = &self.inner {
+            pool.close().await;
+        }
+    }
+
+    pub(crate) async fn execute_raw(&self, sql: &str) -> Result<(), sqlx::Error>
+    where
+        for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+        for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    {
+        match &self.inner {
+            HandleInner::Pool(pool) => {
+                sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
+                Ok(())
+            }
+            HandleInner::Tx(state) => {
+                let mut guard = state.conn.lock().await;
+                let conn = guard
+                    .as_deref_mut()
+                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+                sqlx::raw_sql(AssertSqlSafe(sql)).execute(conn).await?;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) async fn fetch_all(
+        &self,
+        sql: String,
+        args: DB::Arguments,
+    ) -> Result<Vec<DB::Row>, sqlx::Error>
+    where
+        for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+        for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+        DB::Arguments: IntoArguments<DB>,
+    {
+        match &self.inner {
+            HandleInner::Pool(pool) => {
+                sqlx::query_with(AssertSqlSafe(sql), args)
+                    .fetch_all(pool)
+                    .await
+            }
+            HandleInner::Tx(state) => {
+                let mut guard = state.conn.lock().await;
+                let conn = guard
+                    .as_deref_mut()
+                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+                sqlx::query_with(AssertSqlSafe(sql), args)
+                    .fetch_all(conn)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn fetch_optional(
+        &self,
+        sql: String,
+        args: DB::Arguments,
+    ) -> Result<Option<DB::Row>, sqlx::Error>
+    where
+        for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+        for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+        DB::Arguments: IntoArguments<DB>,
+    {
+        match &self.inner {
+            HandleInner::Pool(pool) => {
+                sqlx::query_with(AssertSqlSafe(sql), args)
+                    .fetch_optional(pool)
+                    .await
+            }
+            HandleInner::Tx(state) => {
+                let mut guard = state.conn.lock().await;
+                let conn = guard
+                    .as_deref_mut()
+                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+                sqlx::query_with(AssertSqlSafe(sql), args)
+                    .fetch_optional(conn)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn execute_with(
+        &self,
+        sql: String,
+        args: DB::Arguments,
+    ) -> Result<u64, sqlx::Error>
+    where
+        for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+        for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+        DB::Arguments: IntoArguments<DB>,
+        DB::QueryResult: HasRowsAffected,
+    {
+        match &self.inner {
+            HandleInner::Pool(pool) => Ok(sqlx::query_with(AssertSqlSafe(sql), args)
+                .execute(pool)
+                .await?
+                .rows_affected()),
+            HandleInner::Tx(state) => {
+                let mut guard = state.conn.lock().await;
+                let conn = guard
+                    .as_deref_mut()
+                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+                Ok(sqlx::query_with(AssertSqlSafe(sql), args)
+                    .execute(conn)
+                    .await?
+                    .rows_affected())
+            }
+        }
+    }
+}
+
+pub(crate) trait HasRowsAffected {
+    fn rows_affected(&self) -> u64;
 }
 
 #[cfg(feature = "postgres")]
-impl From<PgPool> for Db {
-    fn from(pool: PgPool) -> Self {
-        Self::from_pg_pool(pool)
+impl HasRowsAffected for sqlx::postgres::PgQueryResult {
+    fn rows_affected(&self) -> u64 {
+        sqlx::postgres::PgQueryResult::rows_affected(self)
     }
 }
 
 #[cfg(feature = "sqlite")]
-impl From<SqlitePool> for Db {
-    fn from(pool: SqlitePool) -> Self {
-        Self::from_sqlite_pool(pool)
+impl HasRowsAffected for sqlx::sqlite::SqliteQueryResult {
+    fn rows_affected(&self) -> u64 {
+        sqlx::sqlite::SqliteQueryResult::rows_affected(self)
     }
 }
 
-impl Db {
-    /// Wraps an existing `PgPool`.
+pub(crate) async fn run_transaction<DB, D, T, E, F, Fut>(
+    tx: Transaction<'static, DB>,
+    wrap: fn(Arc<TxState<DB>>) -> D,
+    f: F,
+) -> Result<T, E>
+where
+    DB: Database,
+    F: FnOnce(D) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    E: From<sqlx::Error>,
+{
+    let state = Arc::new(TxState {
+        conn: Mutex::new(Some(tx)),
+        next_savepoint: AtomicU64::new(0),
+    });
+    let result = f(wrap(Arc::clone(&state))).await;
+    let tx = state
+        .conn
+        .lock()
+        .await
+        .take()
+        .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+    if result.is_ok() {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    result
+}
+
+pub(crate) async fn run_savepoint<D, T, E, F, Fut>(
+    db: &D,
+    counter: &AtomicU64,
+    f: F,
+) -> Result<T, E>
+where
+    D: Db,
+    F: FnOnce(D) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    E: From<sqlx::Error>,
+{
+    let id = counter.fetch_add(1, Ordering::Relaxed);
+    let sp = format!("dbkit_sp_{id}");
+    db.execute_raw(&format!("SAVEPOINT {sp}")).await?;
+    let result = f(db.clone()).await;
+    if result.is_err() {
+        db.execute_raw(&format!("ROLLBACK TO SAVEPOINT {sp}"))
+            .await?;
+    }
+    db.execute_raw(&format!("RELEASE SAVEPOINT {sp}")).await?;
+    result
+}
+
+#[doc(hidden)]
+pub enum BackendRef<'a> {
     #[cfg(feature = "postgres")]
-    pub fn from_pg_pool(pool: PgPool) -> Self {
-        Self {
-            inner: DbInner::PgPool(pool),
-        }
-    }
-
-    /// Use [`crate::db::sqlite::configure`] on the connection options before building a pool with decimal columns.
+    Postgres(&'a PgDb),
     #[cfg(feature = "sqlite")]
-    pub fn from_sqlite_pool(pool: SqlitePool) -> Self {
-        Self {
-            inner: DbInner::SqlitePool(pool),
+    Sqlite(&'a SqliteDb),
+}
+
+/// Sealed trait implemented by `PgDb`, `SqliteDb`, and `AnyDb`.
+pub trait Db: sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
+    /// Returns the active SQL dialect for this handle.
+    fn dialect(&self) -> Dialect;
+
+    /// Returns `true` when this handle is bound to an active transaction.
+    fn in_transaction(&self) -> bool;
+
+    /// Closes the underlying pool if pool-backed; no-op inside a transaction.
+    fn close(&self) -> impl Future<Output = ()> + Send;
+
+    /// Executes a raw multi-statement SQL script (e.g. DDL) against the active pool or transaction.
+    fn execute_raw(&self, sql: &str) -> impl Future<Output = Result<(), sqlx::Error>> + Send;
+
+    /// Executes a parameterized query and returns all rows as [`DbRow`].
+    fn fetch_all_raw(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> impl Future<Output = Result<Vec<DbRow>, sqlx::Error>> + Send;
+
+    /// Executes a parameterized query and returns exactly one row as [`DbRow`].
+    fn fetch_one_raw(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> impl Future<Output = Result<DbRow, sqlx::Error>> + Send {
+        async move {
+            self.fetch_optional_raw(sql, args)
+                .await?
+                .ok_or(sqlx::Error::RowNotFound)
         }
     }
 
-    /// Connects a new PostgreSQL pool to `url`.
+    /// Executes a parameterized query and returns at most one row as [`DbRow`].
+    fn fetch_optional_raw(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> impl Future<Output = Result<Option<DbRow>, sqlx::Error>> + Send;
+
+    /// Executes a parameterized statement and returns the number of affected rows.
+    fn execute_with(
+        &self,
+        sql: String,
+        args: DbArguments,
+    ) -> impl Future<Output = Result<u64, sqlx::Error>> + Send;
+
+    /// Runs `f` inside a transaction (`BEGIN`/`BEGIN IMMEDIATE`) or a savepoint when already in one.
+    fn transaction<T, E, F, Fut>(&self, f: F) -> impl Future<Output = Result<T, E>> + Send
+    where
+        T: Send,
+        F: FnOnce(Self) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+        E: From<sqlx::Error> + Send;
+
+    #[doc(hidden)]
+    fn as_backend(&self) -> BackendRef<'_>;
+
+    #[doc(hidden)]
+    fn into_any(&self) -> AnyDb;
+}
+
+/// Runtime-selected database handle wrapping any compiled backend.
+#[derive(Clone, Debug)]
+pub enum AnyDb {
     #[cfg(feature = "postgres")]
-    pub async fn connect_postgres(url: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPool::connect(url).await?;
-        Ok(Self::from_pg_pool(pool))
-    }
-
-    /// Connects a new SQLite pool to `url` with foreign keys enabled and WAL mode for file databases.
+    Pg(PgDb),
     #[cfg(feature = "sqlite")]
-    pub async fn connect_sqlite(url: &str) -> Result<Self, sqlx::Error> {
-        let is_memory =
-            url == "sqlite::memory:" || url.ends_with(":memory:") || url.contains("mode=memory");
-        let mut opts = crate::db::sqlite::configure(SqliteConnectOptions::from_str(url)?)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
-        if !is_memory {
-            opts = opts
-                .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Normal);
-        }
-        let mut pool_opts = SqlitePoolOptions::new();
-        if is_memory {
-            pool_opts = pool_opts.max_connections(1);
-        }
-        let pool = pool_opts.connect_with(opts).await?;
-        Ok(Self::from_sqlite_pool(pool))
-    }
+    Sqlite(SqliteDb),
+}
 
-    /// Opens an isolated single-connection in-memory SQLite database with foreign keys enabled.
-    #[cfg(feature = "sqlite")]
-    pub async fn connect_sqlite_memory() -> Result<Self, sqlx::Error> {
-        Self::connect_sqlite("sqlite::memory:").await
-    }
-
+impl AnyDb {
     /// Connects to `url`, selecting the backend by URL scheme (`postgres://`, `postgresql://`, or `sqlite:`).
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             #[cfg(feature = "postgres")]
             {
-                return Self::connect_postgres(url).await;
+                return Ok(Self::Pg(PgDb::connect(url).await?));
             }
             #[cfg(not(feature = "postgres"))]
             {
@@ -139,7 +376,7 @@ impl Db {
         if url.starts_with("sqlite:") {
             #[cfg(feature = "sqlite")]
             {
-                return Self::connect_sqlite(url).await;
+                return Ok(Self::Sqlite(SqliteDb::connect(url).await?));
             }
             #[cfg(not(feature = "sqlite"))]
             {
@@ -153,320 +390,152 @@ impl Db {
         ))
     }
 
-    /// Returns the active SQL dialect for this handle.
-    pub fn dialect(&self) -> Dialect {
-        match &self.inner {
-            #[cfg(feature = "postgres")]
-            DbInner::PgPool(_) | DbInner::PgTx(_) => Dialect::Postgres,
-            #[cfg(feature = "sqlite")]
-            DbInner::SqlitePool(_) | DbInner::SqliteTx(_) => Dialect::Sqlite,
-        }
-    }
-
-    /// Returns `true` when this handle is bound to an active transaction.
-    pub fn in_transaction(&self) -> bool {
-        match &self.inner {
-            #[cfg(feature = "postgres")]
-            DbInner::PgTx(_) => true,
-            #[cfg(feature = "sqlite")]
-            DbInner::SqliteTx(_) => true,
-            _ => false,
-        }
-    }
-
-    /// Returns the underlying `PgPool` when backed by PostgreSQL and not inside a transaction.
     #[cfg(feature = "postgres")]
-    pub fn pg_pool(&self) -> Option<&PgPool> {
-        match &self.inner {
-            DbInner::PgPool(pool) => Some(pool),
-            _ => None,
+    pub fn as_pg(&self) -> Option<&PgDb> {
+        match self {
+            AnyDb::Pg(db) => Some(db),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(_) => None,
         }
     }
 
-    /// Returns the underlying `SqlitePool` when backed by SQLite and not inside a transaction.
     #[cfg(feature = "sqlite")]
-    pub fn sqlite_pool(&self) -> Option<&SqlitePool> {
-        match &self.inner {
-            DbInner::SqlitePool(pool) => Some(pool),
-            _ => None,
+    pub fn as_sqlite(&self) -> Option<&SqliteDb> {
+        match self {
+            AnyDb::Sqlite(db) => Some(db),
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(_) => None,
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl From<PgDb> for AnyDb {
+    fn from(db: PgDb) -> Self {
+        AnyDb::Pg(db)
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl From<PgPool> for AnyDb {
+    fn from(pool: PgPool) -> Self {
+        AnyDb::Pg(PgDb::from_pool(pool))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl From<SqliteDb> for AnyDb {
+    fn from(db: SqliteDb) -> Self {
+        AnyDb::Sqlite(db)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl From<SqlitePool> for AnyDb {
+    fn from(pool: SqlitePool) -> Self {
+        AnyDb::Sqlite(SqliteDb::from_pool(pool))
+    }
+}
+
+impl sealed::Sealed for AnyDb {}
+
+impl Db for AnyDb {
+    fn dialect(&self) -> Dialect {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.dialect(),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.dialect(),
         }
     }
 
-    /// Closes the underlying pool if this is a pool-backed handle; no-op inside a transaction.
-    pub async fn close(&self) {
-        match &self.inner {
+    fn in_transaction(&self) -> bool {
+        match self {
             #[cfg(feature = "postgres")]
-            DbInner::PgPool(pool) => pool.close().await,
+            AnyDb::Pg(db) => db.in_transaction(),
             #[cfg(feature = "sqlite")]
-            DbInner::SqlitePool(pool) => pool.close().await,
-            _ => {}
+            AnyDb::Sqlite(db) => db.in_transaction(),
         }
     }
 
-    /// Executes a raw multi-statement SQL script (e.g. DDL) against the active pool or transaction.
-    pub async fn execute_raw(&self, sql: &str) -> Result<(), sqlx::Error> {
-        match &self.inner {
+    async fn close(&self) {
+        match self {
             #[cfg(feature = "postgres")]
-            DbInner::PgPool(pool) => {
-                sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
-                Ok(())
-            }
-            #[cfg(feature = "postgres")]
-            DbInner::PgTx(state) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                sqlx::raw_sql(AssertSqlSafe(sql)).execute(conn).await?;
-                Ok(())
-            }
+            AnyDb::Pg(db) => db.close().await,
             #[cfg(feature = "sqlite")]
-            DbInner::SqlitePool(pool) => {
-                sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
-                Ok(())
-            }
-            #[cfg(feature = "sqlite")]
-            DbInner::SqliteTx(state) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                sqlx::raw_sql(AssertSqlSafe(sql)).execute(conn).await?;
-                Ok(())
-            }
+            AnyDb::Sqlite(db) => db.close().await,
         }
     }
 
-    /// Executes a parameterized query and returns all rows as [`DbRow`].
-    pub async fn fetch_all_raw(
+    async fn execute_raw(&self, sql: &str) -> Result<(), sqlx::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.execute_raw(sql).await,
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.execute_raw(sql).await,
+        }
+    }
+
+    async fn fetch_all_raw(
         &self,
         sql: String,
         args: DbArguments,
     ) -> Result<Vec<DbRow>, sqlx::Error> {
-        match (&self.inner, args) {
+        match self {
             #[cfg(feature = "postgres")]
-            (DbInner::PgPool(pool), DbArguments::Pg(pg_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .fetch_all(pool)
-                    .await?
-                    .into_iter()
-                    .map(DbRow::Pg)
-                    .collect())
-            }
-            #[cfg(feature = "postgres")]
-            (DbInner::PgTx(state), DbArguments::Pg(pg_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .fetch_all(conn)
-                    .await?
-                    .into_iter()
-                    .map(DbRow::Pg)
-                    .collect())
-            }
+            AnyDb::Pg(db) => db.fetch_all_raw(sql, args).await,
             #[cfg(feature = "sqlite")]
-            (DbInner::SqlitePool(pool), DbArguments::Sqlite(sq_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .fetch_all(pool)
-                    .await?
-                    .into_iter()
-                    .map(DbRow::Sqlite)
-                    .collect())
-            }
-            #[cfg(feature = "sqlite")]
-            (DbInner::SqliteTx(state), DbArguments::Sqlite(sq_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .fetch_all(conn)
-                    .await?
-                    .into_iter()
-                    .map(DbRow::Sqlite)
-                    .collect())
-            }
-            #[cfg(all(feature = "postgres", feature = "sqlite"))]
-            _ => Err(sqlx::Error::Protocol(
-                "query arguments dialect does not match database handle".into(),
-            )),
+            AnyDb::Sqlite(db) => db.fetch_all_raw(sql, args).await,
         }
     }
 
-    /// Executes a parameterized query and returns exactly one row as [`DbRow`].
-    pub async fn fetch_one_raw(
-        &self,
-        sql: String,
-        args: DbArguments,
-    ) -> Result<DbRow, sqlx::Error> {
-        self.fetch_optional_raw(sql, args)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)
-    }
-
-    /// Executes a parameterized query and returns at most one row as [`DbRow`].
-    pub async fn fetch_optional_raw(
+    async fn fetch_optional_raw(
         &self,
         sql: String,
         args: DbArguments,
     ) -> Result<Option<DbRow>, sqlx::Error> {
-        match (&self.inner, args) {
+        match self {
             #[cfg(feature = "postgres")]
-            (DbInner::PgPool(pool), DbArguments::Pg(pg_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .fetch_optional(pool)
-                    .await?
-                    .map(DbRow::Pg))
-            }
-            #[cfg(feature = "postgres")]
-            (DbInner::PgTx(state), DbArguments::Pg(pg_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .fetch_optional(conn)
-                    .await?
-                    .map(DbRow::Pg))
-            }
+            AnyDb::Pg(db) => db.fetch_optional_raw(sql, args).await,
             #[cfg(feature = "sqlite")]
-            (DbInner::SqlitePool(pool), DbArguments::Sqlite(sq_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .fetch_optional(pool)
-                    .await?
-                    .map(DbRow::Sqlite))
-            }
-            #[cfg(feature = "sqlite")]
-            (DbInner::SqliteTx(state), DbArguments::Sqlite(sq_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .fetch_optional(conn)
-                    .await?
-                    .map(DbRow::Sqlite))
-            }
-            #[cfg(all(feature = "postgres", feature = "sqlite"))]
-            _ => Err(sqlx::Error::Protocol(
-                "query arguments dialect does not match database handle".into(),
-            )),
+            AnyDb::Sqlite(db) => db.fetch_optional_raw(sql, args).await,
         }
     }
 
-    /// Executes a parameterized statement and returns the number of affected rows.
-    pub async fn execute_with(&self, sql: String, args: DbArguments) -> Result<u64, sqlx::Error> {
-        match (&self.inner, args) {
+    async fn execute_with(&self, sql: String, args: DbArguments) -> Result<u64, sqlx::Error> {
+        match self {
             #[cfg(feature = "postgres")]
-            (DbInner::PgPool(pool), DbArguments::Pg(pg_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .execute(pool)
-                    .await?
-                    .rows_affected())
-            }
-            #[cfg(feature = "postgres")]
-            (DbInner::PgTx(state), DbArguments::Pg(pg_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), pg_args)
-                    .execute(conn)
-                    .await?
-                    .rows_affected())
-            }
+            AnyDb::Pg(db) => db.execute_with(sql, args).await,
             #[cfg(feature = "sqlite")]
-            (DbInner::SqlitePool(pool), DbArguments::Sqlite(sq_args)) => {
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .execute(pool)
-                    .await?
-                    .rows_affected())
-            }
-            #[cfg(feature = "sqlite")]
-            (DbInner::SqliteTx(state), DbArguments::Sqlite(sq_args)) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                Ok(sqlx::query_with(AssertSqlSafe(sql), sq_args)
-                    .execute(conn)
-                    .await?
-                    .rows_affected())
-            }
-            #[cfg(all(feature = "postgres", feature = "sqlite"))]
-            _ => Err(sqlx::Error::Protocol(
-                "query arguments dialect does not match database handle".into(),
-            )),
+            AnyDb::Sqlite(db) => db.execute_with(sql, args).await,
         }
     }
 
-    /// Runs `f` inside a transaction (`BEGIN`/`BEGIN IMMEDIATE`) or a savepoint when already in one.
-    pub async fn transaction<T, E, F, Fut>(&self, f: F) -> Result<T, E>
+    async fn transaction<T, E, F, Fut>(&self, f: F) -> Result<T, E>
     where
-        F: FnOnce(Db) -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-        E: From<sqlx::Error>,
+        T: Send,
+        F: FnOnce(Self) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+        E: From<sqlx::Error> + Send,
     {
-        let counter = match &self.inner {
+        match self {
             #[cfg(feature = "postgres")]
-            DbInner::PgPool(pool) => {
-                return run_transaction(pool.begin().await?, DbInner::PgTx, f).await;
-            }
+            AnyDb::Pg(db) => db.transaction(move |tx| f(AnyDb::Pg(tx))).await,
             #[cfg(feature = "sqlite")]
-            DbInner::SqlitePool(pool) => {
-                let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                return run_transaction(tx, DbInner::SqliteTx, f).await;
-            }
-            #[cfg(feature = "postgres")]
-            DbInner::PgTx(state) => &state.next_savepoint,
-            #[cfg(feature = "sqlite")]
-            DbInner::SqliteTx(state) => &state.next_savepoint,
-        };
-
-        let id = counter.fetch_add(1, Ordering::Relaxed);
-        let sp = format!("dbkit_sp_{id}");
-        self.execute_raw(&format!("SAVEPOINT {sp}")).await?;
-        let result = f(self.clone()).await;
-        if result.is_err() {
-            self.execute_raw(&format!("ROLLBACK TO SAVEPOINT {sp}"))
-                .await?;
+            AnyDb::Sqlite(db) => db.transaction(move |tx| f(AnyDb::Sqlite(tx))).await,
         }
-        self.execute_raw(&format!("RELEASE SAVEPOINT {sp}")).await?;
-        result
     }
-}
 
-async fn run_transaction<DB, T, E, F, Fut>(
-    tx: Transaction<'static, DB>,
-    wrap: fn(Arc<TxState<DB>>) -> DbInner,
-    f: F,
-) -> Result<T, E>
-where
-    DB: Database,
-    F: FnOnce(Db) -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: From<sqlx::Error>,
-{
-    let state = Arc::new(TxState {
-        conn: Mutex::new(Some(tx)),
-        next_savepoint: AtomicU64::new(0),
-    });
-    let result = f(Db {
-        inner: wrap(Arc::clone(&state)),
-    })
-    .await;
-    let tx = state
-        .conn
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-    if result.is_ok() {
-        tx.commit().await?;
-    } else {
-        tx.rollback().await?;
+    fn as_backend(&self) -> BackendRef<'_> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => BackendRef::Postgres(db),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => BackendRef::Sqlite(db),
+        }
     }
-    result
+
+    fn into_any(&self) -> AnyDb {
+        self.clone()
+    }
 }

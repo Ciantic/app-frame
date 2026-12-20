@@ -5,7 +5,7 @@ use appframe::api::StreamContext;
 use appframe::api::TaskStream;
 use appframe::api::stream_task;
 use appframe::api::ws_route;
-use appframe::db::Db;
+use appframe::db::AnyDb;
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbQuery;
@@ -94,12 +94,13 @@ impl ChatInput {
 
 #[derive(Clone, Stateful)]
 pub struct ChatState {
-    pub db: Db,
+    #[state(db)]
+    pub db: AnyDb,
     pub broadcast: broadcast::Sender<ChatMessage>,
 }
 
 impl ChatState {
-    pub fn new(db: Db) -> Self {
+    pub fn new(db: AnyDb) -> Self {
         let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self { db, broadcast }
     }
@@ -107,7 +108,7 @@ impl ChatState {
 
 #[ws_route("chat", bidirectional, event = ChatMessage, client_message = ChatInput)]
 pub async fn chat(
-    #[dep] db: Db,
+    #[dep] db: AnyDb,
     #[dep] broadcast: broadcast::Sender<ChatMessage>,
     #[ctx] mut ctx: StreamContext,
 ) -> ApiResult<TaskStream<ChatMessage>> {
@@ -135,7 +136,9 @@ pub async fn chat(
 }
 
 #[ws_route("history", event = ChatMessage)]
-pub async fn history(#[dep] db: Db) -> ApiResult<impl Stream<Item = ChatMessage> + Send + 'static> {
+pub async fn history(
+    #[dep] db: AnyDb,
+) -> ApiResult<impl Stream<Item = ChatMessage> + Send + 'static> {
     let columns = ChatMessage::columns();
     let mut messages = ChatMessage::query()
         .order_by([columns.sent_at.desc(), columns.id.desc()])

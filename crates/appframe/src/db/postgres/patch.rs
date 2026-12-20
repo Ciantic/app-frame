@@ -3,6 +3,7 @@ use crate::db::DbArguments;
 use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::FromDbRow;
+use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
 use crate::db::batch::is_array_pg_type;
@@ -13,7 +14,6 @@ use crate::db::patch::query::PatchRow;
 use crate::db::patch::query::RenderedPatch;
 use crate::db::patch::query::check_batch_preconditions;
 use crate::db::patch::query::map_constraint_error;
-use crate::db::patch::query::render_single_entry;
 use crate::db::patch::query::table_meta;
 use crate::db::query::render::push_identifier;
 use crate::db::query::render::quoted;
@@ -21,15 +21,16 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 pub(crate) async fn execute<P, R>(
-    db: &Db,
+    db: &PgDb,
     meta: &'static TableMeta,
     entries: &[P],
     rendered: RenderedPatch,
     expected_keys: &[String],
-    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error>,
+    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error> + Send,
 ) -> Result<Vec<R>, PatchError>
 where
     P: PatchRow,
+    R: Send,
 {
     db.transaction(|tx| async move {
         let rows = tx
@@ -216,7 +217,7 @@ pub(crate) fn render<P: PatchRow>(
 
     let dialect = Dialect::Postgres;
     if entries.len() == 1 {
-        return render_single_entry(meta, &entries[0], returning_cols, dialect);
+        return render_single_entry(meta, &entries[0], returning_cols);
     }
 
     let mut sql = String::new();
@@ -383,6 +384,131 @@ pub(crate) fn render<P: PatchRow>(
     sql.push_str(&where_clauses.join(" AND "));
     sql.push_str(" RETURNING ");
     sql.push_str(&ret_sql);
+
+    Ok(RenderedPatch {
+        sql,
+        arguments,
+        values,
+    })
+}
+
+fn render_single_entry<P: PatchRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning_cols: &[&str],
+) -> Result<RenderedPatch, PatchError> {
+    let id_cols = P::identity_columns();
+    let patch_cols = P::patch_columns();
+    let presences = entry.cell_presences();
+    if presences.len() != patch_cols.len() {
+        return Err(PatchError::SqlError(format!(
+            "encoded patch length {} does not match patch column count {}",
+            presences.len(),
+            patch_cols.len()
+        )));
+    }
+
+    let mut sql = String::new();
+    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut values = Vec::new();
+    let mut placeholders = 0usize;
+
+    sql.push_str("UPDATE ");
+    push_identifier(&mut sql, meta.table);
+    sql.push_str(" SET ");
+
+    let mut first_set = true;
+    for (col_idx, spec) in patch_cols.iter().enumerate() {
+        if presences[col_idx] {
+            if !first_set {
+                sql.push_str(", ");
+            }
+            first_set = false;
+            push_identifier(&mut sql, spec.name);
+            sql.push_str(" = ");
+            if entry.bind_single_cell(col_idx, &mut arguments, &mut values)? {
+                placeholders += 1;
+                sql.push('$');
+                sql.push_str(&placeholders.to_string());
+            } else {
+                sql.push_str("NULL");
+            }
+        } else if spec.is_updated_at {
+            if !first_set {
+                sql.push_str(", ");
+            }
+            first_set = false;
+            push_identifier(&mut sql, spec.name);
+            sql.push_str(" = ");
+            sql.push_str(spec.updated_at_default_sql.unwrap_or("now()"));
+        }
+    }
+
+    if let Some(version_col) = meta.version {
+        if !first_set {
+            sql.push_str(", ");
+        }
+        push_identifier(&mut sql, version_col);
+        sql.push_str(" = ");
+        push_identifier(&mut sql, version_col);
+        sql.push_str(" + 1");
+    }
+
+    sql.push_str(" WHERE ");
+    let before_id = values.len();
+    entry.bind_single_identity(&mut arguments, &mut values)?;
+    let bound_ids = values.len() - before_id;
+    if bound_ids != id_cols.len() {
+        return Err(PatchError::KeyColumns {
+            expected: id_cols.len(),
+            actual: bound_ids,
+        });
+    }
+    for (idx, (col, _)) in id_cols.iter().enumerate() {
+        if idx > 0 {
+            sql.push_str(" AND ");
+        }
+        placeholders += 1;
+        push_identifier(&mut sql, col);
+        sql.push_str(" = $");
+        sql.push_str(&placeholders.to_string());
+    }
+
+    let wg_cols = P::write_guard_columns();
+    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+        if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
+            placeholders += 1;
+            sql.push_str(" AND ");
+            push_identifier(&mut sql, col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+    }
+
+    if let Some(version_col) = meta.version {
+        if !entry.bind_single_version(&mut arguments, &mut values)? {
+            return Err(PatchError::VersionColumns);
+        }
+        placeholders += 1;
+        sql.push_str(" AND ");
+        push_identifier(&mut sql, version_col);
+        sql.push_str(" = $");
+        sql.push_str(&placeholders.to_string());
+    }
+
+    if placeholders > 65535 {
+        return Err(PatchError::SqlError(
+            "patch exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+        ));
+    }
+
+    sql.push_str(" RETURNING ");
+    for (idx, col) in returning_cols.iter().enumerate() {
+        if idx > 0 {
+            sql.push_str(", ");
+        }
+        push_identifier(&mut sql, col);
+    }
 
     Ok(RenderedPatch {
         sql,

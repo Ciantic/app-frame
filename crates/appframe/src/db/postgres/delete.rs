@@ -3,6 +3,7 @@ use crate::db::DbArguments;
 use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::FromDbRow;
+use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
 use crate::db::delete::query::DeleteError;
@@ -11,7 +12,6 @@ use crate::db::delete::query::DeleteLimits;
 use crate::db::delete::query::RenderedDelete;
 use crate::db::delete::query::check_batch_preconditions;
 use crate::db::delete::query::map_constraint_error;
-use crate::db::delete::query::render_single_entry;
 use crate::db::delete::query::table_meta;
 use crate::db::query::render::push_identifier;
 use crate::db::query::render::quoted;
@@ -19,15 +19,16 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 pub(crate) async fn execute<K, R>(
-    db: &Db,
+    db: &PgDb,
     meta: &'static TableMeta,
     entries: &[K],
     rendered: RenderedDelete,
     expected_keys: &[String],
-    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error>,
+    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error> + Send,
 ) -> Result<Vec<R>, DeleteError>
 where
     K: DeleteKey,
+    R: Send,
 {
     db.transaction(|tx| async move {
         let rows = tx
@@ -207,7 +208,7 @@ pub(crate) fn render<K: DeleteKey>(
 
     let dialect = Dialect::Postgres;
     if entries.len() == 1 {
-        return render_single_entry(meta, &entries[0], returning_cols, dialect);
+        return render_single_entry(meta, &entries[0], returning_cols);
     }
 
     let mut sql = String::new();
@@ -288,6 +289,84 @@ pub(crate) fn render<K: DeleteKey>(
     sql.push_str(&where_clauses.join(" AND "));
     sql.push_str(" RETURNING ");
     sql.push_str(&ret_sql);
+
+    Ok(RenderedDelete {
+        sql,
+        arguments,
+        values,
+    })
+}
+
+fn render_single_entry<K: DeleteKey>(
+    meta: &TableMeta,
+    entry: &K,
+    returning_cols: &[&str],
+) -> Result<RenderedDelete, DeleteError> {
+    let id_cols = K::identity_columns();
+    let mut sql = String::new();
+    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut values = Vec::new();
+    let mut placeholders = 0usize;
+
+    sql.push_str("DELETE FROM ");
+    push_identifier(&mut sql, meta.table);
+    sql.push_str(" WHERE ");
+
+    let before_id = values.len();
+    entry.bind_single_identity(&mut arguments, &mut values)?;
+    let bound_ids = values.len() - before_id;
+    if bound_ids != id_cols.len() {
+        return Err(DeleteError::KeyColumns {
+            expected: id_cols.len(),
+            actual: bound_ids,
+        });
+    }
+
+    for (idx, (col, _)) in id_cols.iter().enumerate() {
+        if idx > 0 {
+            sql.push_str(" AND ");
+        }
+        placeholders += 1;
+        push_identifier(&mut sql, col);
+        sql.push_str(" = $");
+        sql.push_str(&placeholders.to_string());
+    }
+
+    let wg_cols = K::write_guard_columns();
+    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+        if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
+            placeholders += 1;
+            sql.push_str(" AND ");
+            push_identifier(&mut sql, col);
+            sql.push_str(" = $");
+            sql.push_str(&placeholders.to_string());
+        }
+    }
+
+    if let Some(version_col) = meta.version {
+        if !entry.bind_single_version(&mut arguments, &mut values)? {
+            return Err(DeleteError::VersionColumns);
+        }
+        placeholders += 1;
+        sql.push_str(" AND ");
+        push_identifier(&mut sql, version_col);
+        sql.push_str(" = $");
+        sql.push_str(&placeholders.to_string());
+    }
+
+    if placeholders > 65535 {
+        return Err(DeleteError::SqlError(
+            "delete exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
+        ));
+    }
+
+    sql.push_str(" RETURNING ");
+    for (idx, col) in returning_cols.iter().enumerate() {
+        if idx > 0 {
+            sql.push_str(", ");
+        }
+        push_identifier(&mut sql, col);
+    }
 
     Ok(RenderedDelete {
         sql,

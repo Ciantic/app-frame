@@ -1,5 +1,6 @@
 //! Two-phase query planning and batched split-query execution for `include` navigation.
 
+use crate::db::AnyDb;
 use crate::db::Cardinality;
 use crate::db::Column;
 use crate::db::Db;
@@ -8,7 +9,6 @@ use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SelectRow;
-use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
 use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
@@ -28,8 +28,6 @@ use crate::db::query::render::push_order_by;
 use crate::db::query::render::push_select_list;
 use crate::db::query::render::push_source;
 use crate::db::query::render::render_model;
-use crate::db::query::value::bind_join_key_array;
-use crate::db::query::value::bind_join_key_scalar;
 use crate::db::query::value::extract_join_key;
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -40,8 +38,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-const SQLITE_PARENT_KEY_SENTINEL: &str = "__DBKIT_PARENT_KEYS__";
 
 /// A planned child split-query `SELECT` with `None` for leading parent join-key params and `Some` for static params.
 pub struct PlannedChildSql {
@@ -55,104 +51,52 @@ pub struct PlannedChildSql {
 impl PlannedChildSql {
     /// Human-readable SQL with parent-key sentinel expanded for inspection.
     pub fn display_sql(&self) -> String {
-        if !self.dialect.is_sqlite() {
-            return self.sql.clone();
-        }
-        let replacement = if self.join_col_names.len() == 1 {
-            let mut ident = String::new();
-            push_identifier(&mut ident, self.join_col_names[0]);
-            format!("{ident} IN (<parent-keys>)")
-        } else {
-            let idents: Vec<String> = self
-                .join_col_names
-                .iter()
-                .map(|name| {
-                    let mut ident = String::new();
-                    push_identifier(&mut ident, name);
-                    ident
-                })
-                .collect();
-            format!("({}) IN (VALUES <parent-keys>)", idents.join(", "))
-        };
-        self.sql.replace(SQLITE_PARENT_KEY_SENTINEL, &replacement)
-    }
-
-    /// Binds the leading parent join-key arrays followed by static params (PostgreSQL).
-    pub(crate) fn bind_params(
-        &self,
-        key_batches: &[Vec<JoinKeyVal>],
-    ) -> Result<DbArguments, Error> {
-        let mut arguments = DbArguments::for_dialect(self.dialect);
-        for (idx, pg_type) in self.join_col_types.iter().enumerate() {
-            let col_keys: Vec<JoinKeyVal> = key_batches
-                .iter()
-                .filter_map(|tuple| tuple.get(idx).cloned())
-                .collect();
-            bind_join_key_array(pg_type, &col_keys, &mut arguments)?;
-        }
-        for param in self.params.iter().skip(self.join_col_types.len()) {
-            if let Some(value) = param {
-                value.bind(&mut arguments)?;
+        match self.dialect {
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                crate::db::postgres::plan::display_sql(&self.sql, &self.join_col_names)
+            }
+            #[cfg(feature = "sqlite")]
+            Dialect::Sqlite => {
+                crate::db::sqlite::plan::display_sql(&self.sql, &self.join_col_names)
             }
         }
-        Ok(arguments)
     }
 
-    /// Executes the planned child query against `db`, chunking SQLite `IN` / `VALUES` lists safely.
+    /// Executes the planned child query against `db`, delegating batching to the active backend.
     pub(crate) async fn execute_batches(
         &self,
-        db: &Db,
+        db: &impl Db,
         key_batches: &[Vec<JoinKeyVal>],
     ) -> Result<Vec<DbRow>, Error> {
         if key_batches.is_empty() {
             return Ok(Vec::new());
         }
-        if !self.dialect.is_sqlite() {
-            let arguments = self.bind_params(key_batches)?;
-            return Ok(db.fetch_all_raw(self.sql.clone(), arguments).await?);
-        }
-
-        let arity = self.join_col_names.len().max(1);
-        let chunk_size = (900 / arity).max(1);
-        let mut out = Vec::new();
-        for chunk in key_batches.chunks(chunk_size) {
-            let mut arguments = DbArguments::for_dialect(self.dialect);
-            let predicate = if arity == 1 {
-                let mut ident = String::new();
-                push_identifier(&mut ident, self.join_col_names[0]);
-                let placeholders = vec!["?"; chunk.len()].join(", ");
-                for tuple in chunk {
-                    bind_join_key_scalar(&tuple[0], &mut arguments)?;
-                }
-                format!("{ident} IN ({placeholders})")
-            } else {
-                let idents: Vec<String> = self
-                    .join_col_names
-                    .iter()
-                    .map(|name| {
-                        let mut ident = String::new();
-                        push_identifier(&mut ident, name);
-                        ident
-                    })
-                    .collect();
-                let tuple_ph = format!("({})", vec!["?"; arity].join(", "));
-                let values_list = vec![tuple_ph; chunk.len()].join(", ");
-                for tuple in chunk {
-                    for val in tuple {
-                        bind_join_key_scalar(val, &mut arguments)?;
-                    }
-                }
-                format!("({}) IN (VALUES {values_list})", idents.join(", "))
-            };
-            for param in self.params.iter().skip(self.join_col_types.len()) {
-                if let Some(value) = param {
-                    value.bind(&mut arguments)?;
-                }
+        match db.as_backend() {
+            #[cfg(feature = "postgres")]
+            crate::db::pool::BackendRef::Postgres(pg) => {
+                crate::db::postgres::plan::execute_batches(
+                    pg,
+                    &self.sql,
+                    &self.params,
+                    &self.join_col_types,
+                    key_batches,
+                )
+                .await
             }
-            let sql = self.sql.replace(SQLITE_PARENT_KEY_SENTINEL, &predicate);
-            out.extend(db.fetch_all_raw(sql, arguments).await?);
+            #[cfg(feature = "sqlite")]
+            crate::db::pool::BackendRef::Sqlite(sq) => {
+                crate::db::sqlite::plan::execute_batches(
+                    sq,
+                    &self.sql,
+                    &self.params,
+                    &self.join_col_names,
+                    self.join_col_types.len(),
+                    key_batches,
+                )
+                .await
+            }
         }
-        Ok(out)
     }
 }
 
@@ -182,7 +126,7 @@ impl fmt::Debug for PlannedChildQuery {
 }
 
 type PlanDecoder<T> =
-    Box<dyn FnOnce(Db, Vec<DbRow>) -> BoxFuture<'static, Result<Vec<T>, Error>> + Send>;
+    Box<dyn FnOnce(AnyDb, Vec<DbRow>) -> BoxFuture<'static, Result<Vec<T>, Error>> + Send>;
 
 /// A validated, SQL-rendered query plan inspectable before execution on a [`Db`].
 pub struct QueryPlan<T> {
@@ -227,10 +171,10 @@ impl<T> QueryPlan<T> {
     }
 
     /// Executes the planned root query and any split-query `include`s on `db`.
-    pub async fn execute(self, db: &Db) -> Result<Vec<T>, Error> {
+    pub async fn execute(self, db: &impl Db) -> Result<Vec<T>, Error> {
         let crate::db::query::Rendered { sql, arguments, .. } = self.rendered;
         let parent_rows = db.fetch_all_raw(sql, arguments).await?;
-        (self.decoder)(db.clone(), parent_rows).await
+        (self.decoder)(db.into_any(), parent_rows).await
     }
 }
 
@@ -357,19 +301,37 @@ pub fn render_child_batch_plan(
             };
 
             renderer.placeholders += 1;
-            let ph_off = if dialect.is_sqlite() {
-                "?".to_owned()
-            } else {
-                format!("${}", renderer.placeholders)
-            };
+            let mut ph_off = String::new();
+            match dialect {
+                #[cfg(feature = "postgres")]
+                Dialect::Postgres => {
+                    crate::db::postgres::render::push_placeholder(
+                        &mut ph_off,
+                        renderer.placeholders,
+                    );
+                }
+                #[cfg(feature = "sqlite")]
+                Dialect::Sqlite => {
+                    crate::db::sqlite::render::push_placeholder(&mut ph_off, renderer.placeholders);
+                }
+            }
             renderer.values.push(Arc::new(i64::from(eff_offset)));
 
             renderer.placeholders += 1;
-            let ph_end = if dialect.is_sqlite() {
-                "?".to_owned()
-            } else {
-                format!("${}", renderer.placeholders)
-            };
+            let mut ph_end = String::new();
+            match dialect {
+                #[cfg(feature = "postgres")]
+                Dialect::Postgres => {
+                    crate::db::postgres::render::push_placeholder(
+                        &mut ph_end,
+                        renderer.placeholders,
+                    );
+                }
+                #[cfg(feature = "sqlite")]
+                Dialect::Sqlite => {
+                    crate::db::sqlite::render::push_placeholder(&mut ph_end, renderer.placeholders);
+                }
+            }
             renderer
                 .values
                 .push(Arc::new(i64::from(eff_offset + eff_limit)));
@@ -416,32 +378,14 @@ fn render_parent_key_predicate(
         col_types.push(col.pg_type());
     }
 
-    if dialect.is_sqlite() {
-        return Ok((SQLITE_PARENT_KEY_SENTINEL.to_owned(), col_names, col_types));
-    }
-
-    if target_join_cols.len() == 1 {
-        let mut pred = String::new();
-        push_identifier(&mut pred, col_names[0]);
-        pred.push_str(" = ANY($1)");
-        return Ok((pred, col_names, col_types));
-    }
-
-    let mut target_idents = Vec::with_capacity(col_names.len());
-    let mut unnest_exprs = Vec::with_capacity(col_names.len());
-
-    for (idx, (&name, &pg_type)) in col_names.iter().zip(&col_types).enumerate() {
-        let mut ident = String::new();
-        push_identifier(&mut ident, name);
-        target_idents.push(ident);
-        unnest_exprs.push(format!("${}::{pg_type}[]", idx + 1));
-    }
-
-    let pred = format!(
-        "({}) IN (SELECT * FROM unnest({}))",
-        target_idents.join(", "),
-        unnest_exprs.join(", ")
-    );
+    let pred = match dialect {
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            crate::db::postgres::plan::parent_key_predicate(&col_names, &col_types)
+        }
+        #[cfg(feature = "sqlite")]
+        Dialect::Sqlite => crate::db::sqlite::plan::parent_key_predicate(&col_names, &col_types),
+    };
     Ok((pred, col_names, col_types))
 }
 
@@ -596,7 +540,7 @@ fn plan_includes_for_table(
 }
 
 fn load_includes_for_rows(
-    pool: Db,
+    pool: AnyDb,
     graph: QueryGraph,
     limits: QueryLimits,
     depth: usize,

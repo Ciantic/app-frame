@@ -1,7 +1,9 @@
 use appframe::api::HeaderName;
 use appframe::api::Request;
 use appframe::api::StatusCode;
+use appframe::db::AnyDb;
 use appframe::db::Db;
+use appframe::db::SqliteDb;
 use appframe::http::CompiledRouter;
 use http_custom_permissions::models::BuildingId;
 use http_custom_permissions::models::EstateId;
@@ -29,14 +31,14 @@ fn id(value: u128) -> Uuid {
 }
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, Fixture) {
-    setup_with(Db::from(PgtestServer::start().await.database().await)).await
+    setup_with(AnyDb::from(PgtestServer::start().await.database().await)).await
 }
 
 async fn setup_sqlite() -> (CompiledRouter<AppState>, AppState, Fixture) {
-    setup_with(Db::connect_sqlite_memory().await.unwrap()).await
+    setup_with(SqliteDb::connect_memory().await.unwrap().into()).await
 }
 
-async fn setup_with(db: Db) -> (CompiledRouter<AppState>, AppState, Fixture) {
+async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) {
     SCHEMA.apply(&db).await.unwrap();
 
     let fixture = Fixture {

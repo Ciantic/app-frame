@@ -145,7 +145,7 @@ fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
     }
 
     let mut definition = format!("    {} {sqlite_type}", identifier(column.name));
-    if crate::db::query::value::is_sqlite_decimal(column.sqlite_type) {
+    if super::is_sqlite_decimal(column.sqlite_type) {
         definition.push_str(" collate appframe_decimal");
     }
     if let Some(expression) = column.generated {

@@ -3,6 +3,7 @@ use crate::db::DbArguments;
 use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::SQLITE_NOW_EXPR;
+use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
 use crate::db::merge::MergeStep;
@@ -182,14 +183,15 @@ pub(crate) fn plan_entry<P: MergeRow>(
 }
 
 pub(crate) async fn execute<P, R>(
-    db: &Db,
+    db: &SqliteDb,
     meta: &'static TableMeta,
     entries: &[P],
     returning_cols: &[&str],
-    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error>,
+    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error> + Send,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
     P: MergeRow,
+    R: Send,
 {
     let id_cols = P::identity_columns();
     let dialect = db.dialect();

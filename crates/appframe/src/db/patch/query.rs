@@ -10,9 +10,6 @@ use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
-#[cfg(feature = "sqlite")]
-use crate::db::codec::SQLITE_NOW_EXPR;
-use crate::db::query::render::push_identifier;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt;
@@ -42,7 +39,7 @@ pub struct PatchColumnSpec {
 }
 
 /// The update contract of a patch from `#[derive(DbPatch)]`.
-pub trait PatchRow: crate::db::WriteGuardRow + Sized {
+pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -197,34 +194,29 @@ impl<P: PatchRow> PatchQuery<P> {
             )?]),
             #[cfg(feature = "sqlite")]
             Dialect::Sqlite => {
-                let meta = table_meta::<P>()?;
-                check_batch_preconditions(&self.entries, self.limits)?;
-                self.entries
-                    .iter()
-                    .map(|entry| render_single_entry(meta, entry, returning, dialect))
-                    .collect()
+                crate::db::sqlite::patch::plan(&self.entries, returning, self.limits)
             }
         }
     }
 
     /// Executes the patch batch in one transaction and returns `P::Result` in input order.
-    pub async fn execute(self, db: &Db) -> Result<Vec<P::Result>, PatchError> {
+    pub async fn execute(self, db: &impl Db) -> Result<Vec<P::Result>, PatchError> {
         let meta = table_meta::<P>()?;
         let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::patch::execute(db, meta, &self.entries, &returning, |row| {
+                crate::db::sqlite::patch::execute(sq, meta, &self.entries, &returning, |row| {
                     P::Result::from_db_row(row)
                 })
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered =
                     crate::db::postgres::patch::render(&self.entries, &returning, self.limits)?;
                 let expected_keys: Vec<String> = self
@@ -233,7 +225,7 @@ impl<P: PatchRow> PatchQuery<P> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::patch::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -250,7 +242,7 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes a single-row patch and returns its `P::Result`.
-    pub async fn execute_one(self, db: &Db) -> Result<P::Result, PatchError> {
+    pub async fn execute_one(self, db: &impl Db) -> Result<P::Result, PatchError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -258,23 +250,23 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes the patch batch and returns full `P::Model` rows in input order.
-    pub async fn execute_returning(self, db: &Db) -> Result<Vec<P::Model>, PatchError>
+    pub async fn execute_returning(self, db: &impl Db) -> Result<Vec<P::Model>, PatchError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        match db.dialect() {
+        match db.as_backend() {
             #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
+            crate::db::pool::BackendRef::Sqlite(sq) => {
                 check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::patch::execute(db, meta, &self.entries, &returning, |row| {
+                crate::db::sqlite::patch::execute(sq, meta, &self.entries, &returning, |row| {
                     P::Model::from_db_row(row)
                 })
                 .await
             }
             #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
+            crate::db::pool::BackendRef::Postgres(pg) => {
                 let rendered =
                     crate::db::postgres::patch::render(&self.entries, &returning, self.limits)?;
                 let expected_keys: Vec<String> = self
@@ -283,7 +275,7 @@ impl<P: PatchRow> PatchQuery<P> {
                     .map(|e| key_string(&e.extract_key()))
                     .collect();
                 crate::db::postgres::patch::execute(
-                    db,
+                    pg,
                     meta,
                     &self.entries,
                     rendered,
@@ -300,7 +292,7 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes a single-row patch and returns the full updated `P::Model` row.
-    pub async fn execute_one_returning(self, db: &Db) -> Result<P::Model, PatchError>
+    pub async fn execute_one_returning(self, db: &impl Db) -> Result<P::Model, PatchError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {
@@ -357,160 +349,6 @@ pub fn check_batch_preconditions<P: PatchRow>(
     }
 
     Ok(())
-}
-
-pub(crate) fn render_single_entry<P: PatchRow>(
-    meta: &TableMeta,
-    entry: &P,
-    returning_cols: &[&str],
-    dialect: Dialect,
-) -> Result<RenderedPatch, PatchError> {
-    let id_cols = P::identity_columns();
-    let patch_cols = P::patch_columns();
-    let presences = entry.cell_presences();
-    if presences.len() != patch_cols.len() {
-        return Err(PatchError::SqlError(format!(
-            "encoded patch length {} does not match patch column count {}",
-            presences.len(),
-            patch_cols.len()
-        )));
-    }
-
-    let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(dialect);
-    let mut values = Vec::new();
-    let mut placeholders = 0usize;
-    let sqlite = dialect.is_sqlite();
-
-    sql.push_str("UPDATE ");
-    push_identifier(&mut sql, meta.table);
-    sql.push_str(" SET ");
-
-    let mut first_set = true;
-    for (col_idx, spec) in patch_cols.iter().enumerate() {
-        if presences[col_idx] {
-            if !first_set {
-                sql.push_str(", ");
-            }
-            first_set = false;
-            push_identifier(&mut sql, spec.name);
-            sql.push_str(" = ");
-            if entry.bind_single_cell(col_idx, &mut arguments, &mut values)? {
-                placeholders += 1;
-                if sqlite {
-                    sql.push('?');
-                } else {
-                    sql.push('$');
-                    sql.push_str(&placeholders.to_string());
-                }
-            } else {
-                sql.push_str("NULL");
-            }
-        } else if spec.is_updated_at {
-            if !first_set {
-                sql.push_str(", ");
-            }
-            first_set = false;
-            push_identifier(&mut sql, spec.name);
-            sql.push_str(" = ");
-            let expression = match dialect {
-                #[cfg(feature = "postgres")]
-                Dialect::Postgres => spec.updated_at_default_sql.unwrap_or("now()"),
-                #[cfg(feature = "sqlite")]
-                Dialect::Sqlite => meta
-                    .columns
-                    .iter()
-                    .find(|c| c.name == spec.name)
-                    .and_then(|column| column.sqlite_default)
-                    .unwrap_or(SQLITE_NOW_EXPR),
-            };
-            sql.push_str(expression);
-        }
-    }
-
-    if let Some(version_col) = meta.version {
-        if !first_set {
-            sql.push_str(", ");
-        }
-        push_identifier(&mut sql, version_col);
-        sql.push_str(" = ");
-        push_identifier(&mut sql, version_col);
-        sql.push_str(" + 1");
-    }
-
-    sql.push_str(" WHERE ");
-    let before_id = values.len();
-    entry.bind_single_identity(&mut arguments, &mut values)?;
-    let bound_ids = values.len() - before_id;
-    if bound_ids != id_cols.len() {
-        return Err(PatchError::KeyColumns {
-            expected: id_cols.len(),
-            actual: bound_ids,
-        });
-    }
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
-        if idx > 0 {
-            sql.push_str(" AND ");
-        }
-        placeholders += 1;
-        push_identifier(&mut sql, col);
-        if sqlite {
-            sql.push_str(" = ?");
-        } else {
-            sql.push_str(" = $");
-            sql.push_str(&placeholders.to_string());
-        }
-    }
-
-    let wg_cols = P::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
-        if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
-            placeholders += 1;
-            sql.push_str(" AND ");
-            push_identifier(&mut sql, col);
-            if sqlite {
-                sql.push_str(" = ?");
-            } else {
-                sql.push_str(" = $");
-                sql.push_str(&placeholders.to_string());
-            }
-        }
-    }
-
-    if let Some(version_col) = meta.version {
-        if !entry.bind_single_version(&mut arguments, &mut values)? {
-            return Err(PatchError::VersionColumns);
-        }
-        placeholders += 1;
-        sql.push_str(" AND ");
-        push_identifier(&mut sql, version_col);
-        if sqlite {
-            sql.push_str(" = ?");
-        } else {
-            sql.push_str(" = $");
-            sql.push_str(&placeholders.to_string());
-        }
-    }
-
-    if !sqlite && placeholders > 65535 {
-        return Err(PatchError::SqlError(
-            "patch exceeds PostgreSQL 65535 bind-parameter limit".to_owned(),
-        ));
-    }
-
-    sql.push_str(" RETURNING ");
-    for (idx, col) in returning_cols.iter().enumerate() {
-        if idx > 0 {
-            sql.push_str(", ");
-        }
-        push_identifier(&mut sql, col);
-    }
-
-    Ok(RenderedPatch {
-        sql,
-        arguments,
-        values,
-    })
 }
 
 /// Everything a patch batch can be rejected for.

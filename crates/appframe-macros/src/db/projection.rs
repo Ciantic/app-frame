@@ -248,7 +248,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn load_rows(
-                pool: ::appframe::db::Db,
+                pool: ::appframe::db::AnyDb,
                 limits: ::appframe::db::QueryLimits,
                 depth: usize,
                 parent_rows: ::std::vec::Vec<::appframe::db::DbRow>,

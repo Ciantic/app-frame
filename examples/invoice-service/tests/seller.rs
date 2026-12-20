@@ -1,5 +1,7 @@
 use appframe::db::Db;
 use appframe::db::InsertError;
+use appframe::db::PgDb;
+use appframe::db::SqliteDb;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceInsert;
 use invoice_service::db::models::seller::Seller;
@@ -11,20 +13,20 @@ use pgtest_server::PgtestServer;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
-async fn database_with(db: Db) -> Db {
+async fn database_with<D: Db>(db: D) -> D {
     SCHEMA.apply(&db).await.unwrap();
     db
 }
 
-async fn database() -> Db {
-    database_with(Db::from(PgtestServer::start().await.database().await)).await
+async fn database() -> PgDb {
+    database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
-async fn sqlite_database() -> Db {
-    database_with(Db::connect_sqlite_memory().await.unwrap()).await
+async fn sqlite_database() -> SqliteDb {
+    database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn ensure_tenant(db: &Db, id: TenantId) {
+async fn ensure_tenant(db: &impl Db, id: TenantId) {
     let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
@@ -36,7 +38,7 @@ async fn ensure_tenant(db: &Db, id: TenantId) {
     db.execute_with(sql.to_owned(), args).await.unwrap();
 }
 
-async fn check_seller_defaults(db: Db) {
+async fn check_seller_defaults(db: impl Db) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 
@@ -65,7 +67,7 @@ async fn check_seller_defaults(db: Db) {
     assert!(seller.created_at <= chrono::Utc::now());
 }
 
-async fn check_cross_tenant_seller_fk(db: Db) {
+async fn check_cross_tenant_seller_fk(db: impl Db) {
     let tenant_a = TenantId(Uuid::from_u128(60));
     let tenant_b = TenantId(Uuid::from_u128(61));
     ensure_tenant(&db, tenant_a).await;

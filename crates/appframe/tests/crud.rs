@@ -22,6 +22,8 @@ use appframe::crud::public_insert_route;
 use appframe::crud::public_merge_route;
 use appframe::crud::public_query_route;
 use appframe::crud::query_route;
+use appframe::db::AnyDb;
+use appframe::db::Db;
 use appframe::db::DbDelete;
 use appframe::db::DbInsert;
 use appframe::db::DbMerge;
@@ -35,7 +37,7 @@ use appframe::db::Patchable;
 use appframe::db::QueryGraph;
 use appframe::http::CompiledRouter;
 use appframe::state::Auth;
-use appframe::state::SetState;
+use appframe::state::HasDb;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
 #[cfg(feature = "postgres")]
@@ -114,8 +116,9 @@ pub struct Widget {
 }
 
 #[derive(Clone, Stateful)]
-struct TestState {
-    db: appframe::db::Db,
+struct TestState<D: Db = AnyDb> {
+    #[state(db)]
+    db: D,
 }
 
 #[derive(Clone)]
@@ -227,12 +230,12 @@ impl<S: Sync> DeleteAuthorizer<S, Widget> for TestSession {
 #[derive(Clone, Copy)]
 struct HeaderAuth;
 
-impl Authenticator<TestState> for HeaderAuth {
+impl<D: Db> Authenticator<TestState<D>> for HeaderAuth {
     type Session = TestSession;
 
     fn authenticate<'a>(
         &'a self,
-        _state: &'a TestState,
+        _state: &'a TestState<D>,
         req: &'a Request,
     ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
         Box::pin(async move {
@@ -245,12 +248,12 @@ impl Authenticator<TestState> for HeaderAuth {
     }
 }
 
-fn state() -> TestState {
+fn state() -> TestState<AnyDb> {
     TestState {
         #[cfg(not(feature = "postgres"))]
-        db: appframe::db::Db::from(sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap()),
+        db: AnyDb::from(sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap()),
         #[cfg(feature = "postgres")]
-        db: appframe::db::Db::from(
+        db: AnyDb::from(
             sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/none")
                 .unwrap(),
@@ -342,7 +345,7 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
     assert_eq!(method_not_allowed.status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
-async fn widget_database(db: appframe::db::Db) -> appframe::db::Db {
+async fn widget_database<D: Db>(db: D) -> D {
     use appframe::db::Model;
     let tables = [Widget::meta().into_table()];
     let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
@@ -353,13 +356,13 @@ async fn widget_database(db: appframe::db::Db) -> appframe::db::Db {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
-    let db = widget_database(appframe::db::Db::from(
+    let db = widget_database(appframe::db::PgDb::from(
         PgtestServer::start().await.database().await,
     ))
     .await;
 
     let state = TestState { db };
-    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState<appframe::db::PgDb>>>::new()
         .add_route(query_route::<Widget>("/widgets"))
         .add_route(insert_route::<Widget>("/widgets"))
         .add_route(patch_route::<Widget>("/widgets"))
@@ -476,7 +479,7 @@ async fn live_crud_routes_handle_merge_patch_delete_and_conflicts() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
-    let db = widget_database(appframe::db::Db::from(
+    let db = widget_database(appframe::db::PgDb::from(
         PgtestServer::start().await.database().await,
     ))
     .await;
@@ -486,15 +489,13 @@ async fn multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_multi_endpoint_dispatch_shares_outer_transaction_via_set_state() {
-    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
+    let db = widget_database(appframe::db::SqliteDb::connect_memory().await.unwrap()).await;
     check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(db).await;
 }
 
-async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(
-    db: appframe::db::Db,
-) {
+async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state<D: Db>(db: D) {
     let base_state = TestState { db: db.clone() };
-    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState<D>>>::new()
         .add_route(query_route::<Widget>("/widgets"))
         .add_route(insert_route::<Widget>("/widgets"))
         .with_middleware(authenticate(HeaderAuth));
@@ -507,7 +508,7 @@ async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(
         .transaction(|tx| {
             let router = &router;
             let mut tx_state = base_state.clone();
-            SetState::<appframe::db::Db, _>::set_state(&mut tx_state, tx);
+            HasDb::set_db(&mut tx_state, tx);
             async move {
                 let insert_res = router
                     .call(
@@ -561,12 +562,12 @@ struct PlainActor {
 #[derive(Clone, Copy)]
 struct PlainActorAuth;
 
-impl Authenticator<TestState> for PlainActorAuth {
+impl<D: Db> Authenticator<TestState<D>> for PlainActorAuth {
     type Session = PlainActor;
 
     fn authenticate<'a>(
         &'a self,
-        _state: &'a TestState,
+        _state: &'a TestState<D>,
         req: &'a Request,
     ) -> BoxFuture<'a, Result<Self::Session, ApiError>> {
         Box::pin(async move {
@@ -581,12 +582,12 @@ impl Authenticator<TestState> for PlainActorAuth {
     }
 }
 
-type PlainActorState = WithCtx<Auth<PlainActor>, TestState>;
+type PlainActorState<D = AnyDb> = WithCtx<Auth<PlainActor>, TestState<D>>;
 
-impl QueryAuthorizer<PlainActorState, Widget> for PlainActor {
+impl<D: Db> QueryAuthorizer<PlainActorState<D>, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a PlainActorState,
+        _state: &'a PlainActorState<D>,
         _ctx: QueryAuthContext<'a, Widget>,
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async { Err(ApiError::Forbidden) })
@@ -597,10 +598,10 @@ impl QueryAuthorizer<PlainActorState, Widget> for PlainActor {
     }
 }
 
-impl InsertAuthorizer<PlainActorState, Widget> for PlainActor {
+impl<D: Db> InsertAuthorizer<PlainActorState<D>, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a PlainActorState,
+        _state: &'a PlainActorState<D>,
         _entries: &'a [<Widget as Insertable>::Insert],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async { Err(ApiError::Forbidden) })
@@ -611,10 +612,10 @@ impl InsertAuthorizer<PlainActorState, Widget> for PlainActor {
     }
 }
 
-impl PatchAuthorizer<PlainActorState, Widget> for PlainActor {
+impl<D: Db> PatchAuthorizer<PlainActorState<D>, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a PlainActorState,
+        _state: &'a PlainActorState<D>,
         _entries: &'a [<Widget as Patchable>::Patch],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async { Err(ApiError::Forbidden) })
@@ -625,10 +626,10 @@ impl PatchAuthorizer<PlainActorState, Widget> for PlainActor {
     }
 }
 
-impl MergeAuthorizer<PlainActorState, Widget> for PlainActor {
+impl<D: Db> MergeAuthorizer<PlainActorState<D>, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a PlainActorState,
+        _state: &'a PlainActorState<D>,
         _entries: &'a [<Widget as Mergeable>::Merge],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async { Err(ApiError::Forbidden) })
@@ -639,10 +640,10 @@ impl MergeAuthorizer<PlainActorState, Widget> for PlainActor {
     }
 }
 
-impl DeleteAuthorizer<PlainActorState, Widget> for PlainActor {
+impl<D: Db> DeleteAuthorizer<PlainActorState<D>, Widget> for PlainActor {
     fn authorize<'a>(
         &'a self,
-        _state: &'a PlainActorState,
+        _state: &'a PlainActorState<D>,
         _entries: &'a [<Widget as Deletable>::DeleteKey],
     ) -> BoxFuture<'a, ApiResult<()>> {
         Box::pin(async { Err(ApiError::Forbidden) })
@@ -686,7 +687,7 @@ fn custom_authorizers_work_without_has_session_and_control_route_meta() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait() {
-    let db = widget_database(appframe::db::Db::from(
+    let db = widget_database(appframe::db::PgDb::from(
         PgtestServer::start().await.database().await,
     ))
     .await;
@@ -696,21 +697,21 @@ async fn query_authorize_closure_can_scope_queries_and_run_without_session_trait
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_query_authorize_closure_can_scope_queries_and_run_without_session_trait() {
-    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
+    let db = widget_database(appframe::db::SqliteDb::connect_memory().await.unwrap()).await;
     check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(db).await;
 }
 
-async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(
-    db: appframe::db::Db,
+async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait<D: Db>(
+    db: D,
 ) {
     let state = TestState { db };
     let tenant_a = Uuid::from_u128(10);
     let tenant_b = Uuid::from_u128(20);
 
-    let router = Router::<PlainActorState>::new()
+    let router = Router::<PlainActorState<D>>::new()
         .add_route(public_insert_route::<Widget>("/widgets"))
         .add_route(public_merge_route::<Widget>("/widgets").authorize(
-            |_state: &PlainActorState, entries| {
+            |_state: &PlainActorState<D>, entries| {
                 let deny = entries.iter().any(|e| e.name == "blocked");
                 async move {
                     if deny {
@@ -722,7 +723,7 @@ async fn check_query_authorize_closure_can_scope_queries_and_run_without_session
             },
         ))
         .add_route(public_query_route::<Widget>("/widgets").authorize(
-            |state: &PlainActorState, query| {
+            |state: &PlainActorState<D>, query| {
                 query.push_filter(Widget::columns().tenant_id.eq(state.ctx.0.tenant));
                 async { Ok(()) }
             },
@@ -778,10 +779,10 @@ async fn check_query_authorize_closure_can_scope_queries_and_run_without_session
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_live_crud_routes_handle_merge_patch_delete_and_conflicts() {
-    let db = widget_database(appframe::db::Db::connect_sqlite_memory().await.unwrap()).await;
+    let db = widget_database(appframe::db::SqliteDb::connect_memory().await.unwrap()).await;
 
     let state = TestState { db };
-    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState>>::new()
+    let raw_router = Router::<WithCtx<Auth<TestSession>, TestState<appframe::db::SqliteDb>>>::new()
         .add_route(query_route::<Widget>("/widgets"))
         .add_route(insert_route::<Widget>("/widgets"))
         .add_route(patch_route::<Widget>("/widgets"))
