@@ -297,7 +297,9 @@ async fn sqlite_query_plan_with_includes_runs_inside_transaction_and_rolls_back(
 }
 
 async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(
-    db: impl InsertExecutor<DbParentInsert> + InsertExecutor<DbChildInsert>,
+    db: impl InsertExecutor<DbParentInsert>
+    + InsertExecutor<DbChildInsert>
+    + appframe::db::QueryExecutor,
 ) {
     let parent_id = Uuid::from_u128(10);
     let child_id = Uuid::from_u128(11);

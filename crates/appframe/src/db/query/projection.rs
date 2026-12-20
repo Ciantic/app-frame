@@ -3,8 +3,8 @@
 use crate::db::AnyDb;
 use crate::db::Cardinality;
 use crate::db::HasDialect;
+use crate::db::QueryDialect;
 use crate::db::Queryable;
-use crate::db::SqlDialect;
 use crate::db::codec::DbRow;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
@@ -30,7 +30,7 @@ pub trait QueryProjection<M: Queryable>: Sized + Send + 'static {
     fn extra_join_cols() -> &'static [&'static str];
     fn relation_names() -> &'static [&'static str];
 
-    fn plan_includes<D: SqlDialect + ?Sized>(
+    fn plan_includes<D: QueryDialect + ?Sized>(
         dialect: &D,
         limits: &QueryLimits,
         depth: usize,
@@ -135,7 +135,7 @@ pub fn plan_projection_relation<
     Src: Queryable,
     Dst: Queryable,
     ChildDto: QueryProjection<Dst>,
-    D: SqlDialect + ?Sized,
+    D: QueryDialect + ?Sized,
 >(
     dialect: &D,
     limits: &QueryLimits,
@@ -364,7 +364,7 @@ pub async fn load_projection_many<
 pub(crate) fn plan_into<M: Queryable, Dto: QueryProjection<M>>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<QueryPlan<Dto>, Error> {
     if query.raw.select.is_some() {
         return Err(Error::UnsupportedQueryOp {

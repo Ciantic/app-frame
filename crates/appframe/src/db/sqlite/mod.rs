@@ -34,6 +34,7 @@ use crate::db::PatchError;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
+use crate::db::QueryDialect;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
 use crate::db::Rendered;
@@ -75,6 +76,16 @@ impl SqlDialect for Sqlite {
         "?".to_owned()
     }
 
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        ddl::generate_body(owned, known)
+    }
+}
+
+impl QueryDialect for Sqlite {
     fn render_select(
         &self,
         meta: Meta,
@@ -113,14 +124,6 @@ impl SqlDialect for Sqlite {
             extra_select,
             limits,
         )
-    }
-
-    fn generate_ddl_body(
-        &self,
-        owned: &[TableMeta],
-        known: &[TableMeta],
-    ) -> Result<String, Vec<String>> {
-        ddl::generate_body(owned, known)
     }
 }
 

@@ -60,7 +60,7 @@ async fn ensure_tenant(db: &impl Db, id: TenantId) {
     db.execute_with(sql, args).await.unwrap();
 }
 
-async fn invoice(db: &impl Db, id: InvoiceId) -> Invoice {
+async fn invoice(db: &impl appframe::db::QueryExecutor, id: InvoiceId) -> Invoice {
     Invoice::query()
         .filters([Invoice::columns().id.eq(id)])
         .fetch_one(db)
@@ -68,7 +68,7 @@ async fn invoice(db: &impl Db, id: InvoiceId) -> Invoice {
         .unwrap()
 }
 
-async fn invoice_row(db: &impl Db, id: InvoiceRowId) -> InvoiceRow {
+async fn invoice_row(db: &impl appframe::db::QueryExecutor, id: InvoiceRowId) -> InvoiceRow {
     InvoiceRow::query()
         .filters([InvoiceRow::columns().id.eq(id)])
         .fetch_one(db)
@@ -81,7 +81,8 @@ async fn check_computed_amounts(
     + InsertExecutor<InvoiceRowInsert>
     + PatchExecutor<InvoiceRowPatch>
     + PatchExecutor<InvoicePatch>
-    + DeleteExecutor<InvoiceRowDelete>,
+    + DeleteExecutor<InvoiceRowDelete>
+    + appframe::db::QueryExecutor,
 ) {
     let tenant = TenantId(Uuid::from_u128(10));
     ensure_tenant(&db, tenant).await;
@@ -173,7 +174,8 @@ async fn check_computed_amounts(
 async fn check_cascade_delete(
     db: impl InsertExecutor<InvoiceInsert>
     + InsertExecutor<InvoiceRowInsert>
-    + DeleteExecutor<InvoiceDelete>,
+    + DeleteExecutor<InvoiceDelete>
+    + appframe::db::QueryExecutor,
 ) {
     let tenant = TenantId(Uuid::from_u128(20));
     ensure_tenant(&db, tenant).await;

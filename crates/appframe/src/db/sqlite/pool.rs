@@ -4,6 +4,7 @@ use crate::db::AnyDb;
 use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
 use crate::db::PlannedChildSql;
+use crate::db::QueryExecutor;
 use crate::db::Sqlite;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
@@ -172,20 +173,22 @@ impl Db for SqliteDb {
         .await
     }
 
-    async fn execute_child_batches(
-        &self,
-        planned: &PlannedChildSql,
-        key_batches: &[Vec<JoinKeyVal>],
-    ) -> Result<Vec<DbRow>, query::Error> {
-        super::plan::execute_batches(self, planned, key_batches).await
-    }
-
     async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
         super::schema::check_db(self, models).await
     }
 
     fn into_any(&self) -> AnyDb {
         AnyDb::Sqlite(self.clone())
+    }
+}
+
+impl QueryExecutor for SqliteDb {
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
+        super::plan::execute_batches(self, planned, key_batches).await
     }
 }
 

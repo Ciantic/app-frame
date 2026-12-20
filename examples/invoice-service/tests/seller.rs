@@ -45,7 +45,9 @@ async fn ensure_tenant(db: &impl Db, id: TenantId) {
     db.execute_with(sql, args).await.unwrap();
 }
 
-async fn check_seller_defaults(db: impl InsertExecutor<SellerInsert>) {
+async fn check_seller_defaults(
+    db: impl InsertExecutor<SellerInsert> + appframe::db::QueryExecutor,
+) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 

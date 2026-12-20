@@ -496,7 +496,7 @@ async fn sqlite_multi_endpoint_dispatch_shares_outer_transaction_via_set_state()
 }
 
 async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state<
-    D: Db + InsertExecutor<WidgetInsert>,
+    D: InsertExecutor<WidgetInsert> + appframe::db::QueryExecutor,
 >(
     db: D,
 ) {
@@ -708,7 +708,7 @@ async fn sqlite_query_authorize_closure_can_scope_queries_and_run_without_sessio
 }
 
 async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait<
-    D: InsertExecutor<WidgetInsert> + MergeExecutor<WidgetMerge>,
+    D: InsertExecutor<WidgetInsert> + MergeExecutor<WidgetMerge> + appframe::db::QueryExecutor,
 >(
     db: D,
 ) {

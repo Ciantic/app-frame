@@ -5,6 +5,7 @@ use appframe::api::ApiError;
 use appframe::api::Authenticator;
 use appframe::api::BoxFuture;
 use appframe::api::Request;
+use appframe::db::QueryExecutor;
 use appframe::state::HasDb;
 use chrono::Utc;
 use http::header;
@@ -20,7 +21,11 @@ pub type CurrentSession = TenantUserAuth<UserSession>;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SessionAuthenticator;
 
-impl<S: HasDb + Sync> Authenticator<S> for SessionAuthenticator {
+impl<S> Authenticator<S> for SessionAuthenticator
+where
+    S: HasDb + Sync,
+    S::Db: QueryExecutor,
+{
     type Session = CurrentSession;
 
     fn authenticate<'a>(

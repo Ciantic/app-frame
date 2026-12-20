@@ -51,7 +51,7 @@ async fn ensure_tenant(db: &impl Db, id: TenantId) {
     db.execute_with(sql, args).await.unwrap();
 }
 
-async fn customer(db: &impl Db, id: CustomerId) -> Customer {
+async fn customer(db: &impl appframe::db::QueryExecutor, id: CustomerId) -> Customer {
     Customer::query()
         .filters([Customer::columns().id.eq(id)])
         .fetch_one(db)
@@ -59,7 +59,9 @@ async fn customer(db: &impl Db, id: CustomerId) -> Customer {
         .unwrap()
 }
 
-async fn check_customer_defaults(db: impl InsertExecutor<CustomerInsert>) {
+async fn check_customer_defaults(
+    db: impl InsertExecutor<CustomerInsert> + appframe::db::QueryExecutor,
+) {
     let tenant = TenantId(Uuid::from_u128(30));
     ensure_tenant(&db, tenant).await;
 
@@ -91,7 +93,9 @@ async fn check_customer_defaults(db: impl InsertExecutor<CustomerInsert>) {
 }
 
 async fn check_cross_tenant_customer_fk(
-    db: impl InsertExecutor<CustomerInsert> + InsertExecutor<InvoiceInsert>,
+    db: impl InsertExecutor<CustomerInsert>
+    + InsertExecutor<InvoiceInsert>
+    + appframe::db::QueryExecutor,
 ) {
     let tenant_a = TenantId(Uuid::from_u128(40));
     let tenant_b = TenantId(Uuid::from_u128(41));

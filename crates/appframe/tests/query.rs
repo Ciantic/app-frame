@@ -124,12 +124,12 @@ fn vip() -> VipOrderColumns {
 }
 
 #[cfg(feature = "postgres")]
-fn test_dialect() -> impl appframe::db::SqlDialect {
+fn test_dialect() -> impl appframe::db::SqlDialect + appframe::db::QueryDialect {
     appframe::db::Postgres
 }
 
 #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-fn test_dialect() -> impl appframe::db::SqlDialect {
+fn test_dialect() -> impl appframe::db::SqlDialect + appframe::db::QueryDialect {
     appframe::db::Sqlite
 }
 

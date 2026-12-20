@@ -3,7 +3,6 @@
 use crate::api::ApiError;
 use crate::api::ApiResult;
 use crate::db::Combinator;
-use crate::db::Db;
 use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
@@ -19,6 +18,7 @@ use crate::db::PatchExecutor;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::Query;
+use crate::db::QueryExecutor;
 use crate::db::QueryGraph;
 use crate::db::QueryLimits;
 use crate::db::Queryable;
@@ -126,7 +126,7 @@ pub fn parse_query_with_graph<M: Queryable>(
     Ok(query)
 }
 
-pub async fn query<M>(db: &impl Db, query: Query<M>) -> ApiResult<Vec<M>>
+pub async fn query<M>(db: &impl QueryExecutor, query: Query<M>) -> ApiResult<Vec<M>>
 where
     M: Queryable + Serialize + Send + Unpin + crate::db::FromDbRow,
 {
@@ -136,7 +136,7 @@ where
 }
 
 pub async fn query_projections<M>(
-    db: &impl Db,
+    db: &impl QueryExecutor,
     query: Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,

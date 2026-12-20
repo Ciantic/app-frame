@@ -41,6 +41,7 @@ use crate::db::PatchDialect;
 use crate::db::PatchError;
 use crate::db::PatchLimits;
 use crate::db::PlannedChildSql;
+use crate::db::QueryDialect;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
 use crate::db::Rendered;
@@ -78,6 +79,16 @@ impl SqlDialect for Postgres {
         format!("${index}")
     }
 
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        ddl::generate_body(owned, known)
+    }
+}
+
+impl QueryDialect for Postgres {
     fn render_select(
         &self,
         meta: Meta,
@@ -116,14 +127,6 @@ impl SqlDialect for Postgres {
             extra_select,
             limits,
         )
-    }
-
-    fn generate_ddl_body(
-        &self,
-        owned: &[TableMeta],
-        known: &[TableMeta],
-    ) -> Result<String, Vec<String>> {
-        ddl::generate_body(owned, known)
     }
 }
 

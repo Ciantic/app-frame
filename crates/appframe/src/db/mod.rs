@@ -27,6 +27,7 @@ mod sqlite_defaults;
 
 pub use crate::schema::FilterOperator;
 pub use any::AnyDb;
+pub use any::AnyDialect;
 pub use appframe_macros::DbCodec;
 pub use appframe_macros::DbDelete;
 pub use appframe_macros::DbInsert;
@@ -139,6 +140,8 @@ pub use query::OrderTerm;
 pub use query::PlannedChildQuery;
 pub use query::PlannedChildSql;
 pub use query::Query;
+pub use query::QueryDialect;
+pub use query::QueryExecutor;
 pub use query::QueryGraph;
 pub use query::QueryLimits;
 pub use query::QueryPlan;

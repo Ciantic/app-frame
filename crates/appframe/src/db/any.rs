@@ -3,6 +3,8 @@ use crate::db::DeleteError;
 use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
+use crate::db::DialectSql;
+use crate::db::ErasedColumn;
 use crate::db::FromDbRow;
 use crate::db::HasDialect;
 use crate::db::InsertError;
@@ -15,11 +17,17 @@ use crate::db::MergeExecutor;
 use crate::db::MergeLimits;
 use crate::db::MergeOutcome;
 use crate::db::MergeRow;
+use crate::db::Meta;
 use crate::db::PatchError;
 use crate::db::PatchExecutor;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
+use crate::db::QueryDialect;
+use crate::db::QueryExecutor;
+use crate::db::QueryLimits;
+use crate::db::RawQuery;
+use crate::db::Rendered;
 use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
@@ -27,7 +35,11 @@ use crate::db::codec::DbRow;
 use crate::db::pool::sealed;
 #[cfg(feature = "postgres")]
 use crate::db::postgres::PgDb;
+#[cfg(feature = "postgres")]
+use crate::db::postgres::Postgres;
 use crate::db::query;
+#[cfg(feature = "sqlite")]
+use crate::db::sqlite::Sqlite;
 #[cfg(feature = "sqlite")]
 use crate::db::sqlite::SqliteDb;
 #[cfg(feature = "postgres")]
@@ -124,17 +136,158 @@ impl From<SqlitePool> for AnyDb {
     }
 }
 
+/// Runtime-selected SQL dialect wrapping any compiled backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnyDialect {
+    #[cfg(feature = "postgres")]
+    Pg(Postgres),
+    #[cfg(feature = "sqlite")]
+    Sqlite(Sqlite),
+}
+
+#[cfg(feature = "postgres")]
+const ANY_PG_DIALECT: AnyDialect = AnyDialect::Pg(Postgres);
+#[cfg(feature = "sqlite")]
+const ANY_SQLITE_DIALECT: AnyDialect = AnyDialect::Sqlite(Sqlite);
+
+impl SqlDialect for AnyDialect {
+    fn name(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.name(),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.name(),
+        }
+    }
+
+    fn arguments(&self) -> DbArguments {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.arguments(),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.arguments(),
+        }
+    }
+
+    fn sql(&self, pair: DialectSql) -> &'static str {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.sql(pair),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.sql(pair),
+        }
+    }
+
+    fn placeholder(&self, index: usize) -> String {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.placeholder(index),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.placeholder(index),
+        }
+    }
+
+    fn list_predicate(&self, index: usize, count: usize) -> String {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.list_predicate(index, count),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.list_predicate(index, count),
+        }
+    }
+
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.generate_ddl_body(owned, known),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.generate_ddl_body(owned, known),
+        }
+    }
+}
+
+impl QueryDialect for AnyDialect {
+    fn render_select(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        raw: &RawQuery,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, query::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.render_select(
+                meta,
+                columns,
+                raw,
+                limits,
+                extra_select,
+                apply_default_limit,
+            ),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.render_select(
+                meta,
+                columns,
+                raw,
+                limits,
+                extra_select,
+                apply_default_limit,
+            ),
+        }
+    }
+
+    fn render_child_batch_plan(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        local_and_target_cols: (&[&str], &[&str]),
+        child_query: &RawQuery,
+        is_many: bool,
+        extra_select: &[&str],
+        limits: &QueryLimits,
+    ) -> Result<PlannedChildSql, query::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDialect::Pg(d) => d.render_child_batch_plan(
+                meta,
+                columns,
+                local_and_target_cols,
+                child_query,
+                is_many,
+                extra_select,
+                limits,
+            ),
+            #[cfg(feature = "sqlite")]
+            AnyDialect::Sqlite(d) => d.render_child_batch_plan(
+                meta,
+                columns,
+                local_and_target_cols,
+                child_query,
+                is_many,
+                extra_select,
+                limits,
+            ),
+        }
+    }
+}
+
 impl sealed::Sealed for AnyDb {}
 
 impl HasDialect for AnyDb {
-    type Dialect = dyn SqlDialect;
+    type Dialect = AnyDialect;
 
     fn dialect(&self) -> &Self::Dialect {
         match self {
             #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.dialect(),
+            AnyDb::Pg(_) => &ANY_PG_DIALECT,
             #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.dialect(),
+            AnyDb::Sqlite(_) => &ANY_SQLITE_DIALECT,
         }
     }
 }
@@ -217,19 +370,6 @@ impl Db for AnyDb {
         }
     }
 
-    async fn execute_child_batches(
-        &self,
-        planned: &PlannedChildSql,
-        key_batches: &[Vec<JoinKeyVal>],
-    ) -> Result<Vec<DbRow>, query::Error> {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.execute_child_batches(planned, key_batches).await,
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.execute_child_batches(planned, key_batches).await,
-        }
-    }
-
     async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
         match self {
             #[cfg(feature = "postgres")]
@@ -241,6 +381,21 @@ impl Db for AnyDb {
 
     fn into_any(&self) -> AnyDb {
         self.clone()
+    }
+}
+
+impl QueryExecutor for AnyDb {
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.execute_child_batches(planned, key_batches).await,
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.execute_child_batches(planned, key_batches).await,
+        }
     }
 }
 

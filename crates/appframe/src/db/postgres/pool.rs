@@ -5,6 +5,7 @@ use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
 use crate::db::PlannedChildSql;
 use crate::db::Postgres;
+use crate::db::QueryExecutor;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
@@ -146,20 +147,22 @@ impl Db for PgDb {
         .await
     }
 
-    async fn execute_child_batches(
-        &self,
-        planned: &PlannedChildSql,
-        key_batches: &[Vec<JoinKeyVal>],
-    ) -> Result<Vec<DbRow>, query::Error> {
-        super::plan::execute_batches(self, planned, key_batches).await
-    }
-
     async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
         super::schema::check_db(self, models).await
     }
 
     fn into_any(&self) -> AnyDb {
         AnyDb::Pg(self.clone())
+    }
+}
+
+impl QueryExecutor for PgDb {
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
+        super::plan::execute_batches(self, planned, key_batches).await
     }
 }
 

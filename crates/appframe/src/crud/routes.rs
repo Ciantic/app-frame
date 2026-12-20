@@ -31,6 +31,7 @@ use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::Patchable;
 use crate::db::Query;
+use crate::db::QueryExecutor;
 use crate::db::QueryGraph;
 use crate::db::QueryLimits;
 use crate::db::Queryable;
@@ -228,6 +229,7 @@ impl<M, A> QueryRoute<M, A> {
         M: Queryable,
         M::Select: Serialize + Send + Sync + Unpin,
         S: HasDb + Clone + Send + Sync + 'static,
+        S::Db: QueryExecutor,
     {
         let limits = self.limits;
         let effective_graph = self
@@ -284,6 +286,7 @@ where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
     S: HasDb + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor,
 {
     fn into_route(self) -> Route<S, S> {
         let (route, _, _) = self.build_base();
@@ -296,6 +299,7 @@ where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
     S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor,
     S::Auth: QueryAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -335,6 +339,7 @@ where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
     S: HasDb + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor,
     F: Fn(&S, &mut Query<M>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {

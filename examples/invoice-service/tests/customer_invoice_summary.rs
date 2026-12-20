@@ -152,7 +152,10 @@ async fn seeded_with<
     (db, tenant, customer_a, customer_b)
 }
 
-async fn summaries(db: &impl Db, tenant: TenantId) -> Vec<CustomerInvoiceSummary> {
+async fn summaries(
+    db: &impl appframe::db::QueryExecutor,
+    tenant: TenantId,
+) -> Vec<CustomerInvoiceSummary> {
     let columns = CustomerInvoiceSummary::columns();
     let mut rows: Vec<CustomerInvoiceSummary> = CustomerInvoiceSummary::query()
         .filters([columns.tenant_id.eq(tenant)])
@@ -177,7 +180,7 @@ fn summary_declares_its_order_and_permissions() {
 }
 
 async fn check_summary_aggregates(
-    db: impl Db,
+    db: impl appframe::db::QueryExecutor,
     tenant: TenantId,
     customer_a: CustomerId,
     customer_b: CustomerId,
@@ -218,7 +221,7 @@ async fn check_summary_aggregates(
     assert_eq!(matching.len(), 2, "filters apply to the aggregated columns");
 }
 
-async fn check_summary_orders(db: impl Db) {
+async fn check_summary_orders(db: impl appframe::db::QueryExecutor) {
     let columns = CustomerInvoiceSummary::columns();
     let query = CustomerInvoiceSummary::query().order_by([columns.total_amount.desc()]);
     let sql = query.render(&db).unwrap().sql;
@@ -236,7 +239,7 @@ async fn check_summary_orders(db: impl Db) {
     assert_eq!(totals, [money(3136, 2), money(660, 2)]);
 }
 
-async fn check_summary_relations(db: impl Db, tenant: TenantId) {
+async fn check_summary_relations(db: impl appframe::db::QueryExecutor, tenant: TenantId) {
     let graph = appframe::db::QueryGraph::new().add_model::<CustomerInvoiceSummary>();
     let limits = QueryLimits::default();
 

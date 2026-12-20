@@ -1,8 +1,8 @@
 //! Shared query rendering types, validation helpers, and dialect dispatch.
 
 use crate::db::ErasedColumn;
+use crate::db::QueryDialect;
 use crate::db::Queryable;
-use crate::db::SqlDialect;
 use crate::db::codec::DbArguments;
 use crate::db::codec::ValueKind;
 use crate::db::query::Bind;
@@ -121,7 +121,7 @@ pub(crate) fn render_model<M: Queryable>(
     limits: &QueryLimits,
     extra_select: &[&str],
     apply_default_limit: bool,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<Rendered, Error> {
     dialect.render_select(
         M::meta(),

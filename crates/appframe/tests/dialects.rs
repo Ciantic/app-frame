@@ -3,6 +3,7 @@ use appframe::db::DbModel;
 use appframe::db::DbQuery;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::QueryExecutor;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use rust_decimal::Decimal;
@@ -22,7 +23,7 @@ struct Amount {
     amount: Option<Decimal>,
 }
 
-async fn check_amounts(db: impl Db) {
+async fn check_amounts(db: impl QueryExecutor) {
     use appframe::db::Model;
     let tables = [Amount::meta().into_table()];
     db.execute_raw(&appframe::db::ddl::generate(&db, &tables, &tables).unwrap())

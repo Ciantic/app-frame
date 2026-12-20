@@ -2,12 +2,9 @@
 
 use crate::db::AnyDb;
 use crate::db::HasDialect;
-use crate::db::JoinKeyVal;
-use crate::db::PlannedChildSql;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
-use crate::db::query;
 use sqlx::AssertSqlSafe;
 use sqlx::Database;
 use sqlx::Executor;
@@ -313,13 +310,6 @@ pub trait Db: HasDialect + sealed::Sealed + Clone + fmt::Debug + Send + Sync + '
         F: FnOnce(Self) -> Fut + Send,
         Fut: Future<Output = Result<T, E>> + Send,
         E: From<sqlx::Error> + Send;
-
-    #[doc(hidden)]
-    fn execute_child_batches(
-        &self,
-        planned: &PlannedChildSql,
-        key_batches: &[Vec<JoinKeyVal>],
-    ) -> impl Future<Output = Result<Vec<DbRow>, query::Error>> + Send;
 
     #[doc(hidden)]
     fn check_schema(

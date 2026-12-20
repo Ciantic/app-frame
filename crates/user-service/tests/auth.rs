@@ -75,7 +75,10 @@ async fn sqlite_state() -> (AppState<SqliteDb>, Uuid) {
     state_for(SqliteDb::connect_memory().await.unwrap()).await
 }
 
-async fn check_cookie_session<D: Db>(state: AppState<D>, session_id: Uuid) {
+async fn check_cookie_session<D: appframe::db::QueryExecutor>(
+    state: AppState<D>,
+    session_id: Uuid,
+) {
     let req = Request::get("/").with_header(header::COOKIE, &format!("other=1; session={TOKEN}"));
     let session = SessionAuthenticator
         .authenticate(&state, &req)
@@ -84,7 +87,10 @@ async fn check_cookie_session<D: Db>(state: AppState<D>, session_id: Uuid) {
     assert_eq!(session.0.id.0, session_id);
 }
 
-async fn check_bearer_session<D: Db>(state: AppState<D>, session_id: Uuid) {
+async fn check_bearer_session<D: appframe::db::QueryExecutor>(
+    state: AppState<D>,
+    session_id: Uuid,
+) {
     let req = Request::get("/").with_header(header::AUTHORIZATION, &format!("Bearer {TOKEN}"));
     let session = SessionAuthenticator
         .authenticate(&state, &req)
@@ -93,7 +99,7 @@ async fn check_bearer_session<D: Db>(state: AppState<D>, session_id: Uuid) {
     assert_eq!(session.0.id.0, session_id);
 }
 
-async fn check_unknown_token<D: Db>(state: AppState<D>) {
+async fn check_unknown_token<D: appframe::db::QueryExecutor>(state: AppState<D>) {
     let req = Request::get("/").with_header(header::COOKIE, "session=wrong");
     assert!(
         SessionAuthenticator

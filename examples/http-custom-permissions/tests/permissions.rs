@@ -4,6 +4,7 @@ use appframe::api::StatusCode;
 use appframe::db::AnyDb;
 use appframe::db::Db;
 use appframe::db::HasDialect;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use appframe::http::CompiledRouter;

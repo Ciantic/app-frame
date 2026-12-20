@@ -119,7 +119,7 @@ async fn seeded() -> PgDb {
 }
 
 /// Runs the query and returns the `total` of every row, in table order.
-async fn totals(db: &impl Db, query: &Query<OrderLive>) -> Vec<i64> {
+async fn totals(db: &impl appframe::db::QueryExecutor, query: &Query<OrderLive>) -> Vec<i64> {
     query
         .fetch_all(db)
         .await

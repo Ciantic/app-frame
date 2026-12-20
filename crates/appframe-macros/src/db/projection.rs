@@ -226,7 +226,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 NAMES.get_or_init(|| vec![#(#rel_names),*])
             }
 
-            fn plan_includes<D: ::appframe::db::SqlDialect + ?::core::marker::Sized>(
+            fn plan_includes<D: ::appframe::db::QueryDialect + ?::core::marker::Sized>(
                 dialect: &D,
                 limits: &::appframe::db::QueryLimits,
                 depth: usize,

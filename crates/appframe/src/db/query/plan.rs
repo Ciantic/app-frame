@@ -3,13 +3,13 @@
 use crate::db::AnyDb;
 use crate::db::Cardinality;
 use crate::db::Column;
-use crate::db::Db;
 use crate::db::ErasedColumn;
 use crate::db::HasDialect;
 use crate::db::Meta;
+use crate::db::QueryDialect;
+use crate::db::QueryExecutor;
 use crate::db::Queryable;
 use crate::db::SelectRow;
-use crate::db::SqlDialect;
 use crate::db::codec::DbRow;
 use crate::db::codec::FromDbRow;
 use crate::db::codec::ValueKind;
@@ -54,7 +54,7 @@ impl PlannedChildSql {
     /// Executes the planned child query against `db`, delegating batching to the active backend.
     pub(crate) async fn execute_batches(
         &self,
-        db: &impl Db,
+        db: &impl QueryExecutor,
         key_batches: &[Vec<JoinKeyVal>],
     ) -> Result<Vec<DbRow>, Error> {
         if key_batches.is_empty() {
@@ -135,7 +135,7 @@ impl<T> QueryPlan<T> {
     }
 
     /// Executes the planned root query and any split-query `include`s on `db`.
-    pub async fn execute(self, db: &impl Db) -> Result<Vec<T>, Error> {
+    pub async fn execute(self, db: &impl QueryExecutor) -> Result<Vec<T>, Error> {
         let crate::db::query::Rendered { sql, arguments, .. } = self.rendered;
         let parent_rows = db.fetch_all_raw(sql, arguments).await?;
         (self.decoder)(db.into_any(), parent_rows).await
@@ -184,7 +184,7 @@ pub fn render_child_batch_plan(
     is_many: bool,
     extra_select: &[&str],
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<PlannedChildSql, Error> {
     dialect.render_child_batch_plan(
         meta,
@@ -268,7 +268,7 @@ pub(crate) fn collect_join_cols_for_includes(
 fn plan_includes_for_table(
     graph: &QueryGraph,
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
     depth: usize,
     parent_path: &[String],
     parent_table: &str,
@@ -503,7 +503,7 @@ fn load_includes_for_rows(
 pub(crate) fn plan_models<M: Queryable>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<QueryPlan<M>, Error>
 where
     M: FromDbRow + Send + Unpin,
@@ -540,7 +540,7 @@ where
 pub(crate) fn plan_selected<M: Queryable>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<QueryPlan<M::Select>, Error>
 where
     M::Select: Send + Unpin,
@@ -575,7 +575,7 @@ pub(crate) fn plan_projections<M: Queryable>(
     query: &Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,
-    dialect: &(impl SqlDialect + ?Sized),
+    dialect: &(impl QueryDialect + ?Sized),
 ) -> Result<QueryPlan<M::Select>, Error>
 where
     M::Select: serde::Serialize + Send + Unpin,
