@@ -43,8 +43,7 @@ struct SqliteItem {
 #[tokio::test]
 async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
     let models = vec![SqliteItem::meta().into_table()];
-    let sql =
-        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &models, &models).unwrap();
+    let sql = appframe::db::ddl::generate(&appframe::db::Sqlite, &models, &models).unwrap();
 
     let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     db.execute_raw(&sql).await.unwrap();

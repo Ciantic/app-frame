@@ -2,9 +2,8 @@
 
 use crate::db::AnyDb;
 use crate::db::Cardinality;
-use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::Queryable;
+use crate::db::SqlDialect;
 use crate::db::codec::DbRow;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
@@ -30,9 +29,9 @@ pub trait QueryProjection<M: Queryable>: Sized + Send + 'static {
     fn extra_join_cols() -> &'static [&'static str];
     fn relation_names() -> &'static [&'static str];
 
-    fn plan_includes(
+    fn plan_includes<D: SqlDialect + ?Sized>(
+        dialect: &D,
         limits: &QueryLimits,
-        dialect: Dialect,
         depth: usize,
         parent_path: &[String],
         child_includes: &IndexMap<String, RawInclude>,
@@ -131,9 +130,14 @@ fn resolve_child_query<Dst: Queryable, ChildDto: QueryProjection<Dst>>(
 }
 
 /// Plans a child split-query `SELECT` (and nested relation queries) for a DTO relation field.
-pub fn plan_projection_relation<Src: Queryable, Dst: Queryable, ChildDto: QueryProjection<Dst>>(
+pub fn plan_projection_relation<
+    Src: Queryable,
+    Dst: Queryable,
+    ChildDto: QueryProjection<Dst>,
+    D: SqlDialect + ?Sized,
+>(
+    dialect: &D,
     limits: &QueryLimits,
-    dialect: Dialect,
     depth: usize,
     parent_path: &[String],
     rel: Relation<Src, Dst>,
@@ -169,8 +173,8 @@ pub fn plan_projection_relation<Src: Queryable, Dst: Queryable, ChildDto: QueryP
         params: planned.params,
     }];
     out.extend(ChildDto::plan_includes(
-        limits,
         dialect,
+        limits,
         depth + 1,
         &path,
         &nested_includes,
@@ -220,7 +224,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
         is_many,
         ChildDto::extra_join_cols(),
         &limits,
-        pool.dialect(),
+        pool,
     )?;
     let child_rows = planned.execute_batches(pool, &key_batches).await?;
 
@@ -359,7 +363,7 @@ pub async fn load_projection_many<
 pub(crate) fn plan_into<M: Queryable, Dto: QueryProjection<M>>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
 ) -> Result<QueryPlan<Dto>, Error> {
     if query.raw.select.is_some() {
         return Err(Error::UnsupportedQueryOp {
@@ -382,7 +386,7 @@ pub(crate) fn plan_into<M: Queryable, Dto: QueryProjection<M>>(
     eff.select = Some(Dto::select_cols().iter().map(|s| (*s).to_owned()).collect());
 
     let rendered = render_model::<M>(&eff, limits, Dto::extra_join_cols(), true, dialect)?;
-    let includes = Dto::plan_includes(limits, dialect, 0, &[], &query.raw.includes)?;
+    let includes = Dto::plan_includes(dialect, limits, 0, &[], &query.raw.includes)?;
     let raw_includes = query.raw.includes.clone();
     let limits = *limits;
 

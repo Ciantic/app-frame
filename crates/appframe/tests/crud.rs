@@ -348,7 +348,7 @@ async fn omitted_operations_return_405_and_auth_guards_reject_unauthenticated_or
 async fn widget_database<D: Db>(db: D) -> D {
     use appframe::db::Model;
     let tables = [Widget::meta().into_table()];
-    let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
+    let sql = appframe::db::ddl::generate(&db, &tables, &tables).unwrap();
     db.execute_raw(&sql).await.unwrap();
     db
 }

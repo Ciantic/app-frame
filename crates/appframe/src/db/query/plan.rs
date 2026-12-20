@@ -4,11 +4,11 @@ use crate::db::AnyDb;
 use crate::db::Cardinality;
 use crate::db::Column;
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SelectRow;
+use crate::db::SqlDialect;
 use crate::db::codec::DbRow;
 use crate::db::codec::FromDbRow;
 use crate::db::codec::ValueKind;
@@ -38,19 +38,16 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct PlannedChildSql {
     pub sql: String,
     pub params: Vec<Option<Arc<dyn Bind>>>,
-    pub(crate) dialect: Dialect,
     pub(crate) join_col_names: Vec<&'static str>,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) join_col_kinds: Vec<ValueKind>,
+    pub(crate) display_sql_fn: fn(&str, &[&'static str]) -> String,
 }
 
 impl PlannedChildSql {
     /// Human-readable SQL with parent-key sentinel expanded for inspection.
     pub fn display_sql(&self) -> String {
-        dispatch_dialect!(
-            self.dialect,
-            plan::display_sql(&self.sql, &self.join_col_names)
-        )
+        (self.display_sql_fn)(&self.sql, &self.join_col_names)
     }
 
     /// Executes the planned child query against `db`, delegating batching to the active backend.
@@ -62,7 +59,7 @@ impl PlannedChildSql {
         if key_batches.is_empty() {
             return Ok(Vec::new());
         }
-        dispatch_backend!(db, plan::execute_batches(self, key_batches))
+        db.execute_child_batches(self, key_batches).await
     }
 }
 
@@ -186,19 +183,16 @@ pub fn render_child_batch_plan(
     is_many: bool,
     extra_select: &[&str],
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
 ) -> Result<PlannedChildSql, Error> {
-    dispatch_dialect!(
-        dialect,
-        plan::render_child_batch_plan(
-            meta,
-            columns,
-            local_and_target_cols,
-            child_query,
-            is_many,
-            extra_select,
-            limits,
-        )
+    dialect.render_child_batch_plan(
+        meta,
+        columns,
+        local_and_target_cols,
+        child_query,
+        is_many,
+        extra_select,
+        limits,
     )
 }
 
@@ -273,7 +267,7 @@ pub(crate) fn collect_join_cols_for_includes(
 fn plan_includes_for_table(
     graph: &QueryGraph,
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
     depth: usize,
     parent_path: &[String],
     parent_table: &str,
@@ -373,7 +367,6 @@ fn load_includes_for_rows(
             });
         }
 
-        let dialect = pool.dialect();
         for (rel_name, inc_node) in includes {
             let Some(rel) = graph.find_relation(parent_table, &rel_name) else {
                 return Err(Error::UnknownRelation {
@@ -416,7 +409,7 @@ fn load_includes_for_rows(
                     is_many,
                     &child_extra,
                     &limits,
-                    dialect,
+                    &pool,
                 )?;
                 Arc::new(planned.execute_batches(&pool, &key_batches).await?)
             };
@@ -509,7 +502,7 @@ fn load_includes_for_rows(
 pub(crate) fn plan_models<M: Queryable>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
 ) -> Result<QueryPlan<M>, Error>
 where
     M: FromDbRow + Send + Unpin,
@@ -546,7 +539,7 @@ where
 pub(crate) fn plan_selected<M: Queryable>(
     query: &Query<M>,
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
 ) -> Result<QueryPlan<M::Select>, Error>
 where
     M::Select: Send + Unpin,
@@ -581,7 +574,7 @@ pub(crate) fn plan_projections<M: Queryable>(
     query: &Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,
-    dialect: Dialect,
+    dialect: &(impl SqlDialect + ?Sized),
 ) -> Result<QueryPlan<M::Select>, Error>
 where
     M::Select: serde::Serialize + Send + Unpin,

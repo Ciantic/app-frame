@@ -1,23 +1,53 @@
 //! PostgreSQL database handle backed by a `PgPool` or an active transaction connection.
 
+use crate::db::DeleteDialect;
+use crate::db::DeleteError;
+use crate::db::DeleteKey;
+use crate::db::DeleteLimits;
 use crate::db::Dialect;
+use crate::db::ErasedColumn;
+use crate::db::FromDbRow;
+use crate::db::InsertError;
+use crate::db::InsertRow;
+use crate::db::JoinKeyVal;
+use crate::db::MergeDialect;
+use crate::db::MergeError;
+use crate::db::MergeLimits;
+use crate::db::MergeOutcome;
+use crate::db::MergeRow;
+use crate::db::Meta;
+use crate::db::PatchDialect;
+use crate::db::PatchError;
+use crate::db::PatchLimits;
+use crate::db::PatchRow;
+use crate::db::PlannedChildSql;
+use crate::db::Postgres;
+use crate::db::QueryLimits;
+use crate::db::RawQuery;
+use crate::db::Rendered;
+use crate::db::RenderedDelete;
+use crate::db::RenderedInsert;
+use crate::db::RenderedMerge;
+use crate::db::RenderedPatch;
+use crate::db::SqlDialect;
+use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
 use crate::db::pool::AnyDb;
-use crate::db::pool::BackendRef;
 use crate::db::pool::Db;
 use crate::db::pool::DbHandle;
 use crate::db::pool::run_savepoint;
 use crate::db::pool::run_transaction;
 use crate::db::pool::sealed;
+use crate::db::query;
 use sqlx::PgPool;
-use sqlx::Postgres;
+use sqlx::Postgres as SqlxPostgres;
 use std::future::Future;
 
 /// Cloneable PostgreSQL database handle supporting pools and savepoint-nested transactions.
 #[derive(Clone, Debug)]
 pub struct PgDb {
-    pub(crate) handle: DbHandle<Postgres>,
+    pub(crate) handle: DbHandle<SqlxPostgres>,
 }
 
 impl From<PgPool> for PgDb {
@@ -44,15 +74,117 @@ impl PgDb {
     pub fn pool(&self) -> Option<&PgPool> {
         self.handle.pool()
     }
+
+    /// Returns [`Dialect::Postgres`].
+    pub fn dialect(&self) -> Dialect {
+        Dialect::Postgres
+    }
 }
 
 impl sealed::Sealed for PgDb {}
 
-impl Db for PgDb {
+impl SqlDialect for PgDb {
     fn dialect(&self) -> Dialect {
-        Dialect::Postgres
+        Postgres.dialect()
     }
 
+    fn render_select(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        raw: &RawQuery,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, query::Error> {
+        Postgres.render_select(
+            meta,
+            columns,
+            raw,
+            limits,
+            extra_select,
+            apply_default_limit,
+        )
+    }
+
+    fn render_child_batch_plan(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        local_and_target_cols: (&[&str], &[&str]),
+        child_query: &RawQuery,
+        is_many: bool,
+        extra_select: &[&str],
+        limits: &QueryLimits,
+    ) -> Result<PlannedChildSql, query::Error> {
+        Postgres.render_child_batch_plan(
+            meta,
+            columns,
+            local_and_target_cols,
+            child_query,
+            is_many,
+            extra_select,
+            limits,
+        )
+    }
+
+    fn render_insert<P: InsertRow>(
+        &self,
+        meta: &TableMeta,
+        entries: &[P],
+    ) -> Result<Vec<RenderedInsert>, InsertError> {
+        Postgres.render_insert(meta, entries)
+    }
+
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        Postgres.generate_ddl_body(owned, known)
+    }
+}
+
+impl<P: PatchRow> PatchDialect<P> for PgDb {
+    type Output = RenderedPatch;
+
+    fn render_patch(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: PatchLimits,
+    ) -> Result<Self::Output, PatchError> {
+        Postgres.render_patch(entries, returning, limits)
+    }
+}
+
+impl<P: MergeRow> MergeDialect<P> for PgDb {
+    type Output = RenderedMerge;
+
+    fn render_merge(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: MergeLimits,
+    ) -> Result<Self::Output, MergeError> {
+        Postgres.render_merge(entries, returning, limits)
+    }
+}
+
+impl<K: DeleteKey> DeleteDialect<K> for PgDb {
+    type Output = RenderedDelete;
+
+    fn render_delete(
+        &self,
+        entries: &[K],
+        returning: &[&str],
+        limits: DeleteLimits,
+    ) -> Result<Self::Output, DeleteError> {
+        Postgres.render_delete(entries, returning, limits)
+    }
+}
+
+impl Db for PgDb {
     fn in_transaction(&self) -> bool {
         self.handle.in_transaction()
     }
@@ -137,8 +269,61 @@ impl Db for PgDb {
         .await
     }
 
-    fn as_backend(&self) -> BackendRef<'_> {
-        BackendRef::Postgres(self)
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
+        super::plan::execute_batches(self, planned, key_batches).await
+    }
+
+    async fn execute_patch<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: PatchLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, PatchError>
+    where
+        P: PatchRow,
+        R: FromDbRow + Send,
+    {
+        super::patch::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn execute_merge<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<MergeOutcome<R>>, MergeError>
+    where
+        P: MergeRow,
+        R: FromDbRow + Send,
+    {
+        super::merge::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn execute_delete<K, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, DeleteError>
+    where
+        K: DeleteKey,
+        R: FromDbRow + Send,
+    {
+        super::delete::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
+        super::schema::check_db(self, models).await
     }
 
     fn into_any(&self) -> AnyDb {

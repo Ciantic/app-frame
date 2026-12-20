@@ -3,28 +3,6 @@
 #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
 compile_error!("appframe requires at least one database feature: `postgres` or `sqlite`");
 
-macro_rules! dispatch_dialect {
-    ($dialect:expr, $module:ident::$operation:ident($($arg:expr),* $(,)?)) => {
-        match $dialect {
-            #[cfg(feature = "postgres")]
-            $crate::db::Dialect::Postgres => $crate::db::postgres::$module::$operation($($arg),*),
-            #[cfg(feature = "sqlite")]
-            $crate::db::Dialect::Sqlite => $crate::db::sqlite::$module::$operation($($arg),*),
-        }
-    };
-}
-
-macro_rules! dispatch_backend {
-    ($db:expr, $module:ident::$operation:ident($($arg:expr),* $(,)?)) => {
-        match $db.as_backend() {
-            #[cfg(feature = "postgres")]
-            $crate::db::pool::BackendRef::Postgres(pg) => $crate::db::postgres::$module::$operation(pg, $($arg),*).await,
-            #[cfg(feature = "sqlite")]
-            $crate::db::pool::BackendRef::Sqlite(sq) => $crate::db::sqlite::$module::$operation(sq, $($arg),*).await,
-        }
-    };
-}
-
 #[doc(hidden)]
 pub mod batch;
 mod codec;
@@ -67,6 +45,7 @@ pub use codec::ValueKind;
 pub use codec::assert_valid_query_ops;
 pub use columns::Column;
 pub use columns::Columns;
+pub use delete::DeleteDialect;
 pub use delete::DeleteError;
 pub use delete::DeleteKey;
 pub use delete::DeleteLimits;
@@ -76,8 +55,8 @@ pub use delete::check_batch_preconditions as check_delete_preconditions;
 pub use dialect::Dialect;
 pub use dialect::DialectSql;
 pub use dialect::SQLITE_NOW_EXPR;
-pub use dialect::SQLITE_TIMESTAMP_FORMAT;
 pub use dialect::SQLITE_UUIDV7_EXPR;
+pub use dialect::SqlDialect;
 pub use indexmap;
 pub use insert::Assignment;
 pub use insert::InsertError;
@@ -86,6 +65,7 @@ pub use insert::InsertRow;
 pub use insert::RenderedInsert;
 pub use merge::MergeAction;
 pub use merge::MergeColumnSpec;
+pub use merge::MergeDialect;
 pub use merge::MergeError;
 pub use merge::MergeLimits;
 pub use merge::MergeOutcome;
@@ -122,6 +102,7 @@ pub use model::UniqueKey;
 pub use model::WriteGuardRow;
 pub use patch::Patch;
 pub use patch::PatchColumnSpec;
+pub use patch::PatchDialect;
 pub use patch::PatchError;
 pub use patch::PatchLimits;
 pub use patch::PatchQuery;
@@ -132,6 +113,8 @@ pub use pool::AnyDb;
 pub use pool::Db;
 #[cfg(feature = "postgres")]
 pub use postgres::PgDb;
+#[cfg(feature = "postgres")]
+pub use postgres::Postgres;
 pub use query::Bind;
 pub use query::BindList;
 pub use query::ColumnRef;
@@ -166,6 +149,8 @@ pub use select::Selected;
 pub use select::selected;
 pub use select::selected_if;
 pub use serde_json;
+#[cfg(feature = "sqlite")]
+pub use sqlite::Sqlite;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteDb;
 

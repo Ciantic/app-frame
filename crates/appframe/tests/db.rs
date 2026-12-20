@@ -310,7 +310,7 @@ async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(d
             .await?;
 
             let rows: Vec<ParentWithChildrenDto> = DbParent::query()
-                .plan_into_for(tx.dialect(), &QueryLimits::default())?
+                .plan_into(&tx, &QueryLimits::default())?
                 .execute(&tx)
                 .await?;
             assert_eq!(rows.len(), 1);

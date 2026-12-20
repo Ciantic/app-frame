@@ -174,9 +174,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 });
                 rel_plans.push(quote! {
                     plans.extend(
-                        ::appframe::db::query::projection::plan_projection_relation::<#model, _, #child_dto>(
-                            limits,
+                        ::appframe::db::query::projection::plan_projection_relation::<#model, _, #child_dto, _>(
                             dialect,
+                            limits,
                             depth,
                             parent_path,
                             #rel_path,
@@ -226,9 +226,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 NAMES.get_or_init(|| vec![#(#rel_names),*])
             }
 
-            fn plan_includes(
+            fn plan_includes<D: ::appframe::db::SqlDialect + ?::core::marker::Sized>(
+                dialect: &D,
                 limits: &::appframe::db::QueryLimits,
-                dialect: ::appframe::db::Dialect,
                 depth: usize,
                 parent_path: &[::std::string::String],
                 child_includes: &::appframe::db::indexmap::IndexMap<
@@ -240,7 +240,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::appframe::db::query::Error,
             > {
                 #(#rel_assertions)*
-                let _ = (limits, dialect, depth, parent_path, child_includes);
+                let _ = (dialect, limits, depth, parent_path, child_includes);
                 let mut plans: ::std::vec::Vec<::appframe::db::PlannedChildQuery> =
                     ::std::vec::Vec::new();
                 #(#rel_plans)*

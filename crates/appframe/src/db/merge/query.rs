@@ -1,7 +1,6 @@
 //! Full-record upsert: PG17+ `MERGE ... USING unnest(...)` or SQLite transactional `UPDATE`/`INSERT`.
 
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::DialectSql;
 use crate::db::Meta;
 use crate::db::Model;
@@ -17,27 +16,12 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt;
 
-/// Synthetic column alias used for `merge_action()` in `MERGE ... RETURNING`.
-pub const MERGE_ACTION_COL: &str = "_merge_action";
-
 /// Action reported by `MERGE` / upsert for each merged row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MergeAction {
     Inserted,
     Updated,
-}
-
-impl MergeAction {
-    pub fn from_sql_str(raw: &str) -> Result<Self, MergeError> {
-        match raw {
-            "INSERT" => Ok(MergeAction::Inserted),
-            "UPDATE" => Ok(MergeAction::Updated),
-            other => Err(MergeError::SqlError(format!(
-                "unexpected merge action value `{other}`"
-            ))),
-        }
-    }
 }
 
 /// Per-row outcome of a `MERGE` statement paired with `PK`/`PKV` or full `Model`.
@@ -146,6 +130,19 @@ pub trait MergeRow: crate::db::WriteGuardRow + MergeBackend + Sized + Send + Syn
     ) -> Result<(), sqlx::Error>;
 }
 
+/// Per-dialect merge rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+pub trait MergeDialect<P: MergeRow> {
+    type Output;
+
+    #[doc(hidden)]
+    fn render_merge(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: MergeLimits,
+    ) -> Result<Self::Output, MergeError>;
+}
+
 /// A batch of full-record upserts executed atomically.
 pub struct MergeQuery<P: MergeRow> {
     entries: Vec<P>,
@@ -185,53 +182,22 @@ impl<P: MergeRow> MergeQuery<P> {
         self
     }
 
-    pub fn render(&self) -> Result<RenderedMerge, MergeError> {
-        self.render_for(Dialect::default_compiled())
-    }
-
-    pub fn render_for(&self, dialect: Dialect) -> Result<RenderedMerge, MergeError> {
-        Self::single(self.plan_for(dialect)?)
-    }
-
-    pub fn plan_for(&self, dialect: Dialect) -> Result<Vec<MergeStep>, MergeError> {
+    pub fn render<D: MergeDialect<P>>(&self, dialect: &D) -> Result<D::Output, MergeError> {
         let meta = table_meta::<P>()?;
         let mut returning = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        self.plan(dialect, &returning)
+        dialect.render_merge(&self.entries, &returning, self.limits)
     }
 
-    pub fn render_returning(&self) -> Result<RenderedMerge, MergeError> {
-        self.render_returning_for(Dialect::default_compiled())
-    }
-
-    pub fn render_returning_for(&self, dialect: Dialect) -> Result<RenderedMerge, MergeError> {
-        Self::single(self.plan_returning_for(dialect)?)
-    }
-
-    pub fn plan_returning_for(&self, dialect: Dialect) -> Result<Vec<MergeStep>, MergeError> {
+    pub fn render_returning<D: MergeDialect<P>>(
+        &self,
+        dialect: &D,
+    ) -> Result<D::Output, MergeError> {
         let meta = table_meta::<P>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        self.plan(dialect, &returning)
-    }
-
-    fn single(mut steps: Vec<MergeStep>) -> Result<RenderedMerge, MergeError> {
-        if steps.len() != 1 {
-            return Err(MergeError::SqlError(
-                "multi-statement merge needs plan_for".into(),
-            ));
-        }
-        match steps.remove(0) {
-            MergeStep::Merge(stmt) | MergeStep::Insert(stmt) | MergeStep::Update(stmt) => Ok(stmt),
-            MergeStep::UpdateOrInsert { .. } => Err(MergeError::SqlError(
-                "conditional merge needs plan_for".into(),
-            )),
-        }
-    }
-
-    fn plan(&self, dialect: Dialect, returning: &[&str]) -> Result<Vec<MergeStep>, MergeError> {
-        dispatch_dialect!(dialect, merge::plan(&self.entries, returning, self.limits))
+        dialect.render_merge(&self.entries, &returning, self.limits)
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
@@ -241,12 +207,10 @@ impl<P: MergeRow> MergeQuery<P> {
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        dispatch_backend!(
-            db,
-            merge::execute(meta, &self.entries, &returning, self.limits, |value| {
-                key_string(&P::key_from_result(value))
-            })
-        )
+        db.execute_merge(meta, &self.entries, &returning, self.limits, |value| {
+            key_string(&P::key_from_result(value))
+        })
+        .await
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Result>`.
@@ -267,12 +231,10 @@ impl<P: MergeRow> MergeQuery<P> {
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        dispatch_backend!(
-            db,
-            merge::execute(meta, &self.entries, &returning, self.limits, |value| {
-                key_string(&P::key_from_model(value))
-            })
-        )
+        db.execute_merge(meta, &self.entries, &returning, self.limits, |value| {
+            key_string(&P::key_from_model(value))
+        })
+        .await
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.

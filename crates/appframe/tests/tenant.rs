@@ -136,7 +136,9 @@ fn patch_with_write_guard_renders_a_predicate() {
     let patch = WidgetPatch::new(id(), 3)
         .set_tenant_id(tenant())
         .set_name("sample");
-    let rendered = Widget::patch([patch]).render().unwrap();
+    let rendered = Widget::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -158,7 +160,9 @@ fn patch_with_write_guard_renders_a_predicate() {
 #[test]
 fn patch_without_write_guard_omits_the_predicate() {
     let patch = WidgetPatch::new(id(), 3).set_name("sample");
-    let rendered = Widget::patch([patch]).render().unwrap();
+    let rendered = Widget::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -183,7 +187,9 @@ fn delete_with_write_guard_renders_a_predicate() {
         tenant_id: Some(tenant()),
         version: 3,
     };
-    let rendered = Widget::delete([key]).render().unwrap();
+    let rendered = Widget::delete([key])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -208,7 +214,9 @@ fn delete_without_write_guard_omits_the_predicate() {
         tenant_id: None,
         version: 3,
     };
-    let rendered = Widget::delete([key]).render().unwrap();
+    let rendered = Widget::delete([key])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -229,7 +237,9 @@ fn batch_patch_supports_mixed_write_guards() {
         .set_tenant_id(tenant())
         .set_name("a");
     let p2 = WidgetPatch::new(id2, 2).set_name("b");
-    let rendered = Widget::patch([p1, p2]).render().unwrap();
+    let rendered = Widget::patch([p1, p2])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert!(
         rendered
@@ -253,7 +263,9 @@ fn batch_delete_supports_mixed_write_guards() {
         tenant_id: None,
         version: 2,
     };
-    let rendered = Widget::delete([k1, k2]).render().unwrap();
+    let rendered = Widget::delete([k1, k2])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert!(
         rendered
@@ -272,7 +284,9 @@ fn a_tenant_primary_key_is_not_rendered_twice() {
         key: "sample".to_owned(),
         version: 3,
     };
-    let rendered = Membership::delete([key]).render().unwrap();
+    let rendered = Membership::delete([key])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -285,7 +299,9 @@ fn a_tenant_primary_key_is_not_rendered_twice() {
 #[test]
 fn a_tenant_primary_key_patch_does_not_repeat_the_predicate() {
     let patch = MembershipPatch::new(tenant(), "sample".to_owned(), 3).set_value("new");
-    let rendered = Membership::patch([patch]).render().unwrap();
+    let rendered = Membership::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -340,7 +356,9 @@ fn composite_write_guards_support_partial_and_full_predicates() {
         .set_body("hi");
     assert!(full.write_guard("tenant_id").is_some());
     assert!(full.write_guard("user_id").is_some());
-    let rendered = PersonalNote::patch([full]).render().unwrap();
+    let rendered = PersonalNote::patch([full])
+        .render(&appframe::db::Postgres)
+        .unwrap();
     assert_eq!(
         rendered.sql,
         "UPDATE \"personal_note\" SET \"body\" = $1, \"version\" = \"version\" + 1 WHERE \"id\" = \
@@ -353,7 +371,9 @@ fn composite_write_guards_support_partial_and_full_predicates() {
         .set_body("hi");
     assert!(tenant_only.write_guard("tenant_id").is_some());
     assert!(tenant_only.write_guard("user_id").is_none());
-    let rendered = PersonalNote::patch([tenant_only]).render().unwrap();
+    let rendered = PersonalNote::patch([tenant_only])
+        .render(&appframe::db::Postgres)
+        .unwrap();
     assert_eq!(
         rendered.sql,
         "UPDATE \"personal_note\" SET \"body\" = $1, \"version\" = \"version\" + 1 WHERE \"id\" = \

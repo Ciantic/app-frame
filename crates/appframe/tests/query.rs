@@ -123,12 +123,22 @@ fn vip() -> VipOrderColumns {
     VipOrder::columns()
 }
 
+#[cfg(feature = "postgres")]
+fn test_dialect() -> impl appframe::db::SqlDialect {
+    appframe::db::Postgres
+}
+
+#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+fn test_dialect() -> impl appframe::db::SqlDialect {
+    appframe::db::Sqlite
+}
+
 fn c() -> OrderColumns {
     Order::columns()
 }
 
 fn built(query: &Query<Order>) -> (String, Vec<serde_json::Value>) {
-    let built = query.render().expect("the query renders");
+    let built = query.render(&test_dialect()).expect("the query renders");
     let values = built.values_json();
 
     (built.sql, values)
@@ -147,7 +157,7 @@ fn parse_error(filters: &str) -> String {
 
 fn build_error(query: &Query<Order>) -> String {
     query
-        .render()
+        .render(&test_dialect())
         .expect_err("the query is rejected")
         .to_string()
 }
@@ -159,7 +169,9 @@ fn a_subquery_model_renders_its_query_as_a_derived_table() {
         .select(vip().total)
         .filters([vip().status.eq("open"), vip().total.gte(100)])
         .limit(5);
-    let rendered = query.render().expect("the query renders");
+    let rendered = query
+        .render(&appframe::db::Postgres)
+        .expect("the query renders");
 
     assert_eq!(
         rendered.sql,
@@ -183,10 +195,11 @@ fn a_subquery_model_supports_both_query_faces() {
 
     assert_eq!(parsed, rust);
     let limits = appframe::db::QueryLimits::default();
-    let _ = VipOrder::query().plan_models(&limits).unwrap();
+    let dialect = test_dialect();
+    let _ = VipOrder::query().plan_models(&dialect, &limits).unwrap();
     let _ = VipOrder::query()
         .select(vip().status)
-        .plan_selected(&limits)
+        .plan_selected(&dialect, &limits)
         .unwrap();
 }
 
@@ -758,7 +771,7 @@ fn the_order_cap_is_sixteen_terms() {
     assert!(
         Order::query()
             .order_by((0..16).map(|_| OrderTerm::desc(OrderColumn::Total)))
-            .render()
+            .render(&test_dialect())
             .is_ok()
     );
 }
@@ -1033,7 +1046,7 @@ fn a_duplicate_key_is_rejected() {
 #[test]
 fn text_contains_renders_escaped_like() {
     let parsed = parse::<Odd>(r#"{"title__contains": "100%_open"}"#).unwrap();
-    let built = parsed.render().unwrap();
+    let built = parsed.render(&test_dialect()).unwrap();
 
     assert_eq!(
         built.sql,
@@ -1072,7 +1085,7 @@ struct Reserved {
 
 #[cfg(feature = "postgres")]
 fn built_reserved(query: &Query<Reserved>) -> (String, Vec<serde_json::Value>) {
-    let built = query.render().expect("the query renders");
+    let built = query.render(&test_dialect()).expect("the query renders");
     let values = built.values_json();
 
     (built.sql, values)
@@ -1175,22 +1188,23 @@ fn the_limit_cap_is_a_build_error() {
         build_error(&Order::query().limit(0)),
         "`limit` must be between 1 and 1000"
     );
-    assert!(Order::query().limit(1000).render().is_ok());
+    assert!(Order::query().limit(1000).render(&test_dialect()).is_ok());
 }
 
 #[test]
 fn plan_models_takes_every_column_but_not_a_subset() {
     let limits = appframe::db::QueryLimits::default();
+    let dialect = test_dialect();
     // A full selection in any order renders the same columns as `SELECT *`.
     let every_column: Columns<OrderColumn> = OrderColumn::all().iter().rev().copied().collect();
     let _ = Order::query()
         .select(every_column)
-        .plan_models(&limits)
+        .plan_models(&dialect, &limits)
         .unwrap();
 
     let Err(error) = Order::query()
         .select([c().total.column()])
-        .plan_models(&limits)
+        .plan_models(&dialect, &limits)
     else {
         panic!("the projection leaves columns out");
     };
@@ -1208,7 +1222,7 @@ fn plan_models_reports_an_empty_selection_as_such() {
     // The render check comes first, so an empty selection is not reported as a subset of the columns.
     let Err(error) = Order::query()
         .select(Columns::default())
-        .plan_models(&limits)
+        .plan_models(&test_dialect(), &limits)
     else {
         panic!("the projection is empty");
     };
@@ -1222,7 +1236,8 @@ fn plan_models_reports_an_empty_selection_as_such() {
 #[test]
 fn plan_selected_needs_an_explicit_selection() {
     let limits = appframe::db::QueryLimits::default();
-    let Err(error) = Order::query().plan_selected(&limits) else {
+    let dialect = test_dialect();
+    let Err(error) = Order::query().plan_selected(&dialect, &limits) else {
         panic!("the query reads every column");
     };
 
@@ -1234,7 +1249,7 @@ fn plan_selected_needs_an_explicit_selection() {
 
     let _ = Order::query()
         .select(c().total)
-        .plan_selected(&limits)
+        .plan_selected(&dialect, &limits)
         .unwrap();
 }
 
@@ -1254,9 +1269,10 @@ fn the_depth_cap_is_eight_groups() {
         Order::query().filters(filter)
     }
 
-    assert!(nested(8).render().is_ok());
+    let dialect = test_dialect();
+    assert!(nested(8).render(&dialect).is_ok());
     assert_eq!(
-        nested(9).render().unwrap_err().to_string(),
+        nested(9).render(&dialect).unwrap_err().to_string(),
         "filters nest deeper than 8 levels"
     );
 }
@@ -1363,7 +1379,7 @@ fn a_flattened_handle_builds_a_filter_of_the_parent_model() {
 
 #[cfg(feature = "postgres")]
 fn built_frame(query: &Query<Frame>) -> (String, Vec<serde_json::Value>) {
-    let built = query.render().expect("the query renders");
+    let built = query.render(&test_dialect()).expect("the query renders");
     let values = built.values_json();
 
     (built.sql, values)
@@ -1372,7 +1388,7 @@ fn built_frame(query: &Query<Frame>) -> (String, Vec<serde_json::Value>) {
 #[test]
 fn a_fragment_has_no_table() {
     let message = Query::<Size>::new()
-        .render()
+        .render(&test_dialect())
         .expect_err("a fragment has no table")
         .to_string();
 
@@ -1407,7 +1423,7 @@ fn a_value_of_the_wrong_json_kind_names_the_column() {
 #[test]
 fn a_custom_pgtype_column_decodes_via_its_rust_type() {
     let parsed = parse::<Odd>(r#"{"weight": 1.5}"#).unwrap();
-    let built = parsed.render().unwrap();
+    let built = parsed.render(&test_dialect()).unwrap();
 
     assert_eq!(
         built.sql,
@@ -1439,7 +1455,7 @@ fn a_newtype_takes_a_borrow() {
         Order::query().filters([c().id.any(std::slice::from_ref(&id))]),
     ] {
         assert_eq!(
-            query.render().unwrap().values_json(),
+            query.render(&test_dialect()).unwrap().values_json(),
             [json!([id.0.to_string()])]
         );
     }
@@ -1539,7 +1555,7 @@ fn starts_and_ends_with_escape_like_wildcards() {
         ac.name.not_ends_with("%no"),
     ]);
 
-    let rendered = query.render().unwrap();
+    let rendered = query.render(&test_dialect()).unwrap();
     assert_eq!(
         rendered.sql,
         "SELECT * FROM \"accounts\" WHERE \"name\" LIKE $1 ESCAPE '\\' AND \"name\" LIKE $2 \
@@ -1583,7 +1599,9 @@ fn include_round_trips_and_plans_split_queries() {
             .unwrap();
     assert_eq!(parsed, round_tripped);
 
-    let plan = parsed.plan_projections(&graph, &limits).unwrap();
+    let plan = parsed
+        .plan_projections(&test_dialect(), &graph, &limits)
+        .unwrap();
     assert_eq!(
         plan.sql(),
         "SELECT \"id\", \"title\", \"tenant_id\", \"account_id\" FROM \"projects\" ORDER BY \
@@ -1719,7 +1737,7 @@ fn sqlite_rendering_uses_dialect_specific_sql() {
         c().tags.contains("rust"),
         c().total.gte(100),
     ]);
-    let rendered = q.render_for(appframe::db::Dialect::Sqlite).unwrap();
+    let rendered = q.render(&appframe::db::Sqlite).unwrap();
     assert!(rendered.sql.contains("IN (?, ?)"), "{}", rendered.sql);
     assert!(
         rendered
@@ -1740,6 +1758,6 @@ fn sqlite_rendering_uses_dialect_specific_sql() {
         appframe::db::FilterOperator::Like,
         appframe::db::Operand::one("op%".to_owned()),
     )]);
-    let like_err = like_q.render_for(appframe::db::Dialect::Sqlite);
+    let like_err = like_q.render(&appframe::db::Sqlite);
     assert!(like_err.is_err());
 }

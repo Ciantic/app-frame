@@ -168,8 +168,8 @@ async fn a_list_length_does_not_change_the_statement() {
     let many = OrderLive::query().filters([c().status.any(fifty)]);
 
     assert_eq!(
-        two.render().unwrap().sql,
-        many.render().unwrap().sql,
+        two.render(&appframe::db::Postgres).unwrap().sql,
+        many.render(&appframe::db::Postgres).unwrap().sql,
         "one statement shape, whatever the list holds"
     );
     // Both open rows and the paid one.
@@ -197,7 +197,7 @@ async fn paging_binds_its_parameters() {
     let none = OrderLive::query().limit(0);
 
     assert!(matches!(
-        none.render(),
+        none.render(&appframe::db::Postgres),
         Err(appframe::db::query::Error::Limit)
     ));
 }
@@ -290,7 +290,7 @@ async fn a_sparse_selection_returns_its_columns() {
         .filters([c().total.eq(100)]);
 
     assert_eq!(
-        query.render().unwrap().sql,
+        query.render(&appframe::db::Postgres).unwrap().sql,
         "SELECT \"status\", \"total\" FROM \"orders_live\" WHERE \"total\" = $1 ORDER BY \"id\" \
          ASC"
     );
@@ -311,7 +311,7 @@ async fn the_handles_build_a_projection_that_runs() {
         .filters([c().total.eq(100)]);
 
     assert_eq!(
-        query.render().unwrap().sql,
+        query.render(&appframe::db::Postgres).unwrap().sql,
         "SELECT \"status\" FROM \"orders_live\" WHERE \"total\" = $1 ORDER BY \"id\" ASC"
     );
 
@@ -470,7 +470,7 @@ async fn a_subquery_model_projects_and_pages_like_a_table() {
         .limit(1);
 
     assert_eq!(
-        query.render().unwrap().sql,
+        query.render(&appframe::db::Postgres).unwrap().sql,
         "SELECT \"status\" FROM (SELECT status, max(total) AS total FROM orders_live GROUP BY \
          status) AS \"subquery\" WHERE \"total\" >= $1 LIMIT $2"
     );
@@ -501,7 +501,9 @@ async fn fetch_all_decodes_the_whole_row_into_the_model() {
 #[tokio::test]
 async fn plan_selected_rejects_a_query_without_a_selection() {
     let limits = QueryLimits::default();
-    let Err(error) = OrderLive::query().plan_selected(&limits) else {
+    let Err(error) =
+        OrderLive::query().plan_selected(&appframe::db::Dialect::default_compiled(), &limits)
+    else {
         panic!("the query reads every column");
     };
 
@@ -598,7 +600,7 @@ async fn plan_selected_surfaces_the_render_error_before_any_sql_runs() {
     let limits = QueryLimits::default();
     let Err(error) = OrderLive::query()
         .select(appframe::db::Columns::default())
-        .plan_selected(&limits)
+        .plan_selected(&appframe::db::Dialect::default_compiled(), &limits)
     else {
         panic!("the projection is empty");
     };
@@ -813,7 +815,7 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
         );
 
     let rows = query
-        .plan_projections(&graph, &limits)
+        .plan_projections(&appframe::db::Postgres, &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -851,7 +853,7 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
     )
     .unwrap();
     let cust_rows = nested
-        .plan_projections(&graph, &limits)
+        .plan_projections(&appframe::db::Postgres, &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -871,7 +873,7 @@ async fn live_includes_composite_keys_per_parent_paging_and_nested_includes() {
                 .order_by([itc.amount.asc()])
                 .limit(2),
         )
-        .plan_into::<InvoiceDto>(&limits)
+        .plan_into::<InvoiceDto>(&appframe::db::Postgres, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -1070,7 +1072,7 @@ async fn sqlite_queries_arrays_subquery_and_includes() {
                 .order_by([itc.amount.desc()])
                 .limit(2),
         )
-        .plan_projections_for(db.dialect(), &graph, &limits)
+        .plan_projections(&db, &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -1097,7 +1099,7 @@ async fn sqlite_queries_arrays_subquery_and_includes() {
                 .order_by([itc.amount.asc()])
                 .limit(2),
         )
-        .plan_into_for::<InvoiceDto>(db.dialect(), &limits)
+        .plan_into::<InvoiceDto>(&db, &limits)
         .unwrap()
         .execute(&db)
         .await

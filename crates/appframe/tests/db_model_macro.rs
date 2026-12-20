@@ -493,16 +493,13 @@ fn explicit_storage_applies_to_columns_and_inherited_defaults() {
     assert_eq!(label.default_sql.map(|d| d.sqlite), Some("'sq'"));
     #[cfg(feature = "postgres")]
     {
-        let sql =
-            appframe::db::ddl::generate_for(appframe::db::Dialect::Postgres, &tables, &tables)
-                .unwrap();
+        let sql = appframe::db::ddl::generate(&appframe::db::Postgres, &tables, &tables).unwrap();
         assert!(sql.contains("varchar not null default 'pg'"), "{sql}");
         assert!(sql.contains("timestamptz not null default now()"), "{sql}");
     }
     #[cfg(feature = "sqlite")]
     {
-        let sql = appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &tables, &tables)
-            .unwrap();
+        let sql = appframe::db::ddl::generate(&appframe::db::Sqlite, &tables, &tables).unwrap();
         assert!(sql.contains("varchar(20) not null default 'sq'"), "{sql}");
         assert!(sql.contains("varchar(100)"), "{sql}");
         assert!(sql.contains(SQLITE_NOW_EXPR), "{sql}");
@@ -515,7 +512,7 @@ async fn sqlite_uses_declared_column_types_and_defaults() {
     use appframe::db::Db;
     let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     let tables = [EngineRecord::meta().into_table()];
-    let sql = appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap();
+    let sql = appframe::db::ddl::generate(&db, &tables, &tables).unwrap();
     db.execute_raw(&sql).await.unwrap();
     let drift = appframe::db::sqlite::schema::check_live_schema_against_models(&db, &tables)
         .await

@@ -1,4 +1,4 @@
-use crate::db::SQLITE_TIMESTAMP_FORMAT;
+use super::SQLITE_TIMESTAMP_FORMAT;
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;

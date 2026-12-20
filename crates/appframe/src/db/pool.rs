@@ -1,10 +1,34 @@
 //! Database trait, generic pool/transaction handle, and runtime-dispatched `AnyDb` wrapper.
 
+use crate::db::DeleteError;
+use crate::db::DeleteKey;
+use crate::db::DeleteLimits;
 use crate::db::Dialect;
+use crate::db::ErasedColumn;
+use crate::db::FromDbRow;
+use crate::db::InsertError;
+use crate::db::InsertRow;
+use crate::db::JoinKeyVal;
+use crate::db::MergeError;
+use crate::db::MergeLimits;
+use crate::db::MergeOutcome;
+use crate::db::MergeRow;
+use crate::db::Meta;
+use crate::db::PatchError;
+use crate::db::PatchLimits;
+use crate::db::PatchRow;
+use crate::db::PlannedChildSql;
+use crate::db::QueryLimits;
+use crate::db::RawQuery;
+use crate::db::Rendered;
+use crate::db::RenderedInsert;
+use crate::db::SqlDialect;
+use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
 #[cfg(feature = "postgres")]
 use crate::db::postgres::PgDb;
+use crate::db::query;
 #[cfg(feature = "sqlite")]
 use crate::db::sqlite::SqliteDb;
 use sqlx::AssertSqlSafe;
@@ -278,19 +302,8 @@ where
     result
 }
 
-#[doc(hidden)]
-pub enum BackendRef<'a> {
-    #[cfg(feature = "postgres")]
-    Postgres(&'a PgDb),
-    #[cfg(feature = "sqlite")]
-    Sqlite(&'a SqliteDb),
-}
-
 /// Sealed trait implemented by `PgDb`, `SqliteDb`, and `AnyDb`.
-pub trait Db: sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
-    /// Returns the active SQL dialect for this handle.
-    fn dialect(&self) -> Dialect;
-
+pub trait Db: SqlDialect + sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
     /// Returns `true` when this handle is bound to an active transaction.
     fn in_transaction(&self) -> bool;
 
@@ -343,7 +356,56 @@ pub trait Db: sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
         E: From<sqlx::Error> + Send;
 
     #[doc(hidden)]
-    fn as_backend(&self) -> BackendRef<'_>;
+    fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> impl Future<Output = Result<Vec<DbRow>, query::Error>> + Send;
+
+    #[doc(hidden)]
+    fn execute_patch<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: PatchLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<R>, PatchError>> + Send
+    where
+        P: PatchRow,
+        R: FromDbRow + Send;
+
+    #[doc(hidden)]
+    fn execute_merge<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<MergeOutcome<R>>, MergeError>> + Send
+    where
+        P: MergeRow,
+        R: FromDbRow + Send;
+
+    #[doc(hidden)]
+    fn execute_delete<K, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<R>, DeleteError>> + Send
+    where
+        K: DeleteKey,
+        R: FromDbRow + Send;
+
+    #[doc(hidden)]
+    fn check_schema(
+        &self,
+        models: &[TableMeta],
+    ) -> impl Future<Output = sqlx::Result<Vec<String>>> + Send;
 
     #[doc(hidden)]
     fn into_any(&self) -> AnyDb;
@@ -407,6 +469,16 @@ impl AnyDb {
             AnyDb::Pg(_) => None,
         }
     }
+
+    /// Returns the active [`Dialect`] of the wrapped handle.
+    pub fn dialect(&self) -> Dialect {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.dialect(),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.dialect(),
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -439,7 +511,7 @@ impl From<SqlitePool> for AnyDb {
 
 impl sealed::Sealed for AnyDb {}
 
-impl Db for AnyDb {
+impl SqlDialect for AnyDb {
     fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "postgres")]
@@ -449,6 +521,99 @@ impl Db for AnyDb {
         }
     }
 
+    fn render_select(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        raw: &RawQuery,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, query::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.render_select(
+                meta,
+                columns,
+                raw,
+                limits,
+                extra_select,
+                apply_default_limit,
+            ),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.render_select(
+                meta,
+                columns,
+                raw,
+                limits,
+                extra_select,
+                apply_default_limit,
+            ),
+        }
+    }
+
+    fn render_child_batch_plan(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        local_and_target_cols: (&[&str], &[&str]),
+        child_query: &RawQuery,
+        is_many: bool,
+        extra_select: &[&str],
+        limits: &QueryLimits,
+    ) -> Result<PlannedChildSql, query::Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.render_child_batch_plan(
+                meta,
+                columns,
+                local_and_target_cols,
+                child_query,
+                is_many,
+                extra_select,
+                limits,
+            ),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.render_child_batch_plan(
+                meta,
+                columns,
+                local_and_target_cols,
+                child_query,
+                is_many,
+                extra_select,
+                limits,
+            ),
+        }
+    }
+
+    fn render_insert<P: InsertRow>(
+        &self,
+        meta: &TableMeta,
+        entries: &[P],
+    ) -> Result<Vec<RenderedInsert>, InsertError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.render_insert(meta, entries),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.render_insert(meta, entries),
+        }
+    }
+
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.generate_ddl_body(owned, known),
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.generate_ddl_body(owned, known),
+        }
+    }
+}
+
+impl Db for AnyDb {
     fn in_transaction(&self) -> bool {
         match self {
             #[cfg(feature = "postgres")]
@@ -526,12 +691,103 @@ impl Db for AnyDb {
         }
     }
 
-    fn as_backend(&self) -> BackendRef<'_> {
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
         match self {
             #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => BackendRef::Postgres(db),
+            AnyDb::Pg(db) => db.execute_child_batches(planned, key_batches).await,
             #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => BackendRef::Sqlite(db),
+            AnyDb::Sqlite(db) => db.execute_child_batches(planned, key_batches).await,
+        }
+    }
+
+    async fn execute_patch<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: PatchLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, PatchError>
+    where
+        P: PatchRow,
+        R: FromDbRow + Send,
+    {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => {
+                db.execute_patch(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => {
+                db.execute_patch(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+        }
+    }
+
+    async fn execute_merge<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<MergeOutcome<R>>, MergeError>
+    where
+        P: MergeRow,
+        R: FromDbRow + Send,
+    {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => {
+                db.execute_merge(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => {
+                db.execute_merge(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+        }
+    }
+
+    async fn execute_delete<K, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, DeleteError>
+    where
+        K: DeleteKey,
+        R: FromDbRow + Send,
+    {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => {
+                db.execute_delete(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => {
+                db.execute_delete(meta, entries, returning_cols, limits, result_key)
+                    .await
+            }
+        }
+    }
+
+    async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            AnyDb::Pg(db) => db.check_schema(models).await,
+            #[cfg(feature = "sqlite")]
+            AnyDb::Sqlite(db) => db.check_schema(models).await,
         }
     }
 

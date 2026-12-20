@@ -1,9 +1,9 @@
 //! Inserting rows: one `INSERT` per entry, all in one transaction, returning the inserted primary keys.
 
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::Meta;
 use crate::db::Model;
+use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
@@ -49,19 +49,17 @@ impl<P: InsertRow> InsertQuery<P> {
         }
     }
 
-    /// One statement per entry, in entry order, rendered for the default compiled dialect.
-    pub fn render(&self) -> Result<Vec<RenderedInsert>, InsertError> {
-        self.render_for(Dialect::default_compiled())
-    }
-
     /// One statement per entry, in entry order, rendered for `dialect`.
-    pub fn render_for(&self, dialect: Dialect) -> Result<Vec<RenderedInsert>, InsertError> {
+    pub fn render(
+        &self,
+        dialect: &(impl SqlDialect + ?Sized),
+    ) -> Result<Vec<RenderedInsert>, InsertError> {
         let meta = match P::Model::meta() {
             Meta::Table(meta) => meta,
             Meta::SubQuery(_) | Meta::Fragment(_) => return Err(InsertError::NotATable),
         };
 
-        dispatch_dialect!(dialect, insert::render(meta, &self.entries))
+        dialect.render_insert(meta, &self.entries)
     }
 
     /// Renders first, then runs one transaction (savepoint when nested); a failure rolls all back.
@@ -70,7 +68,7 @@ impl<P: InsertRow> InsertQuery<P> {
             return Ok(Vec::new());
         }
 
-        let statements = self.render_for(db.dialect())?;
+        let statements = self.render(db)?;
         db.transaction(|tx| async move {
             let mut rows = Vec::with_capacity(statements.len());
 

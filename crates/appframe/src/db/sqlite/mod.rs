@@ -12,11 +12,146 @@ pub mod schema;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbRow;
+use crate::db::DeleteDialect;
+use crate::db::DeleteError;
+use crate::db::DeleteKey;
+use crate::db::DeleteLimits;
+use crate::db::Dialect;
+use crate::db::ErasedColumn;
+use crate::db::InsertError;
+use crate::db::InsertRow;
+use crate::db::MergeDialect;
+use crate::db::MergeError;
+use crate::db::MergeLimits;
+use crate::db::MergeRow;
+use crate::db::MergeStep;
+use crate::db::Meta;
+use crate::db::PatchDialect;
+use crate::db::PatchError;
+use crate::db::PatchLimits;
+use crate::db::PatchRow;
+use crate::db::PlannedChildSql;
+use crate::db::QueryLimits;
+use crate::db::RawQuery;
+use crate::db::Rendered;
+use crate::db::RenderedDelete;
+use crate::db::RenderedInsert;
+use crate::db::RenderedPatch;
+use crate::db::SqlDialect;
 use crate::db::TableMeta;
+use crate::db::query;
 use crate::db::query::render::quoted;
 pub use pool::SqliteDb;
 use rust_decimal::Decimal;
 use sqlx::sqlite::SqliteConnectOptions;
+
+/// Canonical UTC RFC3339 format used for SQLite `TEXT` timestamps so lexical order matches time.
+pub const SQLITE_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
+
+/// SQLite SQL dialect marker implementing [`SqlDialect`] and batch mutation dialect traits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Sqlite;
+
+impl SqlDialect for Sqlite {
+    fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
+
+    fn render_select(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        raw: &RawQuery,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, query::Error> {
+        render::render_select(
+            meta,
+            columns,
+            raw,
+            limits,
+            extra_select,
+            apply_default_limit,
+        )
+    }
+
+    fn render_child_batch_plan(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        local_and_target_cols: (&[&str], &[&str]),
+        child_query: &RawQuery,
+        is_many: bool,
+        extra_select: &[&str],
+        limits: &QueryLimits,
+    ) -> Result<PlannedChildSql, query::Error> {
+        plan::render_child_batch_plan(
+            meta,
+            columns,
+            local_and_target_cols,
+            child_query,
+            is_many,
+            extra_select,
+            limits,
+        )
+    }
+
+    fn render_insert<P: InsertRow>(
+        &self,
+        meta: &TableMeta,
+        entries: &[P],
+    ) -> Result<Vec<RenderedInsert>, InsertError> {
+        insert::render(meta, entries)
+    }
+
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        ddl::generate_body(owned, known)
+    }
+}
+
+impl<P: PatchRow> PatchDialect<P> for Sqlite {
+    type Output = Vec<RenderedPatch>;
+
+    fn render_patch(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: PatchLimits,
+    ) -> Result<Self::Output, PatchError> {
+        patch::plan(entries, returning, limits)
+    }
+}
+
+impl<P: MergeRow> MergeDialect<P> for Sqlite {
+    type Output = Vec<MergeStep>;
+
+    fn render_merge(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: MergeLimits,
+    ) -> Result<Self::Output, MergeError> {
+        merge::plan(entries, returning, limits)
+    }
+}
+
+impl<K: DeleteKey> DeleteDialect<K> for Sqlite {
+    type Output = Vec<RenderedDelete>;
+
+    fn render_delete(
+        &self,
+        entries: &[K],
+        returning: &[&str],
+        limits: DeleteLimits,
+    ) -> Result<Self::Output, DeleteError> {
+        delete::plan(entries, returning, limits)
+    }
+}
 
 /// Registers exact decimal comparisons on every connection created from these options.
 pub fn configure(options: SqliteConnectOptions) -> SqliteConnectOptions {

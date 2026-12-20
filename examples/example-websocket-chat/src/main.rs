@@ -11,7 +11,9 @@ use tokio::net::TcpListener;
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if std::env::args().any(|arg| arg == "--schema") {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/schema.sql");
-        SCHEMA.write(path).map_err(|problems| problems.join("\n"))?;
+        SCHEMA
+            .write(&appframe::db::Postgres, path)
+            .map_err(|problems| problems.join("\n"))?;
         println!("Wrote schema SQL to {path}");
         return Ok(());
     }

@@ -220,16 +220,8 @@ where
     .await
 }
 
-pub(crate) fn plan<K: DeleteKey>(
-    entries: &[K],
-    returning_cols: &[&str],
-    limits: DeleteLimits,
-) -> Result<Vec<RenderedDelete>, DeleteError> {
-    Ok(vec![render(entries, returning_cols, limits)?])
-}
-
 /// Renders a single-row `DELETE ... RETURNING` or multi-row PostgreSQL `DELETE ... USING unnest(...) RETURNING`.
-fn render<K: DeleteKey>(
+pub(crate) fn render<K: DeleteKey>(
     entries: &[K],
     returning_cols: &[&str],
     limits: DeleteLimits,

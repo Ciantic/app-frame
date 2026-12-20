@@ -68,7 +68,7 @@ fn a_versioned_key_renders_key_and_version_predicates() {
         id: id(1),
         version: 3,
     }])
-    .render()
+    .render(&appframe::db::Postgres)
     .unwrap();
 
     assert_eq!(
@@ -87,7 +87,9 @@ fn a_composite_key_keeps_declaration_order() {
         version: 2,
     };
 
-    let rendered = Translation::delete([key]).render().unwrap();
+    let rendered = Translation::delete([key])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -104,7 +106,7 @@ fn a_composite_key_keeps_declaration_order() {
 #[test]
 fn a_model_without_version_deletes_by_key_only() {
     let rendered = AppendOnly::delete([AppendOnlyDelete { id: id(1) }])
-        .render()
+        .render(&appframe::db::Postgres)
         .unwrap();
 
     assert_eq!(
@@ -114,7 +116,9 @@ fn a_model_without_version_deletes_by_key_only() {
     assert_eq!(rendered.values, vec![json!(id(1))]);
 
     let key: AppendOnlyPK = AppendOnlyDelete { id: id(1) };
-    let rendered = AppendOnly::delete([key]).render().unwrap();
+    let rendered = AppendOnly::delete([key])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -135,7 +139,7 @@ fn multi_row_batch_renders_unnest_statement() {
             version: 4,
         },
     ])
-    .render()
+    .render(&appframe::db::Postgres)
     .unwrap();
 
     assert_eq!(
@@ -147,12 +151,26 @@ fn multi_row_batch_renders_unnest_statement() {
 
 #[test]
 fn an_empty_batch_is_rejected() {
-    let error = Widget::delete([]).render().unwrap_err();
-
-    assert!(
-        matches!(error, appframe::db::DeleteError::EmptyBatch),
-        "{error}"
-    );
+    #[cfg(feature = "postgres")]
+    {
+        let error = Widget::delete([])
+            .render(&appframe::db::Postgres)
+            .unwrap_err();
+        assert!(
+            matches!(error, appframe::db::DeleteError::EmptyBatch),
+            "{error}"
+        );
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let error = Widget::delete([])
+            .render(&appframe::db::Sqlite)
+            .unwrap_err();
+        assert!(
+            matches!(error, appframe::db::DeleteError::EmptyBatch),
+            "{error}"
+        );
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -162,9 +180,7 @@ fn sqlite_plans_one_delete_per_identity() {
         id: id(key),
         version: 3,
     }));
-    let steps = query
-        .plan_returning_for(appframe::db::Dialect::Sqlite)
-        .unwrap();
+    let steps = query.render_returning(&appframe::db::Sqlite).unwrap();
     assert_eq!(steps.len(), 2);
     assert!(steps[0].sql.contains("\"id\" = ? AND \"version\" = ?"));
     assert_eq!(steps[1].values, vec![json!(id(2)), json!(3)]);

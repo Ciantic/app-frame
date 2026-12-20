@@ -1,7 +1,6 @@
 //! Applying a batch of patches: PG `UPDATE ... FROM unnest(...)` or SQLite per-entry `UPDATE ... RETURNING`.
 
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::DialectSql;
 use crate::db::Meta;
 use crate::db::Model;
@@ -106,6 +105,19 @@ pub trait PatchRow: crate::db::WriteGuardRow + PatchBackend + Sized + Send + Syn
     ) -> Result<bool, sqlx::Error>;
 }
 
+/// Per-dialect patch rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+pub trait PatchDialect<P: PatchRow> {
+    type Output;
+
+    #[doc(hidden)]
+    fn render_patch(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: PatchLimits,
+    ) -> Result<Self::Output, PatchError>;
+}
+
 /// A batch of patches executed in one transaction, returning `PK`/`PKV` or full rows in input order.
 pub struct PatchQuery<P: PatchRow> {
     entries: Vec<P>,
@@ -134,48 +146,22 @@ impl<P: PatchRow> PatchQuery<P> {
         self
     }
 
-    pub fn render(&self) -> Result<RenderedPatch, PatchError> {
-        self.render_for(Dialect::default_compiled())
-    }
-
-    pub fn render_for(&self, dialect: Dialect) -> Result<RenderedPatch, PatchError> {
-        Self::single(self.plan_for(dialect)?)
-    }
-
-    pub fn plan_for(&self, dialect: Dialect) -> Result<Vec<RenderedPatch>, PatchError> {
+    pub fn render<D: PatchDialect<P>>(&self, dialect: &D) -> Result<D::Output, PatchError> {
         let meta = table_meta::<P>()?;
         let mut returning = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        self.plan(dialect, &returning)
+        dialect.render_patch(&self.entries, &returning, self.limits)
     }
 
-    pub fn render_returning(&self) -> Result<RenderedPatch, PatchError> {
-        self.render_returning_for(Dialect::default_compiled())
-    }
-
-    pub fn render_returning_for(&self, dialect: Dialect) -> Result<RenderedPatch, PatchError> {
-        Self::single(self.plan_returning_for(dialect)?)
-    }
-
-    pub fn plan_returning_for(&self, dialect: Dialect) -> Result<Vec<RenderedPatch>, PatchError> {
+    pub fn render_returning<D: PatchDialect<P>>(
+        &self,
+        dialect: &D,
+    ) -> Result<D::Output, PatchError> {
         let meta = table_meta::<P>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        self.plan(dialect, &returning)
-    }
-
-    fn single(mut steps: Vec<RenderedPatch>) -> Result<RenderedPatch, PatchError> {
-        if steps.len() != 1 {
-            return Err(PatchError::SqlError(
-                "multi-statement patch needs plan_for".into(),
-            ));
-        }
-        Ok(steps.remove(0))
-    }
-
-    fn plan(&self, dialect: Dialect, returning: &[&str]) -> Result<Vec<RenderedPatch>, PatchError> {
-        dispatch_dialect!(dialect, patch::plan(&self.entries, returning, self.limits))
+        dialect.render_patch(&self.entries, &returning, self.limits)
     }
 
     /// Executes the patch batch in one transaction and returns `P::Result` in input order.
@@ -185,12 +171,10 @@ impl<P: PatchRow> PatchQuery<P> {
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        dispatch_backend!(
-            db,
-            patch::execute(meta, &self.entries, &returning, self.limits, |value| {
-                key_string(&P::key_from_result(value))
-            })
-        )
+        db.execute_patch(meta, &self.entries, &returning, self.limits, |value| {
+            key_string(&P::key_from_result(value))
+        })
+        .await
     }
 
     /// Executes a single-row patch and returns its `P::Result`.
@@ -208,12 +192,10 @@ impl<P: PatchRow> PatchQuery<P> {
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        dispatch_backend!(
-            db,
-            patch::execute(meta, &self.entries, &returning, self.limits, |value| {
-                key_string(&P::key_from_model(value))
-            })
-        )
+        db.execute_patch(meta, &self.entries, &returning, self.limits, |value| {
+            key_string(&P::key_from_model(value))
+        })
+        .await
     }
 
     /// Executes a single-row patch and returns the full updated `P::Model` row.

@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Some(path) = cli.schema_out {
         let dialect = parse_dialect(&cli.schema_dialect)?;
         SCHEMA
-            .write_for(dialect, &path)
+            .write(&dialect, &path)
             .map_err(|problems| problems.join("\n"))?;
         println!("Wrote {dialect:?} schema SQL to {}", path.display());
         return Ok(());
@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if cli.schema {
         let dialect = parse_dialect(&cli.schema_dialect)?;
         SCHEMA
-            .write_for(dialect, SCHEMA_PATH)
+            .write(&dialect, SCHEMA_PATH)
             .map_err(|problems| problems.join("\n"))?;
         println!("Wrote {dialect:?} schema SQL to {SCHEMA_PATH}");
         return Ok(());

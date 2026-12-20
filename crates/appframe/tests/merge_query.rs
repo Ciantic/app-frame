@@ -126,7 +126,9 @@ fn versioned_tenant_merge_renders_expected_sql() {
         version: None,
     };
 
-    let rendered = Widget::merge([entry]).render().unwrap();
+    let rendered = Widget::merge([entry])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert!(rendered.sql.contains("MERGE INTO \"widget\" AS _t"));
     assert!(
@@ -165,7 +167,9 @@ fn unversioned_composite_key_merge_renders_without_version_guards() {
         value: "Hello!".to_owned(),
     };
 
-    let rendered = Translation::merge([entry]).render().unwrap();
+    let rendered = Translation::merge([entry])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert!(rendered.sql.contains(
         "ON _t.\"lang\" = _v.\"k_0\" AND _t.\"key\" = _v.\"k_1\" WHEN MATCHED THEN UPDATE SET"
@@ -184,7 +188,12 @@ fn unversioned_composite_key_merge_renders_without_version_guards() {
 
 #[test]
 fn preconditions_reject_empty_oversized_and_duplicate_batches() {
-    let empty_err = Widget::merge([]).render().unwrap_err();
+    #[cfg(feature = "postgres")]
+    let dialect = appframe::db::Postgres;
+    #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+    let dialect = appframe::db::Sqlite;
+
+    let empty_err = Widget::merge([]).render(&dialect).unwrap_err();
     assert!(matches!(empty_err, MergeError::EmptyBatch), "{empty_err}");
 
     let entry = WidgetMerge {
@@ -199,7 +208,7 @@ fn preconditions_reject_empty_oversized_and_duplicate_batches() {
     };
 
     let dup_err = Widget::merge([entry.clone(), entry.clone()])
-        .render()
+        .render(&dialect)
         .unwrap_err();
     assert!(
         matches!(dup_err, MergeError::DuplicateKey { .. }),
@@ -208,7 +217,7 @@ fn preconditions_reject_empty_oversized_and_duplicate_batches() {
 
     let big_err = Widget::merge([entry])
         .with_limits(MergeLimits { max_batch_size: 0 })
-        .render()
+        .render(&dialect)
         .unwrap_err();
     assert!(
         matches!(big_err, MergeError::BatchTooLarge { actual: 1, max: 0 }),
@@ -225,7 +234,7 @@ fn sqlite_plans_conditional_insert_for_unversioned_merge() {
         value: "Hello!".to_owned(),
     };
     let plan = Translation::merge([entry])
-        .plan_for(appframe::db::Dialect::Sqlite)
+        .render(&appframe::db::Sqlite)
         .unwrap();
     let [appframe::db::MergeStep::UpdateOrInsert { update, insert }] = plan.as_slice() else {
         panic!("{plan:?}")

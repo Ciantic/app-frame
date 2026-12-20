@@ -25,7 +25,7 @@ struct Amount {
 async fn check_amounts(db: impl Db) {
     use appframe::db::Model;
     let tables = [Amount::meta().into_table()];
-    db.execute_raw(&appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap())
+    db.execute_raw(&appframe::db::ddl::generate(&db, &tables, &tables).unwrap())
         .await
         .unwrap();
     db.execute_raw(
@@ -139,7 +139,7 @@ async fn merge_batches_distinguish_binary_values_from_arrays() {
         #[cfg(feature = "sqlite")]
         AnyDb::from(SqliteDb::connect_memory().await.unwrap()),
     ] {
-        db.execute_raw(&appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap())
+        db.execute_raw(&appframe::db::ddl::generate(&db, &tables, &tables).unwrap())
             .await
             .unwrap();
         let outcomes = Payload::merge([

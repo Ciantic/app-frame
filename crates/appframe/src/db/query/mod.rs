@@ -3,8 +3,8 @@
 use crate::db::Column;
 use crate::db::Columns;
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::Queryable;
+use crate::db::SqlDialect;
 use crate::db::codec::FromDbRow;
 use crate::schema::FilterOperator;
 use indexmap::IndexMap;
@@ -284,35 +284,15 @@ impl<M: Queryable> Query<M> {
         serde::parse_with::<M>(json, graph, limits)
     }
 
-    /// The SQL and its parameters rendered for the default compiled dialect.
-    pub fn render(&self) -> Result<Rendered, Error> {
-        self.render_for(Dialect::default_compiled())
-    }
-
     /// The SQL and its parameters rendered for `dialect`.
-    pub fn render_for(&self, dialect: Dialect) -> Result<Rendered, Error> {
+    pub fn render(&self, dialect: &(impl SqlDialect + ?Sized)) -> Result<Rendered, Error> {
         render::render_model::<M>(&self.raw, &QueryLimits::default(), &[], false, dialect)
     }
 
-    /// Renders SQL with explicit limits, extra join columns, and optional default limit.
+    /// Renders SQL for `dialect` with explicit limits, extra join columns, and optional default limit.
     pub fn render_with(
         &self,
-        limits: &QueryLimits,
-        extra_select: &[&str],
-        apply_default_limit: bool,
-    ) -> Result<Rendered, Error> {
-        self.render_with_for(
-            Dialect::default_compiled(),
-            limits,
-            extra_select,
-            apply_default_limit,
-        )
-    }
-
-    /// Renders SQL for `dialect` with explicit limits, extra join columns, and optional default limit.
-    pub fn render_with_for(
-        &self,
-        dialect: Dialect,
+        dialect: &(impl SqlDialect + ?Sized),
         limits: &QueryLimits,
         extra_select: &[&str],
         apply_default_limit: bool,
@@ -326,18 +306,10 @@ impl<M: Queryable> Query<M> {
         )
     }
 
-    /// Plans full `M` row decoding for the default compiled dialect.
-    pub fn plan_models(&self, limits: &QueryLimits) -> Result<QueryPlan<M>, Error>
-    where
-        M: FromDbRow + Send + Unpin,
-    {
-        plan::plan_models::<M>(self, limits, Dialect::default_compiled())
-    }
-
     /// Plans full `M` row decoding for `dialect`, rejecting partial `select` or `include`.
-    pub fn plan_models_for(
+    pub fn plan_models(
         &self,
-        dialect: Dialect,
+        dialect: &(impl SqlDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M>, Error>
     where
@@ -346,18 +318,10 @@ impl<M: Queryable> Query<M> {
         plan::plan_models::<M>(self, limits, dialect)
     }
 
-    /// Plans projected `M::Select` row decoding for the default compiled dialect.
-    pub fn plan_selected(&self, limits: &QueryLimits) -> Result<QueryPlan<M::Select>, Error>
-    where
-        M::Select: Send + Unpin,
-    {
-        plan::plan_selected::<M>(self, limits, Dialect::default_compiled())
-    }
-
     /// Plans projected `M::Select` row decoding for `dialect`, requiring an explicit `select` and no `include`.
-    pub fn plan_selected_for(
+    pub fn plan_selected(
         &self,
-        dialect: Dialect,
+        dialect: &(impl SqlDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
     where
@@ -366,22 +330,10 @@ impl<M: Queryable> Query<M> {
         plan::plan_selected::<M>(self, limits, dialect)
     }
 
-    /// Plans dynamic `M::Select` projection decoding for the default compiled dialect.
+    /// Plans dynamic `M::Select` projection decoding for `dialect` with split-query `include`s.
     pub fn plan_projections(
         &self,
-        graph: &QueryGraph,
-        limits: &QueryLimits,
-    ) -> Result<QueryPlan<M::Select>, Error>
-    where
-        M::Select: ::serde::Serialize + Send + Unpin,
-    {
-        plan::plan_projections::<M>(self, graph, limits, Dialect::default_compiled())
-    }
-
-    /// Plans dynamic `M::Select` projection decoding for `dialect` with split-query `include`s.
-    pub fn plan_projections_for(
-        &self,
-        dialect: Dialect,
+        dialect: &(impl SqlDialect + ?Sized),
         graph: &QueryGraph,
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
@@ -391,18 +343,10 @@ impl<M: Queryable> Query<M> {
         plan::plan_projections::<M>(self, graph, limits, dialect)
     }
 
-    /// Plans static DTO projection (`#[derive(DbProjection)]`) for the default compiled dialect.
+    /// Plans static DTO projection (`#[derive(DbProjection)]`) for `dialect`.
     pub fn plan_into<Dto: QueryProjection<M>>(
         &self,
-        limits: &QueryLimits,
-    ) -> Result<QueryPlan<Dto>, Error> {
-        projection::plan_into::<M, Dto>(self, limits, Dialect::default_compiled())
-    }
-
-    /// Plans static DTO projection (`#[derive(DbProjection)]`) for `dialect`.
-    pub fn plan_into_for<Dto: QueryProjection<M>>(
-        &self,
-        dialect: Dialect,
+        dialect: &(impl SqlDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<Dto>, Error> {
         projection::plan_into::<M, Dto>(self, limits, dialect)
@@ -415,12 +359,12 @@ impl<M: Queryable> Query<M> {
     {
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
-                message: "`fetch_all` does not support `include`; use `plan_projections_for` or \
-                          `plan_into_for`"
+                message: "`fetch_all` does not support `include`; use `plan_projections` or \
+                          `plan_into`"
                     .to_owned(),
             });
         }
-        let rendered = self.render_for(db.dialect())?;
+        let rendered = self.render(db)?;
         if let Some(select) = &self.raw.select
             && !M::Column::all()
                 .iter()
@@ -453,12 +397,12 @@ impl<M: Queryable> Query<M> {
     {
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
-                message: "`fetch_optional` does not support `include`; use `plan_projections_for` \
-                          or `plan_into_for`"
+                message: "`fetch_optional` does not support `include`; use `plan_projections` or \
+                          `plan_into`"
                     .to_owned(),
             });
         }
-        let rendered = self.render_for(db.dialect())?;
+        let rendered = self.render(db)?;
         if let Some(select) = &self.raw.select
             && !M::Column::all()
                 .iter()
@@ -480,11 +424,11 @@ impl<M: Queryable> Query<M> {
         }
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
-                message: "`fetch_selected` does not support `include`; use `plan_projections_for`"
+                message: "`fetch_selected` does not support `include`; use `plan_projections`"
                     .to_owned(),
             });
         }
-        let rendered = self.render_for(db.dialect())?;
+        let rendered = self.render(db)?;
         let rows = db.fetch_all_raw(rendered.sql, rendered.arguments).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
@@ -508,11 +452,11 @@ impl<M: Queryable> Query<M> {
         if !self.raw.includes.is_empty() {
             return Err(Error::UnsupportedQueryOp {
                 message: "`fetch_optional_selected` does not support `include`; use \
-                          `plan_projections_for`"
+                          `plan_projections`"
                     .to_owned(),
             });
         }
-        let rendered = self.render_for(db.dialect())?;
+        let rendered = self.render(db)?;
         let row = db
             .fetch_optional_raw(rendered.sql, rendered.arguments)
             .await?;

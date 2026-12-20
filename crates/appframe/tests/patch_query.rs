@@ -141,7 +141,9 @@ fn a_set_and_a_cleared_field_render_one_statement() {
         version: 3,
     };
 
-    let rendered = Widget::patch([patch]).render().unwrap();
+    let rendered = Widget::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -167,7 +169,9 @@ fn absent_fields_are_omitted() {
         version: 3,
     };
 
-    let rendered = Widget::patch([patch]).render().unwrap();
+    let rendered = Widget::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -200,7 +204,9 @@ fn multi_row_batch_renders_unnest_statement() {
         version: 2,
     };
 
-    let rendered = Widget::patch([first, second]).render().unwrap();
+    let rendered = Widget::patch([first, second])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -221,7 +227,9 @@ fn a_composite_key_keeps_declaration_order() {
     assert_eq!(patch.lang, "en");
     assert_eq!(patch.key, "greeting");
 
-    let rendered = Translation::patch([patch]).render().unwrap();
+    let rendered = Translation::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -243,7 +251,9 @@ fn a_model_without_version_has_no_predicate_or_bump() {
         created_at: Patch::Absent,
     };
 
-    let rendered = AppendOnly::patch([patch]).render().unwrap();
+    let rendered = AppendOnly::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -265,7 +275,9 @@ fn a_flattened_patch_contributes_its_columns() {
         version: 1,
     };
 
-    let rendered = Frame::patch([patch]).render().unwrap();
+    let rendered = Frame::patch([patch])
+        .render(&appframe::db::Postgres)
+        .unwrap();
 
     assert_eq!(
         rendered.sql,
@@ -322,16 +334,36 @@ fn an_entry_without_changes_is_rejected() {
         version: 3,
     };
 
-    let error = Widget::patch([patch]).render().unwrap_err();
-
-    assert!(matches!(error, PatchError::EmptyPatch { .. }), "{error}");
+    #[cfg(feature = "postgres")]
+    {
+        let error = Widget::patch([patch.clone()])
+            .render(&appframe::db::Postgres)
+            .unwrap_err();
+        assert!(matches!(error, PatchError::EmptyPatch { .. }), "{error}");
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let error = Widget::patch([patch])
+            .render(&appframe::db::Sqlite)
+            .unwrap_err();
+        assert!(matches!(error, PatchError::EmptyPatch { .. }), "{error}");
+    }
 }
 
 #[test]
 fn an_empty_batch_is_rejected() {
-    let error = Widget::patch([]).render().unwrap_err();
-
-    assert!(matches!(error, PatchError::EmptyBatch), "{error}");
+    #[cfg(feature = "postgres")]
+    {
+        let error = Widget::patch([])
+            .render(&appframe::db::Postgres)
+            .unwrap_err();
+        assert!(matches!(error, PatchError::EmptyBatch), "{error}");
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let error = Widget::patch([]).render(&appframe::db::Sqlite).unwrap_err();
+        assert!(matches!(error, PatchError::EmptyBatch), "{error}");
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -340,7 +372,7 @@ fn sqlite_plans_one_patch_per_identity() {
     let query = Widget::patch(
         [1, 2].map(|key| WidgetPatch::new(WidgetId(Uuid::from_u128(key)), 3).set_name("test")),
     );
-    let steps = query.plan_for(appframe::db::Dialect::Sqlite).unwrap();
+    let steps = query.render(&appframe::db::Sqlite).unwrap();
     assert_eq!(steps.len(), 2);
     assert!(steps[0].sql.contains("\"name\" = ?"));
     assert_eq!(

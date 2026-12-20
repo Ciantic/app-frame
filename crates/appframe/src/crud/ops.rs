@@ -142,7 +142,7 @@ where
     M::Select: Serialize + Send + Unpin,
 {
     let rows = query
-        .plan_projections_for(db.dialect(), graph, limits)?
+        .plan_projections(db, graph, limits)?
         .execute(db)
         .await?;
 

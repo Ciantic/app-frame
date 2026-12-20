@@ -571,7 +571,7 @@ async fn identity_columns_match_the_schema() {
         dependencies: &[],
         source: appframe::db::ddl::SchemaSource::Generated,
     };
-    let ddl = generated.generate().unwrap();
+    let ddl = generated.generate(&appframe::db::Postgres).unwrap();
     let roundtrip_problems = problems(&ddl, &[IdentityItem::meta().into_table()]).await;
     assert!(roundtrip_problems.is_empty(), "{roundtrip_problems:?}");
 }

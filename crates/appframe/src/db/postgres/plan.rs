@@ -145,9 +145,9 @@ pub(crate) fn render_child_batch_plan(
     Ok(PlannedChildSql {
         sql,
         params,
-        dialect: Dialect::Postgres,
         join_col_names,
         join_col_kinds,
+        display_sql_fn: display_sql,
     })
 }
 

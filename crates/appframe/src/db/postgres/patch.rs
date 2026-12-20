@@ -228,16 +228,8 @@ where
     .await
 }
 
-pub(crate) fn plan<P: PatchRow>(
-    entries: &[P],
-    returning_cols: &[&str],
-    limits: PatchLimits,
-) -> Result<Vec<RenderedPatch>, PatchError> {
-    Ok(vec![render(entries, returning_cols, limits)?])
-}
-
 /// Renders a single-row `UPDATE ... RETURNING` or multi-row PostgreSQL `UPDATE ... FROM unnest(...) RETURNING`.
-fn render<P: PatchRow>(
+pub(crate) fn render<P: PatchRow>(
     entries: &[P],
     returning_cols: &[&str],
     limits: PatchLimits,

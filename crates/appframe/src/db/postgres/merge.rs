@@ -7,9 +7,7 @@ use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
 use crate::db::batch::key_string;
-use crate::db::merge::MERGE_ACTION_COL;
 use crate::db::merge::MergeAction;
-use crate::db::merge::MergeStep;
 use crate::db::merge::query::MergeError;
 use crate::db::merge::query::MergeLimits;
 use crate::db::merge::query::MergeOutcome;
@@ -22,6 +20,18 @@ use crate::db::query::render::push_identifier;
 use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
+
+const MERGE_ACTION_COL: &str = "_merge_action";
+
+fn parse_merge_action(raw: &str) -> Result<MergeAction, MergeError> {
+    match raw {
+        "INSERT" => Ok(MergeAction::Inserted),
+        "UPDATE" => Ok(MergeAction::Updated),
+        other => Err(MergeError::SqlError(format!(
+            "unexpected merge action value `{other}`"
+        ))),
+    }
+}
 
 /// Macro-generated columnar batch-binding hooks for PostgreSQL `MERGE ... USING unnest(...)`.
 pub trait PgMergeRow: Sized {
@@ -86,7 +96,7 @@ where
         let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
         for row in &rows {
             let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
-            let action = MergeAction::from_sql_str(&raw_action)
+            let action = parse_merge_action(&raw_action)
                 .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
             let value = R::from_db_row(row)?;
             returned.insert(result_key(&value), MergeOutcome { action, value });
@@ -202,20 +212,8 @@ where
     .await
 }
 
-pub(crate) fn plan<P: MergeRow>(
-    entries: &[P],
-    returning_cols: &[&str],
-    limits: MergeLimits,
-) -> Result<Vec<MergeStep>, MergeError> {
-    Ok(vec![MergeStep::Merge(render(
-        entries,
-        returning_cols,
-        limits,
-    )?)])
-}
-
 /// Renders a PostgreSQL 17+ `MERGE INTO ... USING unnest(...) ... RETURNING merge_action(), ...` statement.
-fn render<P: MergeRow>(
+pub(crate) fn render<P: MergeRow>(
     entries: &[P],
     returning_cols: &[&str],
     limits: MergeLimits,

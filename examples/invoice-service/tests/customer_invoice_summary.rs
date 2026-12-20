@@ -209,7 +209,7 @@ async fn check_summary_aggregates(
 async fn check_summary_orders(db: impl Db) {
     let columns = CustomerInvoiceSummary::columns();
     let query = CustomerInvoiceSummary::query().order_by([columns.total_amount.desc()]);
-    let sql = query.render_for(db.dialect()).unwrap().sql;
+    let sql = query.render(&db).unwrap().sql;
     assert!(
         sql.ends_with("ORDER BY \"total_amount\" DESC, \"tenant_id\" ASC, \"customer_id\" ASC")
             || sql.ends_with(
@@ -238,7 +238,7 @@ async fn check_summary_relations(db: impl Db, tenant: TenantId) {
             Some(customer_columns.name),
             [],
         )
-        .plan_projections_for(db.dialect(), &graph, &limits)
+        .plan_projections(&db, &graph, &limits)
         .unwrap()
         .execute(&db)
         .await
@@ -260,7 +260,7 @@ async fn check_summary_relations(db: impl Db, tenant: TenantId) {
             Some(summary_columns.invoice_count),
             [],
         )
-        .plan_projections_for(db.dialect(), &graph, &limits)
+        .plan_projections(&db, &graph, &limits)
         .unwrap()
         .execute(&db)
         .await

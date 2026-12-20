@@ -1,7 +1,6 @@
 //! Hard-deleting rows by key: PG `DELETE ... USING unnest(...)` or SQLite per-entry `DELETE ... RETURNING`.
 
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -77,6 +76,19 @@ pub trait DeleteKey: crate::db::WriteGuardRow + DeleteBackend + Sized + Send + S
     ) -> Result<bool, sqlx::Error>;
 }
 
+/// Per-dialect delete rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+pub trait DeleteDialect<K: DeleteKey> {
+    type Output;
+
+    #[doc(hidden)]
+    fn render_delete(
+        &self,
+        entries: &[K],
+        returning: &[&str],
+        limits: DeleteLimits,
+    ) -> Result<Self::Output, DeleteError>;
+}
+
 /// A batch of hard deletes executed in one transaction, returning `PK` or full rows in input order.
 pub struct DeleteQuery<K: DeleteKey> {
     entries: Vec<K>,
@@ -105,63 +117,31 @@ impl<K: DeleteKey> DeleteQuery<K> {
         self
     }
 
-    pub fn render(&self) -> Result<RenderedDelete, DeleteError> {
-        self.render_for(Dialect::default_compiled())
-    }
-
-    pub fn render_for(&self, dialect: Dialect) -> Result<RenderedDelete, DeleteError> {
-        Self::single(self.plan_for(dialect)?)
-    }
-
-    pub fn plan_for(&self, dialect: Dialect) -> Result<Vec<RenderedDelete>, DeleteError> {
+    pub fn render<D: DeleteDialect<K>>(&self, dialect: &D) -> Result<D::Output, DeleteError> {
         let meta = table_meta::<K>()?;
-        self.plan(dialect, meta.primary_key)
+        dialect.render_delete(&self.entries, meta.primary_key, self.limits)
     }
 
-    pub fn render_returning(&self) -> Result<RenderedDelete, DeleteError> {
-        self.render_returning_for(Dialect::default_compiled())
-    }
-
-    pub fn render_returning_for(&self, dialect: Dialect) -> Result<RenderedDelete, DeleteError> {
-        Self::single(self.plan_returning_for(dialect)?)
-    }
-
-    pub fn plan_returning_for(&self, dialect: Dialect) -> Result<Vec<RenderedDelete>, DeleteError> {
+    pub fn render_returning<D: DeleteDialect<K>>(
+        &self,
+        dialect: &D,
+    ) -> Result<D::Output, DeleteError> {
         let meta = table_meta::<K>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        self.plan(dialect, &returning)
-    }
-
-    fn single(mut steps: Vec<RenderedDelete>) -> Result<RenderedDelete, DeleteError> {
-        if steps.len() != 1 {
-            return Err(DeleteError::SqlError(
-                "multi-statement delete needs plan_for".into(),
-            ));
-        }
-        Ok(steps.remove(0))
-    }
-
-    fn plan(
-        &self,
-        dialect: Dialect,
-        returning: &[&str],
-    ) -> Result<Vec<RenderedDelete>, DeleteError> {
-        dispatch_dialect!(dialect, delete::plan(&self.entries, returning, self.limits))
+        dialect.render_delete(&self.entries, &returning, self.limits)
     }
 
     /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
     pub async fn execute(self, db: &impl Db) -> Result<Vec<K::Key>, DeleteError> {
         let meta = table_meta::<K>()?;
-        dispatch_backend!(
-            db,
-            delete::execute(
-                meta,
-                &self.entries,
-                meta.primary_key,
-                self.limits,
-                key_string
-            )
+        db.execute_delete(
+            meta,
+            &self.entries,
+            meta.primary_key,
+            self.limits,
+            key_string,
         )
+        .await
     }
 
     /// Executes a single-row delete and returns its `K::Key` (`PK`).
@@ -179,12 +159,10 @@ impl<K: DeleteKey> DeleteQuery<K> {
     {
         let meta = table_meta::<K>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        dispatch_backend!(
-            db,
-            delete::execute(meta, &self.entries, &returning, self.limits, |value| {
-                key_string(&K::key_from_model(value))
-            })
-        )
+        db.execute_delete(meta, &self.entries, &returning, self.limits, |value| {
+            key_string(&K::key_from_model(value))
+        })
+        .await
     }
 
     /// Executes a single-row delete and returns the full deleted `K::Model` row.

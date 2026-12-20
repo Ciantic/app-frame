@@ -432,8 +432,7 @@ async fn sqlite_database() -> SqliteDb {
         MeasurementPointLive::meta().into_table(),
         AlwaysPointLive::meta().into_table(),
     ];
-    let sql =
-        appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &models, &models).unwrap();
+    let sql = appframe::db::ddl::generate(&db, &models, &models).unwrap();
     db.execute_raw(&sql).await.unwrap();
     db
 }

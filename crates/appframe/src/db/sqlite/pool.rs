@@ -1,16 +1,46 @@
 //! SQLite database handle backed by a `SqlitePool` or an active transaction connection.
 
+use crate::db::DeleteDialect;
+use crate::db::DeleteError;
+use crate::db::DeleteKey;
+use crate::db::DeleteLimits;
 use crate::db::Dialect;
+use crate::db::ErasedColumn;
+use crate::db::FromDbRow;
+use crate::db::InsertError;
+use crate::db::InsertRow;
+use crate::db::JoinKeyVal;
+use crate::db::MergeDialect;
+use crate::db::MergeError;
+use crate::db::MergeLimits;
+use crate::db::MergeOutcome;
+use crate::db::MergeRow;
+use crate::db::MergeStep;
+use crate::db::Meta;
+use crate::db::PatchDialect;
+use crate::db::PatchError;
+use crate::db::PatchLimits;
+use crate::db::PatchRow;
+use crate::db::PlannedChildSql;
+use crate::db::QueryLimits;
+use crate::db::RawQuery;
+use crate::db::Rendered;
+use crate::db::RenderedDelete;
+use crate::db::RenderedInsert;
+use crate::db::RenderedPatch;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
+use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
 use crate::db::pool::AnyDb;
-use crate::db::pool::BackendRef;
 use crate::db::pool::Db;
 use crate::db::pool::DbHandle;
 use crate::db::pool::run_savepoint;
 use crate::db::pool::run_transaction;
 use crate::db::pool::sealed;
-use sqlx::Sqlite;
+use crate::db::query;
+use sqlx::Sqlite as SqlxSqlite;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::sqlite::SqliteJournalMode;
@@ -23,7 +53,7 @@ use std::time::Duration;
 /// Cloneable SQLite database handle supporting pools and savepoint-nested transactions.
 #[derive(Clone, Debug)]
 pub struct SqliteDb {
-    pub(crate) handle: DbHandle<Sqlite>,
+    pub(crate) handle: DbHandle<SqlxSqlite>,
 }
 
 impl From<SqlitePool> for SqliteDb {
@@ -70,15 +100,117 @@ impl SqliteDb {
     pub fn pool(&self) -> Option<&SqlitePool> {
         self.handle.pool()
     }
+
+    /// Returns [`Dialect::Sqlite`].
+    pub fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
 }
 
 impl sealed::Sealed for SqliteDb {}
 
-impl Db for SqliteDb {
+impl SqlDialect for SqliteDb {
     fn dialect(&self) -> Dialect {
-        Dialect::Sqlite
+        Sqlite.dialect()
     }
 
+    fn render_select(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        raw: &RawQuery,
+        limits: &QueryLimits,
+        extra_select: &[&str],
+        apply_default_limit: bool,
+    ) -> Result<Rendered, query::Error> {
+        Sqlite.render_select(
+            meta,
+            columns,
+            raw,
+            limits,
+            extra_select,
+            apply_default_limit,
+        )
+    }
+
+    fn render_child_batch_plan(
+        &self,
+        meta: Meta,
+        columns: &[&'static dyn ErasedColumn],
+        local_and_target_cols: (&[&str], &[&str]),
+        child_query: &RawQuery,
+        is_many: bool,
+        extra_select: &[&str],
+        limits: &QueryLimits,
+    ) -> Result<PlannedChildSql, query::Error> {
+        Sqlite.render_child_batch_plan(
+            meta,
+            columns,
+            local_and_target_cols,
+            child_query,
+            is_many,
+            extra_select,
+            limits,
+        )
+    }
+
+    fn render_insert<P: InsertRow>(
+        &self,
+        meta: &TableMeta,
+        entries: &[P],
+    ) -> Result<Vec<RenderedInsert>, InsertError> {
+        Sqlite.render_insert(meta, entries)
+    }
+
+    fn generate_ddl_body(
+        &self,
+        owned: &[TableMeta],
+        known: &[TableMeta],
+    ) -> Result<String, Vec<String>> {
+        Sqlite.generate_ddl_body(owned, known)
+    }
+}
+
+impl<P: PatchRow> PatchDialect<P> for SqliteDb {
+    type Output = Vec<RenderedPatch>;
+
+    fn render_patch(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: PatchLimits,
+    ) -> Result<Self::Output, PatchError> {
+        Sqlite.render_patch(entries, returning, limits)
+    }
+}
+
+impl<P: MergeRow> MergeDialect<P> for SqliteDb {
+    type Output = Vec<MergeStep>;
+
+    fn render_merge(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: MergeLimits,
+    ) -> Result<Self::Output, MergeError> {
+        Sqlite.render_merge(entries, returning, limits)
+    }
+}
+
+impl<K: DeleteKey> DeleteDialect<K> for SqliteDb {
+    type Output = Vec<RenderedDelete>;
+
+    fn render_delete(
+        &self,
+        entries: &[K],
+        returning: &[&str],
+        limits: DeleteLimits,
+    ) -> Result<Self::Output, DeleteError> {
+        Sqlite.render_delete(entries, returning, limits)
+    }
+}
+
+impl Db for SqliteDb {
     fn in_transaction(&self) -> bool {
         self.handle.in_transaction()
     }
@@ -163,8 +295,61 @@ impl Db for SqliteDb {
         .await
     }
 
-    fn as_backend(&self) -> BackendRef<'_> {
-        BackendRef::Sqlite(self)
+    async fn execute_child_batches(
+        &self,
+        planned: &PlannedChildSql,
+        key_batches: &[Vec<JoinKeyVal>],
+    ) -> Result<Vec<DbRow>, query::Error> {
+        super::plan::execute_batches(self, planned, key_batches).await
+    }
+
+    async fn execute_patch<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: PatchLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, PatchError>
+    where
+        P: PatchRow,
+        R: FromDbRow + Send,
+    {
+        super::patch::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn execute_merge<P, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<MergeOutcome<R>>, MergeError>
+    where
+        P: MergeRow,
+        R: FromDbRow + Send,
+    {
+        super::merge::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn execute_delete<K, R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, DeleteError>
+    where
+        K: DeleteKey,
+        R: FromDbRow + Send,
+    {
+        super::delete::execute(self, meta, entries, returning_cols, limits, result_key).await
+    }
+
+    async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
+        super::schema::check_db(self, models).await
     }
 
     fn into_any(&self) -> AnyDb {

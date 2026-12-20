@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Invoice::ROWS,
             InvoiceRow::query().order_by([rc.total_amount.desc()]),
         )
-        .plan_into(&limits)?
+        .plan_into(&pool, &limits)?
         .execute(&pool)
         .await?;
 
@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ]),
         );
 
-    let plan = query.plan_projections(&graph, &limits)?;
+    let plan = query.plan_projections(&pool, &graph, &limits)?;
     println!("== Dynamic projection ==");
     println!("{plan}");
     let rows = plan.execute(&pool).await?;
@@ -121,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Tenant filters are added by the HTTP middleware; a direct query states them explicitly.
     let query = appframe::db::Query::<Invoice>::parse_with(&json, &graph, &limits)?;
-    let plan = query.plan_projections(&graph, &limits)?;
+    let plan = query.plan_projections(&pool, &graph, &limits)?;
     println!("== JSON ==");
     println!("{plan}");
     let rows = plan.execute(&pool).await?;

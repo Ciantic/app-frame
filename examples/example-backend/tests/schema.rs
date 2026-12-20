@@ -6,7 +6,7 @@ use pgtest_server::PgtestServer;
 #[test]
 fn schema_sql_is_generated() {
     assert_eq!(
-        SCHEMA.generate().unwrap(),
+        SCHEMA.generate(&appframe::db::Postgres).unwrap(),
         include_str!("../src/schema.sql"),
         "regenerate with `cargo run -p example-backend --bin example-backend -- --schema`"
     );
