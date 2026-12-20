@@ -16,8 +16,14 @@ impl From<query::Error> for ApiError {
 impl From<InsertError> for ApiError {
     fn from(error: InsertError) -> Self {
         match error {
-            InsertError::NotATable => Self::internal(error),
+            InsertError::EmptyBatch | InsertError::BatchTooLarge { .. } => {
+                Self::bad_request(error.to_string())
+            }
+            InsertError::Conflict { .. } | InsertError::ForeignKeyViolation { .. } => {
+                Self::conflict(error.to_string())
+            }
             InsertError::NotInserted { .. } => Self::conflict("an insert returned no primary key"),
+            InsertError::NotATable | InsertError::SqlError(_) => Self::internal(error),
             InsertError::Sqlx(error) => Self::from(error),
         }
     }

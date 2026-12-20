@@ -1,13 +1,10 @@
-use crate::db::Assignment;
 use crate::db::DbArguments;
 use crate::db::ErasedColumn;
-use crate::db::InsertError;
 use crate::db::Meta;
 use crate::db::PlannedChildSql;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
 use crate::db::Rendered;
-use crate::db::RenderedInsert;
 use crate::db::TableMeta;
 use crate::db::query;
 
@@ -44,13 +41,6 @@ pub trait SqlDialect: std::fmt::Debug + Send + Sync {
 
     /// Comparison following a column for a list bound with `DbCodec::bind_list_refs` at a one-based index.
     fn list_predicate(&self, index: usize, count: usize) -> String;
-
-    #[doc(hidden)]
-    fn render_insert(
-        &self,
-        meta: &TableMeta,
-        assignments: Vec<Assignment<'_>>,
-    ) -> Result<RenderedInsert, InsertError>;
 
     #[doc(hidden)]
     fn render_select(

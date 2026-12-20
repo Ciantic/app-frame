@@ -5,6 +5,10 @@ use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::FromDbRow;
 use crate::db::HasDialect;
+use crate::db::InsertError;
+use crate::db::InsertExecutor;
+use crate::db::InsertLimits;
+use crate::db::InsertRow;
 use crate::db::JoinKeyVal;
 use crate::db::MergeError;
 use crate::db::MergeExecutor;
@@ -242,6 +246,23 @@ impl Db for AnyDb {
 
 macro_rules! impl_executors {
     ($($variant:ident($db:ty)),+) => {
+
+        impl<P: InsertRow> InsertExecutor<P> for AnyDb
+        where
+            $($db: InsertExecutor<P>,)+
+        {
+            async fn execute_insert<R: FromDbRow + Send>(
+                &self,
+                meta: &'static TableMeta,
+                entries: &[P],
+                returning_cols: &[&str],
+                limits: InsertLimits,
+            ) -> Result<Vec<R>, InsertError> {
+                match self {
+                    $(Self::$variant(db) => db.execute_insert(meta, entries, returning_cols, limits).await,)+
+                }
+            }
+        }
 
         impl<P: PatchRow> PatchExecutor<P> for AnyDb
         where

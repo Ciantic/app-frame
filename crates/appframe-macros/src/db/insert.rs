@@ -44,6 +44,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut parameters = Vec::new();
     let mut setters = Vec::new();
     let mut columns = Vec::new();
+    let mut insert_col_pushes = Vec::new();
+    let mut cell_presence_pushes = Vec::new();
+    let mut batch_cell_arms = Vec::new();
     let mut assertions = Vec::new();
     let mut schema_pushes = Vec::new();
     let mut to_insert_fields = Vec::new();
@@ -75,6 +78,26 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     columns.extend(
                         <#nested as ::appframe::db::InsertRow>::columns(&self.#field),
                     );
+                });
+                insert_col_pushes.push(quote! {
+                    cols.extend(<#nested as ::appframe::db::InsertRow>::insert_columns());
+                });
+                cell_presence_pushes.push(quote! {
+                    out.extend(<#nested as ::appframe::db::InsertRow>::cell_presences(&self.#field));
+                });
+                batch_cell_arms.push(quote! {
+                    let count = <#nested as ::appframe::db::InsertRow>::insert_columns().len();
+                    if col_idx < offset + count {
+                        let sub: ::std::vec::Vec<#nested> =
+                            entries.iter().map(|e| e.#field.clone()).collect();
+                        return <#nested as ::appframe::db::postgres::PgInsertRow>::bind_insert_column(
+                            &sub,
+                            col_idx - offset,
+                            args,
+                            values,
+                        );
+                    }
+                    offset += count;
                 });
                 to_insert_fields.push(quote!(#field: self.#field.to_insert()));
                 from_model_fields.push(quote!(#field: ::core::convert::From::from(value.#field)));
@@ -184,6 +207,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             });
                         }
                     });
+                    insert_col_pushes.push(quote!(cols.push(#column);));
+                    cell_presence_pushes.push(quote!(out.push(self.#field.is_some());));
+                    batch_cell_arms.push(quote! {
+                        if col_idx == offset {
+                            ::appframe::db::postgres::bind_column(
+                                entries.iter().map(|e| e.#field.as_ref()),
+                                args,
+                            )?;
+                            values.push(::appframe::db::serde_json::Value::Null);
+                            return ::core::result::Result::Ok(());
+                        }
+                        offset += 1;
+                    });
 
                     if matches!(default_sql, ColumnDefault::Inherited)
                         && !*nullable
@@ -224,6 +260,19 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             column: #column,
                             value: ::core::option::Option::Some(&self.#field),
                         });
+                    });
+                    insert_col_pushes.push(quote!(cols.push(#column);));
+                    cell_presence_pushes.push(quote!(out.push(true);));
+                    batch_cell_arms.push(quote! {
+                        if col_idx == offset {
+                            ::appframe::db::postgres::bind_column(
+                                entries.iter().map(|e| ::core::option::Option::Some(&e.#field)),
+                                args,
+                            )?;
+                            values.push(::appframe::db::serde_json::Value::Null);
+                            return ::core::result::Result::Ok(());
+                        }
+                        offset += 1;
                     });
                 }
             }
@@ -334,6 +383,35 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 let mut columns = ::std::vec::Vec::new();
                 #(#columns)*
                 columns
+            }
+
+            fn insert_columns() -> ::std::vec::Vec<&'static str> {
+                let mut cols = ::std::vec::Vec::new();
+                #(#insert_col_pushes)*
+                cols
+            }
+
+            fn cell_presences(&self) -> ::std::vec::Vec<bool> {
+                let mut out = ::std::vec::Vec::new();
+                #(#cell_presence_pushes)*
+                out
+            }
+        }
+
+        ::appframe::__appframe_postgres! {
+            #[automatically_derived]
+            impl #impl_generics ::appframe::db::postgres::PgInsertRow for #insert #type_generics #where_clause {
+                #[allow(unused_variables, unused_assignments, unused_mut)]
+                fn bind_insert_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    let mut offset = 0usize;
+                    #(#batch_cell_arms)*
+                    ::core::result::Result::Ok(())
+                }
             }
         }
 

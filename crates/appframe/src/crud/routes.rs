@@ -19,6 +19,7 @@ use crate::db::Deletable;
 use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
+use crate::db::InsertExecutor;
 use crate::db::InsertRow;
 use crate::db::Insertable;
 use crate::db::MergeExecutor;
@@ -442,6 +443,7 @@ impl<M, A> InsertRoute<M, A> {
         <M::Insert as InsertRow>::Key: Schema + Serialize,
         <M::Insert as Validate>::Context: Default,
         S: HasDb + Clone + Send + Sync + 'static,
+        S::Db: InsertExecutor<M::Insert>,
     {
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Insert>>(&req.body)?;
@@ -481,6 +483,7 @@ where
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
     S: HasDb + Clone + Send + Sync + 'static,
+    S::Db: InsertExecutor<M::Insert>,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
@@ -494,6 +497,7 @@ where
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
     S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S::Db: InsertExecutor<M::Insert>,
     S::Auth: InsertAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -524,6 +528,7 @@ where
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
     S: HasDb + Clone + Send + Sync + 'static,
+    S::Db: InsertExecutor<M::Insert>,
     F: Fn(&S, &[M::Insert]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {

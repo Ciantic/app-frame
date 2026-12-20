@@ -1,5 +1,6 @@
 use appframe::db::Db;
 use appframe::db::InsertError;
+use appframe::db::InsertExecutor;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::SqlDialect;
@@ -44,7 +45,7 @@ async fn ensure_tenant(db: &impl Db, id: TenantId) {
     db.execute_with(sql, args).await.unwrap();
 }
 
-async fn check_seller_defaults(db: impl Db) {
+async fn check_seller_defaults(db: impl InsertExecutor<SellerInsert>) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 
@@ -73,7 +74,9 @@ async fn check_seller_defaults(db: impl Db) {
     assert!(seller.created_at <= chrono::Utc::now());
 }
 
-async fn check_cross_tenant_seller_fk(db: impl Db) {
+async fn check_cross_tenant_seller_fk(
+    db: impl InsertExecutor<SellerInsert> + InsertExecutor<InvoiceInsert>,
+) {
     let tenant_a = TenantId(Uuid::from_u128(60));
     let tenant_b = TenantId(Uuid::from_u128(61));
     ensure_tenant(&db, tenant_a).await;
@@ -94,7 +97,10 @@ async fn check_cross_tenant_seller_fk(db: impl Db) {
         .execute(&db)
         .await
         .unwrap_err();
-    assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
+    assert!(
+        matches!(error, InsertError::ForeignKeyViolation { .. }),
+        "{error}"
+    );
 }
 
 #[cfg(feature = "postgres")]

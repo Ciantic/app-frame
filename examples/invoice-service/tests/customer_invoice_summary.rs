@@ -1,4 +1,5 @@
 use appframe::db::Db;
+use appframe::db::InsertExecutor;
 use appframe::db::Model;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
@@ -57,7 +58,11 @@ async fn ensure_tenant(db: &impl Db, id: TenantId) {
     db.execute_with(sql, args).await.unwrap();
 }
 
-async fn add_customer(db: &impl Db, tenant: TenantId, name: &str) -> CustomerId {
+async fn add_customer(
+    db: &impl InsertExecutor<CustomerInsert>,
+    tenant: TenantId,
+    name: &str,
+) -> CustomerId {
     let keys = Customer::insert([CustomerInsert::new(
         tenant,
         name,
@@ -72,7 +77,7 @@ async fn add_customer(db: &impl Db, tenant: TenantId, name: &str) -> CustomerId 
 }
 
 async fn add_invoice(
-    db: &impl Db,
+    db: &impl InsertExecutor<InvoiceInsert>,
     tenant: TenantId,
     customer: Option<CustomerId>,
     number: &str,
@@ -89,7 +94,7 @@ async fn add_invoice(
 }
 
 async fn add_row(
-    db: &impl Db,
+    db: &impl InsertExecutor<InvoiceRowInsert>,
     tenant: TenantId,
     invoice: InvoiceId,
     quantity: i64,
@@ -116,7 +121,13 @@ async fn sqlite_seeded() -> (SqliteDb, TenantId, CustomerId, CustomerId) {
     seeded_with(sqlite_database().await).await
 }
 
-async fn seeded_with<D: Db>(db: D) -> (D, TenantId, CustomerId, CustomerId) {
+async fn seeded_with<
+    D: InsertExecutor<CustomerInsert>
+        + InsertExecutor<InvoiceInsert>
+        + InsertExecutor<InvoiceRowInsert>,
+>(
+    db: D,
+) -> (D, TenantId, CustomerId, CustomerId) {
     let tenant = TenantId(Uuid::from_u128(50));
     ensure_tenant(&db, tenant).await;
 

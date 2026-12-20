@@ -31,6 +31,7 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::Deletable;
+use appframe::db::InsertExecutor;
 use appframe::db::Insertable;
 use appframe::db::MergeExecutor;
 use appframe::db::Mergeable;
@@ -494,7 +495,11 @@ async fn sqlite_multi_endpoint_dispatch_shares_outer_transaction_via_set_state()
     check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state(db).await;
 }
 
-async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state<D: Db>(db: D) {
+async fn check_multi_endpoint_dispatch_shares_outer_transaction_via_set_state<
+    D: Db + InsertExecutor<WidgetInsert>,
+>(
+    db: D,
+) {
     let base_state = TestState { db: db.clone() };
     let raw_router = Router::<WithCtx<Auth<TestSession>, TestState<D>>>::new()
         .add_route(query_route::<Widget>("/widgets"))
@@ -703,7 +708,7 @@ async fn sqlite_query_authorize_closure_can_scope_queries_and_run_without_sessio
 }
 
 async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait<
-    D: MergeExecutor<WidgetMerge>,
+    D: InsertExecutor<WidgetInsert> + MergeExecutor<WidgetMerge>,
 >(
     db: D,
 ) {

@@ -1,16 +1,21 @@
 use crate::schema::SCHEMA;
 use appframe::db::Db;
+use appframe::db::InsertExecutor;
 use appframe::db::SqlDialect;
 use chrono::DateTime;
 use chrono::Utc;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
+use invoice_service::db::models::customer::CustomerInsert;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceId;
+use invoice_service::db::models::invoice::InvoiceInsert;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
+use invoice_service::db::models::invoice_row::InvoiceRowInsert;
 use invoice_service::db::models::seller::Seller;
 use invoice_service::db::models::seller::SellerId;
+use invoice_service::db::models::seller::SellerInsert;
 use invoice_service::db::primitives::email_address::EmailAddress;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
@@ -52,7 +57,12 @@ pub async fn init_schema(db: &impl Db) -> sqlx::Result<()> {
 }
 
 pub async fn seed_mockdata(
-    db: &impl Db,
+    db: &(
+         impl InsertExecutor<SellerInsert>
+         + InsertExecutor<CustomerInsert>
+         + InsertExecutor<InvoiceInsert>
+         + InsertExecutor<InvoiceRowInsert>
+     ),
 ) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
     let ids = default_seed_ids();
     let customer_time = timestamp("2026-01-01T00:00:00Z");
@@ -250,7 +260,14 @@ pub async fn seed_mockdata(
     .await
 }
 
-pub async fn setup_db(db: &impl Db) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn setup_db(
+    db: &(
+         impl InsertExecutor<SellerInsert>
+         + InsertExecutor<CustomerInsert>
+         + InsertExecutor<InvoiceInsert>
+         + InsertExecutor<InvoiceRowInsert>
+     ),
+) -> Result<SeedIds, Box<dyn std::error::Error + Send + Sync>> {
     init_schema(db).await?;
     seed_mockdata(db).await
 }

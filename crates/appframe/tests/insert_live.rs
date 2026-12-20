@@ -282,7 +282,7 @@ async fn a_unique_violation_rolls_back_the_earlier_entries() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
+    assert!(matches!(error, InsertError::Conflict { .. }), "{error}");
     assert_eq!(count(&db).await, 0);
 }
 
@@ -303,7 +303,7 @@ async fn a_nested_batch_uses_a_savepoint() {
                 .execute(&tx)
                 .await
                 .unwrap_err();
-            assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
+            assert!(matches!(error, InsertError::Conflict { .. }), "{error}");
 
             let within = count(&tx).await;
             assert_eq!(
@@ -348,15 +348,15 @@ async fn a_composite_key_inserts_and_returns_its_key() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn an_empty_batch_is_a_no_op() {
+async fn an_empty_batch_is_rejected() {
     let db = database().await;
 
-    let rows = WidgetLive::insert(Vec::<WidgetLiveInsert>::new())
+    let error = WidgetLive::insert(Vec::<WidgetLiveInsert>::new())
         .execute(&db)
         .await
-        .unwrap();
+        .unwrap_err();
 
-    assert!(rows.is_empty());
+    assert!(matches!(error, InsertError::EmptyBatch), "{error}");
     assert_eq!(count(&db).await, 0);
 }
 
@@ -422,6 +422,51 @@ async fn identity_columns_insert_and_return_generated_pks() {
     assert_eq!(always[1].id, 2);
 }
 
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn multi_row_unnest_preserves_order_defaults_and_updated_at_reuse() {
+    let db = database().await;
+    let created = old_time();
+    let updated = Utc.with_ymd_and_hms(2022, 6, 1, 0, 0, 0).unwrap();
+    let explicit_id = id(77);
+
+    let keys = WidgetLive::insert([
+        WidgetLiveInsert::new("first").set_created_at(created),
+        WidgetLiveInsert::new("second")
+            .set_id(explicit_id)
+            .set_note("has-note")
+            .set_created_at(created)
+            .set_updated_at(updated),
+        WidgetLiveInsert::new("third"),
+    ])
+    .execute(&db)
+    .await
+    .unwrap();
+
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[0].id.0.get_version(), Some(uuid::Version::Random));
+    assert_eq!(keys[1].id, explicit_id);
+    assert_eq!(keys[2].id.0.get_version(), Some(uuid::Version::Random));
+
+    let first = row(&db, keys[0].id).await;
+    assert_eq!(first.name, "first");
+    assert_eq!(first.note, None);
+    assert_eq!(first.created_at, created);
+    assert_eq!(first.updated_at, created);
+
+    let second = row(&db, keys[1].id).await;
+    assert_eq!(second.name, "second");
+    assert_eq!(second.note.as_deref(), Some("has-note"));
+    assert_eq!(second.created_at, created);
+    assert_eq!(second.updated_at, updated);
+
+    let third = row(&db, keys[2].id).await;
+    assert_eq!(third.name, "third");
+    assert_eq!(third.note, None);
+    assert!(third.created_at > updated);
+    assert_eq!(third.created_at, third.updated_at);
+}
+
 #[cfg(feature = "sqlite")]
 async fn sqlite_database() -> SqliteDb {
     use appframe::db::Model as _;
@@ -466,7 +511,7 @@ async fn sqlite_defaults_composite_keys_identities_and_rollback() {
                 .execute(&tx)
                 .await
                 .unwrap_err();
-            assert!(matches!(err, InsertError::Sqlx(_)), "{err}");
+            assert!(matches!(err, InsertError::Conflict { .. }), "{err}");
             assert_eq!(count(&tx).await, 2);
             Err(InsertError::NotATable)
         })

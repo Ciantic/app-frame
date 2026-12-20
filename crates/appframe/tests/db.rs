@@ -5,6 +5,7 @@ use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbProjection;
 use appframe::db::DbQuery;
+use appframe::db::InsertExecutor;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::QueryLimits;
@@ -134,7 +135,9 @@ async fn sqlite_transaction_commits_on_ok_and_rolls_back_on_err() {
     check_transaction_commits_on_ok_and_rolls_back_on_err(sqlite_database().await).await;
 }
 
-async fn check_transaction_commits_on_ok_and_rolls_back_on_err(db: impl Db) {
+async fn check_transaction_commits_on_ok_and_rolls_back_on_err(
+    db: impl InsertExecutor<DbParentInsert>,
+) {
     assert!(!db.in_transaction());
 
     db.transaction(|tx| async move {
@@ -179,7 +182,9 @@ async fn sqlite_nested_transactions_use_savepoints_and_recover_from_inner_err() 
         .await;
 }
 
-async fn check_nested_transactions_use_savepoints_and_recover_from_inner_err(db: impl Db) {
+async fn check_nested_transactions_use_savepoints_and_recover_from_inner_err(
+    db: impl InsertExecutor<DbParentInsert>,
+) {
     db.transaction(|tx| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -233,7 +238,9 @@ async fn sqlite_three_level_nested_transaction_recovers_at_middle() {
     check_three_level_nested_transaction_recovers_at_middle(sqlite_database().await).await;
 }
 
-async fn check_three_level_nested_transaction_recovers_at_middle(db: impl Db) {
+async fn check_three_level_nested_transaction_recovers_at_middle(
+    db: impl InsertExecutor<DbParentInsert>,
+) {
     db.transaction(|l1| async move {
         DbParent::insert([DbParent {
             id: Uuid::from_u128(1),
@@ -289,7 +296,9 @@ async fn sqlite_query_plan_with_includes_runs_inside_transaction_and_rolls_back(
         .await;
 }
 
-async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(db: impl Db) {
+async fn check_query_plan_with_includes_runs_inside_transaction_and_rolls_back(
+    db: impl InsertExecutor<DbParentInsert> + InsertExecutor<DbChildInsert>,
+) {
     let parent_id = Uuid::from_u128(10);
     let child_id = Uuid::from_u128(11);
 

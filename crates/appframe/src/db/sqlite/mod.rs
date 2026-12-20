@@ -1,7 +1,7 @@
 pub(crate) mod codec;
 pub mod ddl;
 pub(crate) mod delete;
-mod insert;
+pub(crate) mod insert;
 pub(crate) mod merge;
 pub(crate) mod patch;
 pub(crate) mod plan;
@@ -10,7 +10,6 @@ pub(crate) mod render;
 pub mod schema;
 
 use self::render::quoted;
-use crate::db::Assignment;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbRow;
@@ -20,7 +19,10 @@ use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::DialectSql;
 use crate::db::ErasedColumn;
+use crate::db::InsertDialect;
 use crate::db::InsertError;
+use crate::db::InsertLimits;
+use crate::db::InsertRow;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
@@ -73,14 +75,6 @@ impl SqlDialect for Sqlite {
         "?".to_owned()
     }
 
-    fn render_insert(
-        &self,
-        meta: &TableMeta,
-        assignments: Vec<Assignment<'_>>,
-    ) -> Result<RenderedInsert, InsertError> {
-        insert::render(meta, assignments)
-    }
-
     fn render_select(
         &self,
         meta: Meta,
@@ -127,6 +121,19 @@ impl SqlDialect for Sqlite {
         known: &[TableMeta],
     ) -> Result<String, Vec<String>> {
         ddl::generate_body(owned, known)
+    }
+}
+
+impl<P: InsertRow> InsertDialect<P> for Sqlite {
+    type Output = Vec<RenderedInsert>;
+
+    fn render_insert(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: InsertLimits,
+    ) -> Result<Self::Output, InsertError> {
+        insert::plan(entries, returning, limits)
     }
 }
 

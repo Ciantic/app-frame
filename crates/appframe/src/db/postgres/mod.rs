@@ -8,9 +8,11 @@ pub(crate) use codec::PgValue;
 pub use codec::bind_column;
 pub mod ddl;
 pub(crate) mod delete;
-mod insert;
+pub(crate) mod insert;
 #[doc(hidden)]
 pub use delete::PgDeleteKey;
+#[doc(hidden)]
+pub use insert::PgInsertRow;
 pub(crate) mod merge;
 #[doc(hidden)]
 pub use merge::PgMergeRow;
@@ -22,14 +24,15 @@ mod pool;
 pub(crate) mod render;
 pub mod schema;
 
-use crate::db::Assignment;
 use crate::db::DbArguments;
 use crate::db::DeleteDialect;
 use crate::db::DeleteError;
 use crate::db::DeleteLimits;
 use crate::db::DialectSql;
 use crate::db::ErasedColumn;
+use crate::db::InsertDialect;
 use crate::db::InsertError;
+use crate::db::InsertLimits;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
@@ -73,14 +76,6 @@ impl SqlDialect for Postgres {
 
     fn placeholder(&self, index: usize) -> String {
         format!("${index}")
-    }
-
-    fn render_insert(
-        &self,
-        meta: &TableMeta,
-        assignments: Vec<Assignment<'_>>,
-    ) -> Result<RenderedInsert, InsertError> {
-        insert::render(meta, assignments)
     }
 
     fn render_select(
@@ -129,6 +124,19 @@ impl SqlDialect for Postgres {
         known: &[TableMeta],
     ) -> Result<String, Vec<String>> {
         ddl::generate_body(owned, known)
+    }
+}
+
+impl<P: PgInsertRow> InsertDialect<P> for Postgres {
+    type Output = RenderedInsert;
+
+    fn render_insert(
+        &self,
+        entries: &[P],
+        returning: &[&str],
+        limits: InsertLimits,
+    ) -> Result<Self::Output, InsertError> {
+        insert::render(entries, returning, limits)
     }
 }
 

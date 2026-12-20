@@ -8,6 +8,7 @@ use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::FilterOperator;
+use crate::db::InsertExecutor;
 use crate::db::InsertRow;
 use crate::db::MergeExecutor;
 use crate::db::MergeLimits;
@@ -152,7 +153,7 @@ where
     Ok(rows)
 }
 
-pub async fn insert<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
+pub async fn insert<P>(db: &impl InsertExecutor<P>, entries: Vec<P>) -> ApiResult<Vec<P::Key>>
 where
     P: InsertRow + DeserializeOwned + Validate,
     P::Key: Serialize,
