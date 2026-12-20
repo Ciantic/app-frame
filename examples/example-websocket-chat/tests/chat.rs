@@ -1,10 +1,12 @@
 use appframe::db::AnyDb;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use example_websocket_chat::ChatState;
 use example_websocket_chat::SCHEMA;
 use example_websocket_chat::build_router;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use serde_json::Value;
 use serde_json::json;
@@ -33,10 +35,12 @@ async fn spawn_server_with(db: AnyDb) -> (std::net::SocketAddr, tokio::task::Joi
     (addr, server)
 }
 
+#[cfg(feature = "postgres")]
 async fn spawn_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     spawn_server_with(AnyDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn spawn_sqlite_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     spawn_server_with(SqliteDb::connect_memory().await.unwrap().into()).await
 }
@@ -147,6 +151,7 @@ async fn check_broadcast_and_history(
     server.abort();
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn invalid_chat_message_reports_stream_error() {
     let (addr, server) = spawn_server().await;
@@ -180,18 +185,21 @@ async fn invalid_chat_message_reports_stream_error() {
     server.abort();
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn broadcast_chat_and_replay_history() {
     let (addr, server) = spawn_server().await;
     check_broadcast_and_history(addr, server).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_broadcast_chat_and_replay_history() {
     let (addr, server) = spawn_sqlite_server().await;
     check_broadcast_and_history(addr, server).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_invalid_chat_message_reports_stream_error() {
     let (addr, server) = spawn_sqlite_server().await;

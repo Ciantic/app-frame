@@ -4,15 +4,14 @@ use crate::db::PgDb;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
 use crate::db::codec::DbRow;
-use crate::db::query::Bind;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
+use crate::db::query::plan::PlannedChildSql;
 use crate::db::query::render::push_identifier;
 use crate::db::query::value::base_name;
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;
-use std::sync::Arc;
 use uuid::Uuid;
 
 pub(crate) fn parent_key_predicate(
@@ -48,25 +47,23 @@ pub(crate) fn display_sql(sql: &str, _join_col_names: &[&'static str]) -> String
 
 pub(crate) async fn execute_batches(
     db: &PgDb,
-    sql: &str,
-    params: &[Option<Arc<dyn Bind>>],
-    join_col_types: &[&'static str],
+    plan: &PlannedChildSql,
     key_batches: &[Vec<JoinKeyVal>],
 ) -> Result<Vec<DbRow>, Error> {
     let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
-    for (idx, pg_type) in join_col_types.iter().enumerate() {
+    for (idx, pg_type) in plan.join_col_types.iter().enumerate() {
         let col_keys: Vec<JoinKeyVal> = key_batches
             .iter()
             .filter_map(|tuple| tuple.get(idx).cloned())
             .collect();
         bind_join_key_array(pg_type, &col_keys, &mut arguments)?;
     }
-    for param in params.iter().skip(join_col_types.len()) {
+    for param in plan.params.iter().skip(plan.join_col_types.len()) {
         if let Some(value) = param {
             value.bind(&mut arguments)?;
         }
     }
-    Ok(db.fetch_all_raw(sql.to_owned(), arguments).await?)
+    Ok(db.fetch_all_raw(plan.sql.clone(), arguments).await?)
 }
 
 fn bind_join_key_array(

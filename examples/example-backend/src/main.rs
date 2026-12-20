@@ -8,6 +8,7 @@ use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
 use example_backend::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
@@ -25,7 +26,7 @@ struct Cli {
     #[arg(long)]
     schema_out: Option<PathBuf>,
 
-    #[arg(long, default_value = "postgres")]
+    #[arg(long, default_value = Dialect::default_compiled().as_str())]
     schema_dialect: String,
 
     #[arg(long)]
@@ -59,11 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let parse_dialect = |name: &str| -> Result<Dialect, String> {
         match name.to_ascii_lowercase().as_str() {
+            #[cfg(feature = "postgres")]
             "postgres" | "pg" => Ok(Dialect::Postgres),
+            #[cfg(feature = "sqlite")]
             "sqlite" => Ok(Dialect::Sqlite),
-            other => Err(format!(
-                "unknown schema dialect `{other}`; expected `postgres` or `sqlite`"
-            )),
+            other => Err(format!("unknown or disabled schema dialect `{other}`")),
         }
     };
 
@@ -97,7 +98,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = cli.serve;
     let db = match cli.database_url {
         Some(url) => AnyDb::connect(&url).await?,
+        #[cfg(feature = "postgres")]
         None => AnyDb::from(PgtestServer::start().await.database().await),
+        #[cfg(not(feature = "postgres"))]
+        None => AnyDb::from(appframe::db::SqliteDb::connect_memory().await?),
     };
 
     let ids = mockdata::setup_db(&db).await?;

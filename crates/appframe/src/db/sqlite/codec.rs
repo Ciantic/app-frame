@@ -112,3 +112,15 @@ impl SqliteValue for serde_json::Value {
         serde_json::from_str(&text).map_err(|err| sqlx::Error::Decode(Box::new(err)))
     }
 }
+
+impl<E: crate::db::ArrayElement> SqliteValue for Vec<E> {
+    fn bind_sqlite(&self, args: &mut SqliteArguments) -> sqlx::Result<()> {
+        let text = serde_json::to_string(self).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+        sqlite_add(args, text)
+    }
+
+    fn decode_sqlite(row: &SqliteRow, col: &str) -> sqlx::Result<Self> {
+        let text: String = row.try_get(col)?;
+        serde_json::from_str(&text).map_err(|err| sqlx::Error::Decode(Box::new(err)))
+    }
+}

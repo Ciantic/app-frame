@@ -4,11 +4,10 @@ use crate::db::SqliteDb;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
 use crate::db::codec::DbRow;
-use crate::db::query::Bind;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
+use crate::db::query::plan::PlannedChildSql;
 use crate::db::query::render::push_identifier;
-use std::sync::Arc;
 
 const SQLITE_PARENT_KEY_SENTINEL: &str = "__DBKIT_PARENT_KEYS__";
 
@@ -40,12 +39,10 @@ pub(crate) fn display_sql(sql: &str, join_col_names: &[&'static str]) -> String 
 
 pub(crate) async fn execute_batches(
     db: &SqliteDb,
-    sql: &str,
-    params: &[Option<Arc<dyn Bind>>],
-    join_col_names: &[&'static str],
-    join_col_types_len: usize,
+    plan: &PlannedChildSql,
     key_batches: &[Vec<JoinKeyVal>],
 ) -> Result<Vec<DbRow>, Error> {
+    let join_col_names = &plan.join_col_names;
     let arity = join_col_names.len().max(1);
     let chunk_size = (900 / arity).max(1);
     let mut out = Vec::new();
@@ -77,12 +74,12 @@ pub(crate) async fn execute_batches(
             }
             format!("({}) IN (VALUES {values_list})", idents.join(", "))
         };
-        for param in params.iter().skip(join_col_types_len) {
+        for param in plan.params.iter().skip(join_col_names.len()) {
             if let Some(value) = param {
                 value.bind(&mut arguments)?;
             }
         }
-        let query_sql = sql.replace(SQLITE_PARENT_KEY_SENTINEL, &predicate);
+        let query_sql = plan.sql.replace(SQLITE_PARENT_KEY_SENTINEL, &predicate);
         out.extend(db.fetch_all_raw(query_sql, arguments).await?);
     }
     Ok(out)

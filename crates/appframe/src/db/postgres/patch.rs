@@ -1,12 +1,11 @@
+use super::codec::is_array_pg_type;
 use crate::db::Db;
 use crate::db::DbArguments;
-use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::FromDbRow;
 use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
-use crate::db::batch::is_array_pg_type;
 use crate::db::batch::key_string;
 use crate::db::patch::query::PatchError;
 use crate::db::patch::query::PatchLimits;
@@ -24,14 +23,19 @@ pub(crate) async fn execute<P, R>(
     db: &PgDb,
     meta: &'static TableMeta,
     entries: &[P],
-    rendered: RenderedPatch,
-    expected_keys: &[String],
-    decode_row: impl Fn(&DbRow) -> Result<(String, R), sqlx::Error> + Send,
+    returning_cols: &[&str],
+    limits: PatchLimits,
+    result_key: fn(&R) -> String,
 ) -> Result<Vec<R>, PatchError>
 where
     P: PatchRow,
-    R: Send,
+    R: FromDbRow + Send,
 {
+    let rendered = render(entries, returning_cols, limits)?;
+    let expected_keys: Vec<_> = entries
+        .iter()
+        .map(|entry| key_string(&entry.extract_key()))
+        .collect();
     db.transaction(|tx| async move {
         let rows = tx
             .fetch_all_raw(rendered.sql, rendered.arguments)
@@ -40,13 +44,13 @@ where
 
         let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
         for row in &rows {
-            let (key, val) = decode_row(row)?;
-            returned.insert(key, val);
+            let value = R::from_db_row(row)?;
+            returned.insert(result_key(&value), value);
         }
 
         if returned.len() == expected_keys.len() {
             let mut ordered = Vec::with_capacity(expected_keys.len());
-            for key in expected_keys {
+            for key in &expected_keys {
                 let val = returned.remove(key).ok_or_else(|| {
                     PatchError::SqlError(format!("patch RETURNING missing expected key {key}"))
                 })?;
@@ -185,8 +189,16 @@ where
     .await
 }
 
+pub(crate) fn plan<P: PatchRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: PatchLimits,
+) -> Result<Vec<RenderedPatch>, PatchError> {
+    Ok(vec![render(entries, returning_cols, limits)?])
+}
+
 /// Renders a single-row `UPDATE ... RETURNING` or multi-row PostgreSQL `UPDATE ... FROM unnest(...) RETURNING`.
-pub(crate) fn render<P: PatchRow>(
+fn render<P: PatchRow>(
     entries: &[P],
     returning_cols: &[&str],
     limits: PatchLimits,

@@ -1,6 +1,8 @@
 use appframe::db::Db;
 use appframe::db::InsertError;
+#[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
@@ -11,6 +13,7 @@ use invoice_service::db::primitives::e_invoice_address::EInvoiceAddress;
 use invoice_service::db::primitives::email_address::EmailAddress;
 use invoice_service::db::primitives::language::Language;
 use invoice_service::db::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
@@ -24,10 +27,12 @@ async fn database_with<D: Db>(db: D) -> D {
     db
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> PgDb {
     database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> SqliteDb {
     database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
@@ -121,21 +126,25 @@ async fn check_cross_tenant_customer_fk(db: impl Db) {
     assert!(matches!(error, InsertError::Sqlx(_)), "{error}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_customer_takes_database_defaults_and_keeps_optionals() {
     check_customer_defaults(database().await).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn an_invoice_cannot_reference_another_tenants_customer() {
     check_cross_tenant_customer_fk(database().await).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_a_customer_takes_database_defaults_and_keeps_optionals() {
     check_customer_defaults(sqlite_database().await).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_an_invoice_cannot_reference_another_tenants_customer() {
     check_cross_tenant_customer_fk(sqlite_database().await).await;

@@ -3,6 +3,28 @@
 #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
 compile_error!("appframe requires at least one database feature: `postgres` or `sqlite`");
 
+macro_rules! dispatch_dialect {
+    ($dialect:expr, $module:ident::$operation:ident($($arg:expr),* $(,)?)) => {
+        match $dialect {
+            #[cfg(feature = "postgres")]
+            $crate::db::Dialect::Postgres => $crate::db::postgres::$module::$operation($($arg),*),
+            #[cfg(feature = "sqlite")]
+            $crate::db::Dialect::Sqlite => $crate::db::sqlite::$module::$operation($($arg),*),
+        }
+    };
+}
+
+macro_rules! dispatch_backend {
+    ($db:expr, $module:ident::$operation:ident($($arg:expr),* $(,)?)) => {
+        match $db.as_backend() {
+            #[cfg(feature = "postgres")]
+            $crate::db::pool::BackendRef::Postgres(pg) => $crate::db::postgres::$module::$operation(pg, $($arg),*).await,
+            #[cfg(feature = "sqlite")]
+            $crate::db::pool::BackendRef::Sqlite(sq) => $crate::db::sqlite::$module::$operation(sq, $($arg),*).await,
+        }
+    };
+}
+
 #[doc(hidden)]
 pub mod batch;
 mod codec;
@@ -142,3 +164,18 @@ pub use select::selected_if;
 pub use serde_json;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteDb;
+
+// Derives must use appframe's enabled drivers, independent of the consuming crate's features.
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __appframe_postgres {
+    ($($item:item)*) => { $($item)* };
+}
+
+#[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __appframe_postgres {
+    ($($tokens:tt)*) => {};
+}

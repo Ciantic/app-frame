@@ -1,6 +1,8 @@
 use appframe::db::AnyDb;
 use appframe::db::Db;
+#[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceDelete;
@@ -17,6 +19,7 @@ use invoice_service::db::primitives::quantity::Quantity;
 use invoice_service::db::primitives::tax_rate::TaxRate;
 use invoice_service::db::primitives::unit::Unit;
 use invoice_service::db::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use rust_decimal::Decimal;
 use user_service::db::models::tenant::TenantId;
@@ -31,10 +34,12 @@ async fn database_with<D: Db>(db: D) -> D {
     db
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> PgDb {
     database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> SqliteDb {
     database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
@@ -196,21 +201,25 @@ async fn check_cascade_delete(db: impl Db) {
     assert!(rows.is_empty());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn computed_amounts_follow_row_writes() {
     check_computed_amounts(database().await).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn deleting_an_invoice_cascades_its_rows() {
     check_cascade_delete(database().await).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_computed_amounts_follow_row_writes() {
     check_computed_amounts(sqlite_database().await).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_deleting_an_invoice_cascades_its_rows() {
     check_cascade_delete(sqlite_database().await).await;
@@ -219,7 +228,9 @@ async fn sqlite_deleting_an_invoice_cascades_its_rows() {
 #[tokio::test]
 async fn both_dialects_round_half_cents_away_from_zero_and_sum_exactly() {
     for db in [
+        #[cfg(feature = "postgres")]
         AnyDb::from(database().await),
+        #[cfg(feature = "sqlite")]
         AnyDb::from(sqlite_database().await),
     ] {
         let tenant = TenantId(Uuid::from_u128(10));

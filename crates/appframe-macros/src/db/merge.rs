@@ -235,9 +235,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let field = field_text(field_name);
         let col_lit = syn::LitStr::new(&field, field_name.span());
-        let is_pg_array = matches!(pg_type, annotations::ColumnType::Declared(s, _) if s.trim().ends_with("[]"))
-            || is_vec_type(inner);
-
         schema_pushes.push(quote! {
             let base = {
                 #[allow(unused_imports)]
@@ -327,24 +324,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 offset += 1;
             });
-            let bind_body = if is_pg_array {
-                quote! {
-                    ::appframe::db::batch::bind_column_pg_array(
-                        entries.iter().map(|e| e.#field_name.as_set()),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
-            } else {
-                quote! {
-                    ::appframe::db::batch::bind_column_scalar(
-                        entries.iter().map(|e| e.#field_name.as_set()),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
+            let bind_body = quote! {
+                ::appframe::db::postgres::bind_column(
+                    entries.iter().map(|e| e.#field_name.as_set()),
+                    args,
+                )?;
+                values.push(::appframe::db::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
             };
             batch_cell_arms.push(quote! {
                 if col_idx == offset {
@@ -372,24 +358,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 offset += 1;
             });
-            let bind_body = if is_pg_array {
-                quote! {
-                    ::appframe::db::batch::bind_column_pg_array(
-                        entries.iter().map(|e| e.#field_name.as_ref()),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
-            } else {
-                quote! {
-                    ::appframe::db::batch::bind_column_scalar(
-                        entries.iter().map(|e| e.#field_name.as_ref()),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
+            let bind_body = quote! {
+                ::appframe::db::postgres::bind_column(
+                    entries.iter().map(|e| e.#field_name.as_ref()),
+                    args,
+                )?;
+                values.push(::appframe::db::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
             };
             batch_cell_arms.push(quote! {
                 if col_idx == offset {
@@ -411,24 +386,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
                 offset += 1;
             });
-            let bind_body = if is_pg_array {
-                quote! {
-                    ::appframe::db::batch::bind_column_pg_array(
-                        entries.iter().map(|e| ::core::option::Option::Some(&e.#field_name)),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
-            } else {
-                quote! {
-                    ::appframe::db::batch::bind_column_scalar(
-                        entries.iter().map(|e| ::core::option::Option::Some(&e.#field_name)),
-                        args,
-                    )?;
-                    values.push(::appframe::db::serde_json::Value::Null);
-                    ::core::result::Result::Ok(())
-                }
+            let bind_body = quote! {
+                ::appframe::db::postgres::bind_column(
+                    entries.iter().map(|e| ::core::option::Option::Some(&e.#field_name)),
+                    args,
+                )?;
+                values.push(::appframe::db::serde_json::Value::Null);
+                ::core::result::Result::Ok(())
             };
             batch_cell_arms.push(quote! {
                 if col_idx == offset {
@@ -500,7 +464,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|(idx, (f, _))| {
             quote! {
                 #idx => {
-                    ::appframe::db::batch::bind_column_scalar(
+                    ::appframe::db::postgres::bind_column(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
                         args,
                     )?;
@@ -540,7 +504,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|(idx, (f, _))| {
             quote! {
                 #idx => {
-                    ::appframe::db::batch::bind_column_scalar(
+                    ::appframe::db::postgres::bind_column(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
                         args,
                     )?;
@@ -576,7 +540,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|(idx, (f, _))| {
             quote! {
                 #idx => {
-                    ::appframe::db::batch::bind_column_scalar(
+                    ::appframe::db::postgres::bind_column(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
                         args,
                     )?;
@@ -600,7 +564,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             },
             quote! {
-                ::appframe::db::batch::bind_column_scalar(
+                ::appframe::db::postgres::bind_column(
                     entries.iter().map(|e| e.#v.as_ref()),
                     args,
                 )?;
@@ -795,64 +759,66 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(())
             }
 
-            #[allow(unused_variables)]
-            fn bind_identity_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                match col_idx {
-                    #(#batch_id_arms)*
-                    _ => ::core::result::Result::Ok(()),
+            ::appframe::__appframe_postgres! {
+                #[allow(unused_variables)]
+                fn bind_identity_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    match col_idx {
+                        #(#batch_id_arms)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
                 }
-            }
 
-            #[allow(unused_variables)]
-            fn bind_pk_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                match col_idx {
-                    #(#batch_pk_arms)*
-                    _ => ::core::result::Result::Ok(()),
+                #[allow(unused_variables)]
+                fn bind_pk_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    match col_idx {
+                        #(#batch_pk_arms)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
                 }
-            }
 
-            #[allow(unused_variables)]
-            fn bind_write_guard_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                match col_idx {
-                    #(#batch_wg_arms)*
-                    _ => ::core::result::Result::Ok(()),
+                #[allow(unused_variables)]
+                fn bind_write_guard_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    match col_idx {
+                        #(#batch_wg_arms)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
                 }
-            }
 
-            #[allow(unused_variables)]
-            fn bind_version_column(
-                entries: &[Self],
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                #bind_ver_body
-            }
+                #[allow(unused_variables)]
+                fn bind_version_column(
+                    entries: &[Self],
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    #bind_ver_body
+                }
 
-            #[allow(unused_variables)]
-            fn bind_merge_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                let mut offset = 0usize;
-                #(#batch_cell_arms)*
-                ::core::result::Result::Ok(())
+                #[allow(unused_variables)]
+                fn bind_merge_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    let mut offset = 0usize;
+                    #(#batch_cell_arms)*
+                    ::core::result::Result::Ok(())
+                }
             }
         }
 
@@ -901,16 +867,6 @@ fn non_optional(ty: &Type) -> &Type {
         Some(syn::GenericArgument::Type(inner)) => inner,
         _ => ty,
     }
-}
-
-fn is_vec_type(ty: &Type) -> bool {
-    let Type::Path(path) = ty else {
-        return false;
-    };
-    path.path
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "Vec")
 }
 
 fn carries_rules(ty: &Type) -> bool {

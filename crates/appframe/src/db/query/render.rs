@@ -302,21 +302,10 @@ pub(crate) fn push_order_by(
             sql.push_str(", ");
         }
         let col = find_col(columns, &term.column);
-        match dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                crate::db::postgres::render::push_order_term(
-                    sql,
-                    col,
-                    &term.column,
-                    term.direction,
-                );
-            }
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::render::push_order_term(sql, col, &term.column, term.direction);
-            }
-        }
+        dispatch_dialect!(
+            dialect,
+            render::push_order_term(sql, col, &term.column, term.direction)
+        );
     }
 
     Ok(())
@@ -354,16 +343,10 @@ impl<'a> Renderer<'a> {
 
     pub(crate) fn next_placeholder(&mut self) {
         self.placeholders += 1;
-        match self.dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                crate::db::postgres::render::push_placeholder(&mut self.sql, self.placeholders);
-            }
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::render::push_placeholder(&mut self.sql, self.placeholders);
-            }
-        }
+        dispatch_dialect!(
+            self.dialect,
+            render::push_placeholder(&mut self.sql, self.placeholders)
+        );
     }
 
     pub(crate) fn level(
@@ -451,12 +434,7 @@ impl<'a> Renderer<'a> {
                 if needs_text_column(op)
                     || matches!(op, FilterOperator::Contains | FilterOperator::NotContains) =>
             {
-                match self.dialect {
-                    #[cfg(feature = "postgres")]
-                    Dialect::Postgres => crate::db::postgres::render::pattern(self, col, leaf)?,
-                    #[cfg(feature = "sqlite")]
-                    Dialect::Sqlite => crate::db::sqlite::render::pattern(self, col, leaf)?,
-                }
+                dispatch_dialect!(self.dialect, render::pattern(self, col, leaf))?;
             }
             (Operand::One(value), operator) => {
                 self.comparison_column(col);
@@ -476,12 +454,9 @@ impl<'a> Renderer<'a> {
                 self.sql.push_str(" AND ");
                 self.push(Arc::clone(high))?;
             }
-            (Operand::List { values, .. }, op) => match self.dialect {
-                #[cfg(feature = "postgres")]
-                Dialect::Postgres => crate::db::postgres::render::list(self, col, op, values)?,
-                #[cfg(feature = "sqlite")]
-                Dialect::Sqlite => crate::db::sqlite::render::list(self, col, op, values)?,
-            },
+            (Operand::List { values, .. }, op) => {
+                dispatch_dialect!(self.dialect, render::list(self, col, op, values))?
+            }
             (operand, operator) => {
                 return Err(Error::WrongShape {
                     operator,
@@ -565,16 +540,10 @@ impl<'a> Renderer<'a> {
     }
 
     pub(crate) fn comparison_column(&mut self, col: &dyn ErasedColumn) {
-        match self.dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                crate::db::postgres::render::push_comparison_column(&mut self.sql, col);
-            }
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::render::push_comparison_column(&mut self.sql, col);
-            }
-        }
+        dispatch_dialect!(
+            self.dialect,
+            render::push_comparison_column(&mut self.sql, col)
+        );
     }
 
     pub(crate) fn column(&mut self, column: &str) {

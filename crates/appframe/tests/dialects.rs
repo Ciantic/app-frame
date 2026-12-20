@@ -97,3 +97,59 @@ async fn subqueries_select_the_active_dialect() {
         assert_eq!(EngineValue::query().fetch_one(&db).await.unwrap().value, 29);
     }
 }
+
+#[derive(Debug, Clone, DbModel, appframe::db::DbMerge, sqlx::FromRow)]
+#[db(table = "payload")]
+struct Payload {
+    #[db(primary_key)]
+    #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
+    id: i64,
+
+    #[db(pgtype = "bytea")]
+    #[db(sqlite_type = "blob")]
+    bytes: Vec<u8>,
+
+    #[db(pgtype = "text[]")]
+    #[db(sqlite_type = "text")]
+    tags: Vec<String>,
+}
+
+#[tokio::test]
+async fn merge_batches_distinguish_binary_values_from_arrays() {
+    use appframe::db::AnyDb;
+    use appframe::db::Model;
+
+    let tables = [Payload::meta().into_table()];
+    for db in [
+        #[cfg(feature = "postgres")]
+        AnyDb::from(pgtest_server::PgtestServer::start().await.database().await),
+        #[cfg(feature = "sqlite")]
+        AnyDb::from(SqliteDb::connect_memory().await.unwrap()),
+    ] {
+        db.execute_raw(&appframe::db::ddl::generate_for(db.dialect(), &tables, &tables).unwrap())
+            .await
+            .unwrap();
+        let outcomes = Payload::merge([
+            PayloadMerge {
+                id: 2,
+                bytes: vec![0, 255, 1],
+                tags: vec!["a,b".into(), "NULL".into()],
+            },
+            PayloadMerge {
+                id: 1,
+                bytes: vec![],
+                tags: vec![],
+            },
+        ])
+        .execute_returning(&db)
+        .await
+        .unwrap();
+        assert_eq!(outcomes[0].value.id, 2);
+        assert_eq!(outcomes[0].value.bytes, [0, 255, 1]);
+        assert_eq!(outcomes[0].value.tags, ["a,b", "NULL"]);
+        assert_eq!(outcomes[1].value.id, 1);
+        assert!(outcomes[1].value.bytes.is_empty());
+        assert!(outcomes[1].value.tags.is_empty());
+    }
+}

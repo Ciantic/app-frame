@@ -84,7 +84,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|(idx, (f, _))| {
             quote! {
                 #idx => {
-                    ::appframe::db::batch::bind_column_scalar(
+                    ::appframe::db::postgres::bind_column(
                         entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
                         args,
                     )?;
@@ -131,7 +131,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|(idx, (f, _))| {
             quote! {
                 #idx => {
-                    ::appframe::db::batch::bind_column_scalar(
+                    ::appframe::db::postgres::bind_column(
                         entries.iter().map(|e| e.#f.as_ref()),
                         args,
                     )?;
@@ -149,7 +149,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(true)
             },
             quote! {
-                ::appframe::db::batch::bind_column_scalar(
+                ::appframe::db::postgres::bind_column(
                     entries.iter().map(|e| ::core::option::Option::Some(&e.#v)),
                     args,
                 )?;
@@ -347,38 +347,40 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
-            #[allow(unused_variables)]
-            fn bind_identity_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                match col_idx {
-                    #(#batch_id_arms)*
-                    _ => ::core::result::Result::Ok(()),
+            ::appframe::__appframe_postgres! {
+                #[allow(unused_variables)]
+                fn bind_identity_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    match col_idx {
+                        #(#batch_id_arms)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
                 }
-            }
 
-            #[allow(unused_variables)]
-            fn bind_version_column(
-                entries: &[Self],
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                #batch_ver_bind
-            }
+                #[allow(unused_variables)]
+                fn bind_version_column(
+                    entries: &[Self],
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    #batch_ver_bind
+                }
 
-            #[allow(unused_variables)]
-            fn bind_write_guard_column(
-                entries: &[Self],
-                col_idx: usize,
-                args: &mut ::appframe::db::DbArguments,
-                values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
-            ) -> ::core::result::Result<(), ::sqlx::Error> {
-                match col_idx {
-                    #(#batch_wg_arms)*
-                    _ => ::core::result::Result::Ok(()),
+                #[allow(unused_variables)]
+                fn bind_write_guard_column(
+                    entries: &[Self],
+                    col_idx: usize,
+                    args: &mut ::appframe::db::DbArguments,
+                    values: &mut ::std::vec::Vec<::appframe::db::serde_json::Value>,
+                ) -> ::core::result::Result<(), ::sqlx::Error> {
+                    match col_idx {
+                        #(#batch_wg_arms)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
                 }
             }
         }

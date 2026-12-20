@@ -44,23 +44,18 @@ pub struct PlannedChildSql {
     pub sql: String,
     pub params: Vec<Option<Arc<dyn Bind>>>,
     dialect: Dialect,
-    join_col_names: Vec<&'static str>,
-    join_col_types: Vec<&'static str>,
+    pub(crate) join_col_names: Vec<&'static str>,
+    #[cfg(feature = "postgres")]
+    pub(crate) join_col_types: Vec<&'static str>,
 }
 
 impl PlannedChildSql {
     /// Human-readable SQL with parent-key sentinel expanded for inspection.
     pub fn display_sql(&self) -> String {
-        match self.dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                crate::db::postgres::plan::display_sql(&self.sql, &self.join_col_names)
-            }
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::plan::display_sql(&self.sql, &self.join_col_names)
-            }
-        }
+        dispatch_dialect!(
+            self.dialect,
+            plan::display_sql(&self.sql, &self.join_col_names)
+        )
     }
 
     /// Executes the planned child query against `db`, delegating batching to the active backend.
@@ -72,31 +67,7 @@ impl PlannedChildSql {
         if key_batches.is_empty() {
             return Ok(Vec::new());
         }
-        match db.as_backend() {
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => {
-                crate::db::postgres::plan::execute_batches(
-                    pg,
-                    &self.sql,
-                    &self.params,
-                    &self.join_col_types,
-                    key_batches,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                crate::db::sqlite::plan::execute_batches(
-                    sq,
-                    &self.sql,
-                    &self.params,
-                    &self.join_col_names,
-                    self.join_col_types.len(),
-                    key_batches,
-                )
-                .await
-            }
-        }
+        dispatch_backend!(db, plan::execute_batches(self, key_batches))
     }
 }
 
@@ -302,36 +273,18 @@ pub fn render_child_batch_plan(
 
             renderer.placeholders += 1;
             let mut ph_off = String::new();
-            match dialect {
-                #[cfg(feature = "postgres")]
-                Dialect::Postgres => {
-                    crate::db::postgres::render::push_placeholder(
-                        &mut ph_off,
-                        renderer.placeholders,
-                    );
-                }
-                #[cfg(feature = "sqlite")]
-                Dialect::Sqlite => {
-                    crate::db::sqlite::render::push_placeholder(&mut ph_off, renderer.placeholders);
-                }
-            }
+            dispatch_dialect!(
+                dialect,
+                render::push_placeholder(&mut ph_off, renderer.placeholders)
+            );
             renderer.values.push(Arc::new(i64::from(eff_offset)));
 
             renderer.placeholders += 1;
             let mut ph_end = String::new();
-            match dialect {
-                #[cfg(feature = "postgres")]
-                Dialect::Postgres => {
-                    crate::db::postgres::render::push_placeholder(
-                        &mut ph_end,
-                        renderer.placeholders,
-                    );
-                }
-                #[cfg(feature = "sqlite")]
-                Dialect::Sqlite => {
-                    crate::db::sqlite::render::push_placeholder(&mut ph_end, renderer.placeholders);
-                }
-            }
+            dispatch_dialect!(
+                dialect,
+                render::push_placeholder(&mut ph_end, renderer.placeholders)
+            );
             renderer
                 .values
                 .push(Arc::new(i64::from(eff_offset + eff_limit)));
@@ -355,6 +308,7 @@ pub fn render_child_batch_plan(
         params,
         dialect,
         join_col_names,
+        #[cfg(feature = "postgres")]
         join_col_types,
     })
 }
@@ -378,14 +332,7 @@ fn render_parent_key_predicate(
         col_types.push(col.pg_type());
     }
 
-    let pred = match dialect {
-        #[cfg(feature = "postgres")]
-        Dialect::Postgres => {
-            crate::db::postgres::plan::parent_key_predicate(&col_names, &col_types)
-        }
-        #[cfg(feature = "sqlite")]
-        Dialect::Sqlite => crate::db::sqlite::plan::parent_key_predicate(&col_names, &col_types),
-    };
+    let pred = dispatch_dialect!(dialect, plan::parent_key_predicate(&col_names, &col_types));
     Ok((pred, col_names, col_types))
 }
 

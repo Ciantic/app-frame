@@ -1,7 +1,9 @@
 use appframe::db::Db;
 use appframe::db::Model;
+#[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::QueryLimits;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use invoice_service::db::models::customer::Customer;
 use invoice_service::db::models::customer::CustomerId;
@@ -17,6 +19,7 @@ use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
 use invoice_service::db::primitives::tax_rate::TaxRate;
 use invoice_service::db::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use rust_decimal::Decimal;
 use user_service::db::models::tenant::TenantId;
@@ -31,10 +34,12 @@ async fn database_with<D: Db>(db: D) -> D {
     db
 }
 
+#[cfg(feature = "postgres")]
 async fn database() -> PgDb {
     database_with(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_database() -> SqliteDb {
     database_with(SqliteDb::connect_memory().await.unwrap()).await
 }
@@ -100,10 +105,12 @@ async fn add_row(
 }
 
 /// Seeds customer A (2 live, 1 deleted), customer B (1 live), and 1 live invoice without a customer.
+#[cfg(feature = "postgres")]
 async fn seeded() -> (PgDb, TenantId, CustomerId, CustomerId) {
     seeded_with(database().await).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_seeded() -> (SqliteDb, TenantId, CustomerId, CustomerId) {
     seeded_with(sqlite_database().await).await
 }
@@ -270,36 +277,42 @@ async fn check_summary_relations(db: impl Db, tenant: TenantId) {
     assert!(counts.contains(&1) && counts.contains(&2), "{counts:?}");
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn summary_aggregates_live_invoices_per_customer() {
     let (db, tenant, customer_a, customer_b) = seeded().await;
     check_summary_aggregates(db, tenant, customer_a, customer_b).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn summary_orders_by_aggregates_with_the_declared_tiebreaker() {
     let (db, _, _, _) = seeded().await;
     check_summary_orders(db).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn summary_relates_to_its_customer_both_ways() {
     let (db, tenant, _, _) = seeded().await;
     check_summary_relations(db, tenant).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_summary_aggregates_live_invoices_per_customer() {
     let (db, tenant, customer_a, customer_b) = sqlite_seeded().await;
     check_summary_aggregates(db, tenant, customer_a, customer_b).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_summary_orders_by_aggregates_with_the_declared_tiebreaker() {
     let (db, _, _, _) = sqlite_seeded().await;
     check_summary_orders(db).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_summary_relates_to_its_customer_both_ways() {
     let (db, tenant, _, _) = sqlite_seeded().await;

@@ -1,4 +1,9 @@
-pub(crate) mod codec;
+mod codec;
+#[doc(hidden)]
+pub use codec::PgColumn;
+#[doc(hidden)]
+pub use codec::bind_column;
+pub(crate) use codec::pg_add;
 pub mod ddl;
 pub(crate) mod delete;
 pub(crate) mod insert;

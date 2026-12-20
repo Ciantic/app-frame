@@ -1,11 +1,14 @@
 use appframe::api::Authenticator;
 use appframe::api::Request;
 use appframe::db::Db;
+#[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::Duration;
 use chrono::Utc;
 use http::header;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use sha2::Digest;
 use sha2::Sha256;
@@ -67,10 +70,12 @@ async fn state_for<D: Db>(db: D) -> (AppState<D>, Uuid) {
     (AppState::new(db), session_id)
 }
 
+#[cfg(feature = "postgres")]
 async fn state() -> (AppState<PgDb>, Uuid) {
     state_for(PgDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(feature = "sqlite")]
 async fn sqlite_state() -> (AppState<SqliteDb>, Uuid) {
     state_for(SqliteDb::connect_memory().await.unwrap()).await
 }
@@ -103,36 +108,42 @@ async fn check_unknown_token<D: Db>(state: AppState<D>) {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn reads_the_session_from_a_cookie() {
     let (state, session_id) = state().await;
     check_cookie_session(state, session_id).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn falls_back_to_a_bearer_token() {
     let (state, session_id) = state().await;
     check_bearer_session(state, session_id).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn rejects_an_unknown_token() {
     let (state, _) = state().await;
     check_unknown_token(state).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_reads_the_session_from_a_cookie() {
     let (state, session_id) = sqlite_state().await;
     check_cookie_session(state, session_id).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_falls_back_to_a_bearer_token() {
     let (state, session_id) = sqlite_state().await;
     check_bearer_session(state, session_id).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_rejects_an_unknown_token() {
     let (state, _) = sqlite_state().await;

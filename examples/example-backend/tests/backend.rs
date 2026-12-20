@@ -7,13 +7,17 @@ use example_backend::auth::dev_authenticator;
 use example_backend::mockdata;
 use example_backend::router::AppState;
 use example_backend::router::build_router;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use serde_json::Value;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
 async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
+    #[cfg(feature = "postgres")]
     let db = appframe::db::AnyDb::from(PgtestServer::start().await.database().await);
+    #[cfg(not(feature = "postgres"))]
+    let db = appframe::db::AnyDb::from(appframe::db::SqliteDb::connect_memory().await.unwrap());
     let ids = mockdata::setup_db(&db).await.unwrap();
     let raw_router = build_router(dev_authenticator(ids.tenant_id));
     let router = CompiledRouter::from_router(&raw_router);
@@ -308,7 +312,10 @@ async fn ws_clock_and_crud_query() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+    #[cfg(feature = "postgres")]
     let db = appframe::db::AnyDb::from(PgtestServer::start().await.database().await);
+    #[cfg(not(feature = "postgres"))]
+    let db = appframe::db::AnyDb::from(appframe::db::SqliteDb::connect_memory().await.unwrap());
     let ids = mockdata::setup_db(&db).await.unwrap();
     let router = build_router(dev_authenticator(ids.tenant_id));
 

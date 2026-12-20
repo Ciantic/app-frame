@@ -3,9 +3,14 @@ name = "email-service"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["appframe/postgres"]
+sqlite = ["appframe/sqlite"]
+
 [dependencies]
 chrono.workspace = true
-appframe = { path = "../appframe" }
+appframe = { default-features = false, path = "../appframe" }
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

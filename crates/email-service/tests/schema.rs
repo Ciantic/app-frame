@@ -5,12 +5,15 @@ use appframe::db::DbRow;
 use appframe::db::Dialect;
 use appframe::db::FromDbRow;
 use appframe::db::Model;
+#[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use email_service::db::models::MODELS;
 use email_service::db::models::email::Email;
 use email_service::db::models::email::EmailId;
 use email_service::db::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
@@ -124,36 +127,42 @@ async fn check_models_select(db: impl Db) {
     }
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn models_and_schema_share_columns() {
     let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_and_schema(db).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn models_insert() {
     let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_insert(db).await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn models_select() {
     let db = PgDb::from(PgtestServer::start().await.database().await);
     check_models_select(db).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_models_and_schema_share_columns() {
     let db = SqliteDb::connect_memory().await.unwrap();
     check_models_and_schema(db).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_models_insert() {
     let db = SqliteDb::connect_memory().await.unwrap();
     check_models_insert(db).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_models_select() {
     let db = SqliteDb::connect_memory().await.unwrap();

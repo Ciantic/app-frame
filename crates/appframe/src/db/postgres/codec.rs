@@ -1,6 +1,13 @@
+use crate::db::ArrayElement;
+use crate::db::DbArguments;
+use chrono::DateTime;
+use chrono::NaiveDate;
+use chrono::Utc;
+use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::Postgres;
+use uuid::Uuid;
 
 pub(crate) fn pg_add<'q, T>(args: &mut PgArguments, value: T) -> Result<(), sqlx::Error>
 where
@@ -11,7 +18,7 @@ where
 }
 
 /// Encodes a slice of serializable elements as a PostgreSQL array literal string.
-pub(crate) fn to_pg_array_literal<E: Serialize>(elems: &[E]) -> String {
+fn to_pg_array_literal<E: Serialize>(elems: &[E]) -> String {
     let mut out = String::from("{");
     for (idx, elem) in elems.iter().enumerate() {
         if idx > 0 {
@@ -39,4 +46,75 @@ fn push_pg_array_quoted(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+/// Whether a PostgreSQL column type is an array type (e.g. `text[]`).
+pub(super) fn is_array_pg_type(pg_type: &str) -> bool {
+    pg_type.trim().ends_with("[]")
+}
+
+pub trait PgColumn: Sized {
+    fn bind_column<'a>(
+        values: impl Iterator<Item = Option<&'a Self>>,
+        args: &mut PgArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a;
+}
+
+pub fn bind_column<'a, T: PgColumn + 'a>(
+    values: impl Iterator<Item = Option<&'a T>>,
+    args: &mut DbArguments,
+) -> sqlx::Result<()> {
+    match args {
+        DbArguments::Pg(pg) => T::bind_column(values, pg),
+        #[cfg(feature = "sqlite")]
+        DbArguments::Sqlite(_) => Err(sqlx::Error::Protocol(
+            "expected PostgreSQL arguments".into(),
+        )),
+    }
+}
+
+macro_rules! scalar_columns {
+    ($($ty:ty),*) => {$(
+        impl PgColumn for $ty {
+            fn bind_column<'a>(
+                values: impl Iterator<Item = Option<&'a Self>>,
+                args: &mut PgArguments,
+            ) -> sqlx::Result<()> where Self: 'a {
+                pg_add(args, values.collect::<Vec<_>>())
+            }
+        }
+    )*};
+}
+
+scalar_columns!(
+    String,
+    bool,
+    i16,
+    i32,
+    i64,
+    f32,
+    f64,
+    Uuid,
+    Decimal,
+    DateTime<Utc>,
+    NaiveDate,
+    serde_json::Value,
+    Vec<u8>
+);
+
+impl<E: ArrayElement> PgColumn for Vec<E> {
+    fn bind_column<'a>(
+        values: impl Iterator<Item = Option<&'a Self>>,
+        args: &mut PgArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a,
+    {
+        let literals: Vec<_> = values
+            .map(|v| v.map(|elems| to_pg_array_literal(elems)))
+            .collect();
+        pg_add(args, literals)
+    }
 }

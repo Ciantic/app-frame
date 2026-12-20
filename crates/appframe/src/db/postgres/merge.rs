@@ -1,15 +1,16 @@
+use super::codec::is_array_pg_type;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbCodec;
-use crate::db::DbRow;
 use crate::db::Dialect;
 use crate::db::FromDbRow;
 use crate::db::PgDb;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
-use crate::db::batch::is_array_pg_type;
 use crate::db::batch::key_string;
 use crate::db::merge::MERGE_ACTION_COL;
+use crate::db::merge::MergeAction;
+use crate::db::merge::MergeStep;
 use crate::db::merge::query::MergeError;
 use crate::db::merge::query::MergeLimits;
 use crate::db::merge::query::MergeOutcome;
@@ -27,14 +28,19 @@ pub(crate) async fn execute<P, R>(
     db: &PgDb,
     meta: &'static TableMeta,
     entries: &[P],
-    rendered: RenderedMerge,
-    expected_keys: &[String],
-    decode_row: impl Fn(&DbRow) -> Result<(String, MergeOutcome<R>), sqlx::Error> + Send,
+    returning_cols: &[&str],
+    limits: MergeLimits,
+    result_key: fn(&R) -> String,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
     P: MergeRow,
-    R: Send,
+    R: FromDbRow + Send,
 {
+    let rendered = render(entries, returning_cols, limits)?;
+    let expected_keys: Vec<_> = entries
+        .iter()
+        .map(|entry| key_string(&entry.extract_key()))
+        .collect();
     db.transaction(|tx| async move {
         let rows = tx
             .fetch_all_raw(rendered.sql, rendered.arguments)
@@ -43,13 +49,16 @@ where
 
         let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
         for row in &rows {
-            let (key, outcome) = decode_row(row)?;
-            returned.insert(key, outcome);
+            let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
+            let action = MergeAction::from_sql_str(&raw_action)
+                .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+            let value = R::from_db_row(row)?;
+            returned.insert(result_key(&value), MergeOutcome { action, value });
         }
 
         if returned.len() == expected_keys.len() {
             let mut ordered = Vec::with_capacity(expected_keys.len());
-            for key in expected_keys {
+            for key in &expected_keys {
                 let outcome = returned.remove(key).ok_or_else(|| {
                     MergeError::SqlError(format!("merge RETURNING missing expected key {key}"))
                 })?;
@@ -148,8 +157,20 @@ where
     .await
 }
 
+pub(crate) fn plan<P: MergeRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: MergeLimits,
+) -> Result<Vec<MergeStep>, MergeError> {
+    Ok(vec![MergeStep::Merge(render(
+        entries,
+        returning_cols,
+        limits,
+    )?)])
+}
+
 /// Renders a PostgreSQL 17+ `MERGE INTO ... USING unnest(...) ... RETURNING merge_action(), ...` statement.
-pub(crate) fn render<P: MergeRow>(
+fn render<P: MergeRow>(
     entries: &[P],
     returning_cols: &[&str],
     limits: MergeLimits,

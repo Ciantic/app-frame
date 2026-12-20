@@ -3,14 +3,19 @@ name = "invoice-service"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["appframe/postgres", "user-service/postgres"]
+sqlite = ["appframe/sqlite", "user-service/sqlite"]
+
 [dependencies]
 chrono.workspace = true
-appframe = { path = "../../crates/appframe" }
+appframe = { default-features = false, path = "../../crates/appframe" }
 garde.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 sqlx.workspace = true
-user-service = { path = "../../crates/user-service" }
+user-service = { default-features = false, path = "../../crates/user-service" }
 uuid.workspace = true
 
 [dev-dependencies]

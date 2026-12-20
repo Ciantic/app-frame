@@ -2,9 +2,7 @@
 
 use crate::db::Dialect;
 #[cfg(feature = "postgres")]
-use crate::db::postgres::codec::pg_add;
-#[cfg(feature = "postgres")]
-use crate::db::postgres::codec::to_pg_array_literal;
+use crate::db::postgres::pg_add;
 #[cfg(feature = "sqlite")]
 use crate::db::sqlite::codec::SqliteValue;
 #[cfg(feature = "sqlite")]
@@ -166,13 +164,6 @@ pub trait DbCodec: Sized {
 
     fn decode_db(row: &DbRow, col: &str) -> Result<Self, sqlx::Error>;
 
-    fn bind_pg_column<'a>(
-        values: impl Iterator<Item = Option<&'a Self>>,
-        args: &mut DbArguments,
-    ) -> Result<(), sqlx::Error>
-    where
-        Self: 'a;
-
     fn bind_list_refs<'a>(
         values: impl Iterator<Item = &'a Self>,
         args: &mut DbArguments,
@@ -214,29 +205,6 @@ macro_rules! impl_scalar_codec {
                         DbRow::Pg(pg) => pg.try_get(col),
                         #[cfg(feature = "sqlite")]
                         DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
-                    }
-                }
-
-                fn bind_pg_column<'a>(
-                    values: impl Iterator<Item = Option<&'a Self>>,
-                    args: &mut DbArguments,
-                ) -> Result<(), sqlx::Error>
-                where
-                    Self: 'a,
-                {
-                    match args {
-                        #[cfg(feature = "postgres")]
-                        DbArguments::Pg(pg) => {
-                            let col: Vec<Option<&'a Self>> = values.collect();
-                            pg_add(pg, col)
-                        }
-                        #[cfg(feature = "sqlite")]
-                        DbArguments::Sqlite(_) => {
-                            let _ = values;
-                            Err(sqlx::Error::Protocol(
-                                "column-array binding is only supported on PostgreSQL".into(),
-                            ))
-                        }
                     }
                 }
 
@@ -315,18 +283,6 @@ impl<T: DbCodec> DbCodec for Option<T> {
         T::decode_db(row, col).map(Some)
     }
 
-    fn bind_pg_column<'a>(
-        _values: impl Iterator<Item = Option<&'a Self>>,
-        _args: &mut DbArguments,
-    ) -> Result<(), sqlx::Error>
-    where
-        Self: 'a,
-    {
-        Err(sqlx::Error::Protocol(
-            "nested Option column-array binding is not supported".into(),
-        ))
-    }
-
     fn bind_list_refs<'a>(
         _values: impl Iterator<Item = &'a Self>,
         _args: &mut DbArguments,
@@ -355,11 +311,7 @@ where
         match args {
             DbArguments::Pg(pg) => pg_add(pg, self.clone()),
             #[cfg(feature = "sqlite")]
-            DbArguments::Sqlite(sq) => {
-                let text = serde_json::to_string(self)
-                    .map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
-                sqlite_add(sq, text)
-            }
+            DbArguments::Sqlite(sq) => self.bind_sqlite(sq),
         }
     }
 
@@ -376,34 +328,7 @@ where
         match row {
             DbRow::Pg(pg) => pg.try_get(col),
             #[cfg(feature = "sqlite")]
-            DbRow::Sqlite(sq) => {
-                let text: String = sq.try_get(col)?;
-                serde_json::from_str(&text).map_err(|err| sqlx::Error::Decode(Box::new(err)))
-            }
-        }
-    }
-
-    fn bind_pg_column<'a>(
-        values: impl Iterator<Item = Option<&'a Self>>,
-        args: &mut DbArguments,
-    ) -> Result<(), sqlx::Error>
-    where
-        Self: 'a,
-    {
-        match args {
-            DbArguments::Pg(pg) => {
-                let col: Vec<Option<String>> = values
-                    .map(|opt| opt.map(|elems| to_pg_array_literal(elems)))
-                    .collect();
-                pg_add(pg, col)
-            }
-            #[cfg(feature = "sqlite")]
-            DbArguments::Sqlite(_) => {
-                let _ = values;
-                Err(sqlx::Error::Protocol(
-                    "column-array binding is only supported on PostgreSQL".into(),
-                ))
-            }
+            DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
         }
     }
 
@@ -427,11 +352,7 @@ where
 {
     fn bind_db(&self, args: &mut DbArguments) -> Result<(), sqlx::Error> {
         match args {
-            DbArguments::Sqlite(sq) => {
-                let text = serde_json::to_string(self)
-                    .map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
-                sqlite_add(sq, text)
-            }
+            DbArguments::Sqlite(sq) => self.bind_sqlite(sq),
         }
     }
 
@@ -442,25 +363,9 @@ where
     }
 
     fn decode_db(row: &DbRow, col: &str) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
         match row {
-            DbRow::Sqlite(sq) => {
-                let text: String = sq.try_get(col)?;
-                serde_json::from_str(&text).map_err(|err| sqlx::Error::Decode(Box::new(err)))
-            }
+            DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
         }
-    }
-
-    fn bind_pg_column<'a>(
-        _values: impl Iterator<Item = Option<&'a Self>>,
-        _args: &mut DbArguments,
-    ) -> Result<(), sqlx::Error>
-    where
-        Self: 'a,
-    {
-        Err(sqlx::Error::Protocol(
-            "column-array binding is only supported on PostgreSQL".into(),
-        ))
     }
 
     fn bind_list_refs<'a>(

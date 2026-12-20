@@ -3,6 +3,7 @@ use appframe::ws::WsConfig;
 use example_websocket_chat::ChatState;
 use example_websocket_chat::SCHEMA;
 use example_websocket_chat::build_router;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use tokio::net::TcpListener;
 
@@ -17,7 +18,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let db = match std::env::var("DATABASE_URL") {
         Ok(url) => AnyDb::connect(&url).await?,
+        #[cfg(feature = "postgres")]
         Err(_) => AnyDb::from(PgtestServer::start().await.database().await),
+        #[cfg(not(feature = "postgres"))]
+        Err(_) => AnyDb::from(appframe::db::SqliteDb::connect_memory().await?),
     };
     SCHEMA.apply(&db).await?;
 

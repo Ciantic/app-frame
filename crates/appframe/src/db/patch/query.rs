@@ -88,6 +88,7 @@ pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_identity_column(
         entries: &[Self],
         col_idx: usize,
@@ -95,12 +96,14 @@ pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_version_column(
         entries: &[Self],
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_write_guard_column(
         entries: &[Self],
         col_idx: usize,
@@ -108,6 +111,7 @@ pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_patch_column(
         entries: &[Self],
         col_idx: usize,
@@ -185,18 +189,7 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     fn plan(&self, dialect: Dialect, returning: &[&str]) -> Result<Vec<RenderedPatch>, PatchError> {
-        match dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => Ok(vec![crate::db::postgres::patch::render(
-                &self.entries,
-                returning,
-                self.limits,
-            )?]),
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                crate::db::sqlite::patch::plan(&self.entries, returning, self.limits)
-            }
-        }
+        dispatch_dialect!(dialect, patch::plan(&self.entries, returning, self.limits))
     }
 
     /// Executes the patch batch in one transaction and returns `P::Result` in input order.
@@ -206,39 +199,12 @@ impl<P: PatchRow> PatchQuery<P> {
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        match db.as_backend() {
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::patch::execute(sq, meta, &self.entries, &returning, |row| {
-                    P::Result::from_db_row(row)
-                })
-                .await
-            }
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => {
-                let rendered =
-                    crate::db::postgres::patch::render(&self.entries, &returning, self.limits)?;
-                let expected_keys: Vec<String> = self
-                    .entries
-                    .iter()
-                    .map(|e| key_string(&e.extract_key()))
-                    .collect();
-                crate::db::postgres::patch::execute(
-                    pg,
-                    meta,
-                    &self.entries,
-                    rendered,
-                    &expected_keys,
-                    |row| {
-                        let res = P::Result::from_db_row(row)?;
-                        let key = key_string(&P::key_from_result(&res));
-                        Ok((key, res))
-                    },
-                )
-                .await
-            }
-        }
+        dispatch_backend!(
+            db,
+            patch::execute(meta, &self.entries, &returning, self.limits, |value| {
+                key_string(&P::key_from_result(value))
+            })
+        )
     }
 
     /// Executes a single-row patch and returns its `P::Result`.
@@ -256,39 +222,12 @@ impl<P: PatchRow> PatchQuery<P> {
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        match db.as_backend() {
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::patch::execute(sq, meta, &self.entries, &returning, |row| {
-                    P::Model::from_db_row(row)
-                })
-                .await
-            }
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => {
-                let rendered =
-                    crate::db::postgres::patch::render(&self.entries, &returning, self.limits)?;
-                let expected_keys: Vec<String> = self
-                    .entries
-                    .iter()
-                    .map(|e| key_string(&e.extract_key()))
-                    .collect();
-                crate::db::postgres::patch::execute(
-                    pg,
-                    meta,
-                    &self.entries,
-                    rendered,
-                    &expected_keys,
-                    |row| {
-                        let model = P::Model::from_db_row(row)?;
-                        let key = key_string(&P::key_from_model(&model));
-                        Ok((key, model))
-                    },
-                )
-                .await
-            }
-        }
+        dispatch_backend!(
+            db,
+            patch::execute(meta, &self.entries, &returning, self.limits, |value| {
+                key_string(&P::key_from_model(value))
+            })
+        )
     }
 
     /// Executes a single-row patch and returns the full updated `P::Model` row.

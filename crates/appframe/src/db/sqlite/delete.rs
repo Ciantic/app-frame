@@ -1,7 +1,7 @@
 use crate::db::Db;
 use crate::db::DbArguments;
-use crate::db::DbRow;
 use crate::db::Dialect;
+use crate::db::FromDbRow;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
@@ -98,12 +98,14 @@ pub(crate) async fn execute<K, R>(
     meta: &'static TableMeta,
     entries: &[K],
     returning_cols: &[&str],
-    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error> + Send,
+    limits: DeleteLimits,
+    _result_key: fn(&R) -> String,
 ) -> Result<Vec<R>, DeleteError>
 where
     K: DeleteKey,
-    R: Send,
+    R: FromDbRow + Send,
 {
+    check_batch_preconditions(entries, limits)?;
     let id_cols = K::identity_columns();
     let wg_cols = K::write_guard_columns();
     let dialect = db.dialect();
@@ -117,7 +119,7 @@ where
                 .await
                 .map_err(map_constraint_error)?;
             if let Some(row) = row {
-                out.push(decode_row(&row)?);
+                out.push(R::from_db_row(&row)?);
                 continue;
             }
 

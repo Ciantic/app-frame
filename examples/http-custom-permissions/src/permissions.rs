@@ -17,7 +17,6 @@ use appframe::db::Db;
 use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::Deletable;
-use appframe::db::Dialect;
 use appframe::db::Insertable;
 use appframe::db::Patchable;
 use appframe::state::HasDb;
@@ -40,21 +39,17 @@ async fn require_estate_members(
 
     let mut args = DbArguments::for_dialect(db.dialect());
     user_id.bind_db(&mut args).map_err(ApiError::from)?;
-    let sql = match db.dialect() {
-        Dialect::Postgres => {
-            Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
-            r#"select count(*) as "cnt" from "estate_member"
+    Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
+    let sql = if db.dialect().is_postgres() {
+        r#"select count(*) as "cnt" from "estate_member"
                where "user_id" = $1 and "estate_id" = any($2)"#
-                .to_owned()
-        }
-        Dialect::Sqlite => {
-            Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
-            let ph = vec!["?"; unique.len()].join(", ");
-            format!(
-                r#"select count(*) as "cnt" from "estate_member"
+            .to_owned()
+    } else {
+        let ph = vec!["?"; unique.len()].join(", ");
+        format!(
+            r#"select count(*) as "cnt" from "estate_member"
                    where "user_id" = ? and "estate_id" in ({ph})"#
-            )
-        }
+        )
     };
     let row = db.fetch_one_raw(sql, args).await.map_err(ApiError::from)?;
     let matched = i64::decode_db(&row, "cnt").map_err(ApiError::from)?;
@@ -81,11 +76,10 @@ async fn require_building_access(
     }
 
     let mut args = DbArguments::for_dialect(db.dialect());
-    let sql = match db.dialect() {
-        Dialect::Postgres => {
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
-            r#"select count(distinct b."id") as "cnt"
+    let sql = if db.dialect().is_postgres() {
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
+        r#"select count(distinct b."id") as "cnt"
             from "building" b
             where b."id" = any($2)
               and (
@@ -98,15 +92,14 @@ async fn require_building_access(
                       where em."user_id" = $1 and em."estate_id" = b."estate_id"
                   )
               )"#
-            .to_owned()
-        }
-        Dialect::Sqlite => {
-            Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            let ph = vec!["?"; unique.len()].join(", ");
-            format!(
-                r#"select count(distinct b."id") as "cnt"
+        .to_owned()
+    } else {
+        Uuid::bind_list_refs(unique.iter(), &mut args).map_err(ApiError::from)?;
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        let ph = vec!["?"; unique.len()].join(", ");
+        format!(
+            r#"select count(distinct b."id") as "cnt"
                 from "building" b
                 where b."id" in ({ph})
                   and (
@@ -119,8 +112,7 @@ async fn require_building_access(
                           where em."user_id" = ? and em."estate_id" = b."estate_id"
                       )
                   )"#
-            )
-        }
+        )
     };
     let row = db.fetch_one_raw(sql, args).await.map_err(ApiError::from)?;
     let matched = i64::decode_db(&row, "cnt").map_err(ApiError::from)?;
@@ -135,10 +127,11 @@ async fn require_building_access(
 async fn member_estate_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<EstateId>> {
     let mut args = DbArguments::for_dialect(db.dialect());
     user_id.bind_db(&mut args).map_err(ApiError::from)?;
-    let sql = match db.dialect() {
-        Dialect::Postgres => r#"select "estate_id" from "estate_member" where "user_id" = $1"#,
-        Dialect::Sqlite => r#"select "estate_id" from "estate_member" where "user_id" = ?"#,
-    };
+    let sql = appframe::db::DialectSql {
+        postgres: r#"select "estate_id" from "estate_member" where "user_id" = $1"#,
+        sqlite: r#"select "estate_id" from "estate_member" where "user_id" = ?"#,
+    }
+    .for_dialect(db.dialect());
     let rows = db
         .fetch_all_raw(sql.to_owned(), args)
         .await
@@ -154,10 +147,9 @@ async fn member_estate_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<EstateI
 
 async fn accessible_building_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<BuildingId>> {
     let mut args = DbArguments::for_dialect(db.dialect());
-    let sql = match db.dialect() {
-        Dialect::Postgres => {
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            r#"select distinct b."id"
+    let sql = if db.dialect().is_postgres() {
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        r#"select distinct b."id"
             from "building" b
             where exists(
                 select 1 from "building_member" bm
@@ -166,11 +158,10 @@ async fn accessible_building_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<B
                 select 1 from "estate_member" em
                 where em."user_id" = $1 and em."estate_id" = b."estate_id"
             )"#
-        }
-        Dialect::Sqlite => {
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            user_id.bind_db(&mut args).map_err(ApiError::from)?;
-            r#"select distinct b."id"
+    } else {
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        user_id.bind_db(&mut args).map_err(ApiError::from)?;
+        r#"select distinct b."id"
             from "building" b
             where exists(
                 select 1 from "building_member" bm
@@ -179,7 +170,6 @@ async fn accessible_building_ids(db: &impl Db, user_id: Uuid) -> ApiResult<Vec<B
                 select 1 from "estate_member" em
                 where em."user_id" = ? and em."estate_id" = b."estate_id"
             )"#
-        }
     };
     let rows = db
         .fetch_all_raw(sql.to_owned(), args)

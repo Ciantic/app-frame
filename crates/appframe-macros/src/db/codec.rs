@@ -53,19 +53,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 <#inner_ty as ::appframe::db::DbCodec>::decode_db(row, col).map(Self)
             }
 
-            fn bind_pg_column<'a>(
-                values: impl ::core::iter::Iterator<Item = ::core::option::Option<&'a Self>>,
-                args: &mut ::appframe::db::DbArguments,
-            ) -> ::core::result::Result<(), ::sqlx::Error>
-            where
-                Self: 'a,
-            {
-                <#inner_ty as ::appframe::db::DbCodec>::bind_pg_column(
-                    values.map(|opt| opt.map(|v| &v.0)),
-                    args,
-                )
-            }
-
             fn bind_list_refs<'a>(
                 values: impl ::core::iter::Iterator<Item = &'a Self>,
                 args: &mut ::appframe::db::DbArguments,
@@ -77,6 +64,24 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     values.map(|v| &v.0),
                     args,
                 )
+            }
+        }
+
+        ::appframe::__appframe_postgres! {
+            #[automatically_derived]
+            impl #impl_generics ::appframe::db::postgres::PgColumn for #name #type_generics #where_clause {
+                fn bind_column<'a>(
+                    values: impl ::core::iter::Iterator<Item = ::core::option::Option<&'a Self>>,
+                    args: &mut ::sqlx::postgres::PgArguments,
+                ) -> ::core::result::Result<(), ::sqlx::Error>
+                where
+                    Self: 'a,
+                {
+                    <#inner_ty as ::appframe::db::postgres::PgColumn>::bind_column(
+                        values.map(|opt| opt.map(|v| &v.0)),
+                        args,
+                    )
+                }
             }
         }
     })

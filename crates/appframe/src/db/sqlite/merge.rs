@@ -1,7 +1,7 @@
 use crate::db::Db;
 use crate::db::DbArguments;
-use crate::db::DbRow;
 use crate::db::Dialect;
+use crate::db::FromDbRow;
 use crate::db::SQLITE_NOW_EXPR;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
@@ -9,10 +9,13 @@ use crate::db::batch::key_string;
 use crate::db::merge::MergeStep;
 use crate::db::merge::query::MergeAction;
 use crate::db::merge::query::MergeError;
+use crate::db::merge::query::MergeLimits;
 use crate::db::merge::query::MergeOutcome;
 use crate::db::merge::query::MergeRow;
 use crate::db::merge::query::RenderedMerge;
+use crate::db::merge::query::check_batch_preconditions;
 use crate::db::merge::query::map_constraint_error;
+use crate::db::merge::query::table_meta;
 use crate::db::query::render::quoted;
 
 fn build_sqlite_insert<P: MergeRow>(
@@ -160,7 +163,20 @@ fn build_sqlite_update<P: MergeRow>(
     })
 }
 
-pub(crate) fn plan_entry<P: MergeRow>(
+pub(crate) fn plan<P: MergeRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: MergeLimits,
+) -> Result<Vec<MergeStep>, MergeError> {
+    let meta = table_meta::<P>()?;
+    check_batch_preconditions(entries, limits)?;
+    entries
+        .iter()
+        .map(|entry| plan_entry(meta, entry, returning_cols))
+        .collect()
+}
+
+fn plan_entry<P: MergeRow>(
     meta: &TableMeta,
     entry: &P,
     returning: &[&str],
@@ -187,12 +203,14 @@ pub(crate) async fn execute<P, R>(
     meta: &'static TableMeta,
     entries: &[P],
     returning_cols: &[&str],
-    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error> + Send,
+    limits: MergeLimits,
+    _result_key: fn(&R) -> String,
 ) -> Result<Vec<MergeOutcome<R>>, MergeError>
 where
     P: MergeRow,
-    R: Send,
+    R: FromDbRow + Send,
 {
+    check_batch_preconditions(entries, limits)?;
     let id_cols = P::identity_columns();
     let dialect = db.dialect();
 
@@ -228,7 +246,7 @@ where
                 .await?;
                 out.push(MergeOutcome {
                     action,
-                    value: decode_row(&row)?,
+                    value: R::from_db_row(&row)?,
                 });
                 continue;
             }

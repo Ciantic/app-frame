@@ -7,19 +7,24 @@ edition.workspace = true
 name = "example-queries"
 path = "example-queries.rs"
 
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["appframe/postgres", "invoice-service/postgres", "user-service/postgres", "dep:pgtest-server"]
+sqlite = ["appframe/sqlite", "invoice-service/sqlite", "user-service/sqlite"]
+
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
 futures-core.workspace = true
-appframe = { path = "../../crates/appframe", features = ["ws"] }
-invoice-service = { path = "../invoice-service" }
-pgtest-server = { path = "../../crates/pgtest-server" }
+appframe = { default-features = false, path = "../../crates/appframe", features = ["ws"] }
+invoice-service = { default-features = false, path = "../invoice-service" }
+pgtest-server = { optional = true, path = "../../crates/pgtest-server" }
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
-user-service = { path = "../../crates/user-service" }
+user-service = { default-features = false, path = "../../crates/user-service" }
 uuid.workspace = true
 
 [dev-dependencies]

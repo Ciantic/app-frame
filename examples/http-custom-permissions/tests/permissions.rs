@@ -3,6 +3,7 @@ use appframe::api::Request;
 use appframe::api::StatusCode;
 use appframe::db::AnyDb;
 use appframe::db::Db;
+#[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use appframe::http::CompiledRouter;
 use http_custom_permissions::models::BuildingId;
@@ -10,6 +11,7 @@ use http_custom_permissions::models::EstateId;
 use http_custom_permissions::router::AppState;
 use http_custom_permissions::router::build_router;
 use http_custom_permissions::schema::SCHEMA;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use serde_json::Value;
 use uuid::Uuid;
@@ -30,10 +32,15 @@ fn id(value: u128) -> Uuid {
     Uuid::from_u128(value)
 }
 
+#[cfg(feature = "postgres")]
 async fn setup() -> (CompiledRouter<AppState>, AppState, Fixture) {
     setup_with(AnyDb::from(PgtestServer::start().await.database().await)).await
 }
 
+#[cfg(not(feature = "postgres"))]
+use setup_sqlite as setup;
+
+#[cfg(feature = "sqlite")]
 async fn setup_sqlite() -> (CompiledRouter<AppState>, AppState, Fixture) {
     setup_with(SqliteDb::connect_memory().await.unwrap().into()).await
 }
@@ -484,6 +491,7 @@ async fn check_building_delete(
     assert_eq!(allowed.status, StatusCode::OK);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_custom_permissions_end_to_end() {
     let (router, state, fixture) = setup_sqlite().await;

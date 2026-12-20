@@ -1,7 +1,7 @@
 use crate::db::Db;
 use crate::db::DbArguments;
-use crate::db::DbRow;
 use crate::db::Dialect;
+use crate::db::FromDbRow;
 use crate::db::SQLITE_NOW_EXPR;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
@@ -150,12 +150,14 @@ pub(crate) async fn execute<P, R>(
     meta: &'static TableMeta,
     entries: &[P],
     returning_cols: &[&str],
-    decode_row: impl Fn(&DbRow) -> Result<R, sqlx::Error> + Send,
+    limits: PatchLimits,
+    _result_key: fn(&R) -> String,
 ) -> Result<Vec<R>, PatchError>
 where
     P: PatchRow,
-    R: Send,
+    R: FromDbRow + Send,
 {
+    check_batch_preconditions(entries, limits)?;
     let id_cols = P::identity_columns();
     let wg_cols = P::write_guard_columns();
     let dialect = db.dialect();
@@ -173,7 +175,7 @@ where
                     entry.bind_single_identity(args, &mut Vec::new())
                 })
                 .await?;
-                out.push(decode_row(&row)?);
+                out.push(R::from_db_row(&row)?);
                 continue;
             }
 

@@ -11,6 +11,7 @@ use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
 use invoice_service::db::primitives::money::Money;
 use invoice_service::db::primitives::quantity::Quantity;
+#[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 
 /// Fields included with an invoice as its customer.
@@ -58,7 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     let pool = match cli.database_url {
         Some(url) => AnyDb::connect(&url).await?,
+        #[cfg(feature = "postgres")]
         None => AnyDb::from(PgtestServer::start().await.database().await),
+        #[cfg(not(feature = "postgres"))]
+        None => AnyDb::from(appframe::db::SqliteDb::connect_memory().await?),
     };
     let ids = mockdata::setup_db(&pool).await?;
     let graph = appframe::db::QueryGraph::new().add_model::<Invoice>();

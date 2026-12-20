@@ -9,8 +9,6 @@ use crate::db::batch::DbConstraintError;
 use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
-#[cfg(feature = "postgres")]
-use crate::db::codec::DbCodec;
 use crate::db::codec::FromDbRow;
 use serde::Deserialize;
 use serde::Serialize;
@@ -130,6 +128,7 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_identity_column(
         entries: &[Self],
         col_idx: usize,
@@ -137,6 +136,7 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_pk_column(
         entries: &[Self],
         col_idx: usize,
@@ -144,6 +144,7 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_write_guard_column(
         entries: &[Self],
         col_idx: usize,
@@ -151,12 +152,14 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_version_column(
         entries: &[Self],
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
 
+    #[cfg(feature = "postgres")]
     fn bind_merge_column(
         entries: &[Self],
         col_idx: usize,
@@ -258,23 +261,7 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     fn plan(&self, dialect: Dialect, returning: &[&str]) -> Result<Vec<MergeStep>, MergeError> {
-        match dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => Ok(vec![MergeStep::Merge(crate::db::postgres::merge::render(
-                &self.entries,
-                returning,
-                self.limits,
-            )?)]),
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => {
-                let meta = table_meta::<P>()?;
-                check_batch_preconditions(&self.entries, self.limits)?;
-                self.entries
-                    .iter()
-                    .map(|entry| crate::db::sqlite::merge::plan_entry(meta, entry, returning))
-                    .collect()
-            }
-        }
+        dispatch_dialect!(dialect, merge::plan(&self.entries, returning, self.limits))
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
@@ -284,42 +271,12 @@ impl<P: MergeRow> MergeQuery<P> {
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        match db.as_backend() {
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::merge::execute(sq, meta, &self.entries, &returning, |row| {
-                    P::Result::from_db_row(row)
-                })
-                .await
-            }
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => {
-                let rendered =
-                    crate::db::postgres::merge::render(&self.entries, &returning, self.limits)?;
-                let expected_keys: Vec<String> = self
-                    .entries
-                    .iter()
-                    .map(|e| key_string(&e.extract_key()))
-                    .collect();
-                crate::db::postgres::merge::execute(
-                    pg,
-                    meta,
-                    &self.entries,
-                    rendered,
-                    &expected_keys,
-                    |row| {
-                        let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
-                        let action = MergeAction::from_sql_str(&raw_action)
-                            .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-                        let res = P::Result::from_db_row(row)?;
-                        let key = key_string(&P::key_from_result(&res));
-                        Ok((key, MergeOutcome { action, value: res }))
-                    },
-                )
-                .await
-            }
-        }
+        dispatch_backend!(
+            db,
+            merge::execute(meta, &self.entries, &returning, self.limits, |value| {
+                key_string(&P::key_from_result(value))
+            })
+        )
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Result>`.
@@ -340,48 +297,12 @@ impl<P: MergeRow> MergeQuery<P> {
     {
         let meta = table_meta::<P>()?;
         let returning: Vec<&'static str> = meta.columns.iter().map(|c| c.name).collect();
-        match db.as_backend() {
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                check_batch_preconditions(&self.entries, self.limits)?;
-                crate::db::sqlite::merge::execute(sq, meta, &self.entries, &returning, |row| {
-                    P::Model::from_db_row(row)
-                })
-                .await
-            }
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => {
-                let rendered =
-                    crate::db::postgres::merge::render(&self.entries, &returning, self.limits)?;
-                let expected_keys: Vec<String> = self
-                    .entries
-                    .iter()
-                    .map(|e| key_string(&e.extract_key()))
-                    .collect();
-                crate::db::postgres::merge::execute(
-                    pg,
-                    meta,
-                    &self.entries,
-                    rendered,
-                    &expected_keys,
-                    |row| {
-                        let raw_action = String::decode_db(row, MERGE_ACTION_COL)?;
-                        let action = MergeAction::from_sql_str(&raw_action)
-                            .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
-                        let model = P::Model::from_db_row(row)?;
-                        let key = key_string(&P::key_from_model(&model));
-                        Ok((
-                            key,
-                            MergeOutcome {
-                                action,
-                                value: model,
-                            },
-                        ))
-                    },
-                )
-                .await
-            }
-        }
+        dispatch_backend!(
+            db,
+            merge::execute(meta, &self.entries, &returning, self.limits, |value| {
+                key_string(&P::key_from_model(value))
+            })
+        )
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.

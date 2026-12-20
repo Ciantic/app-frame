@@ -6,6 +6,11 @@ typed backend handles implementing the sealed `Db` trait, or `AnyDb::connect` to
 choose the driver from `postgres://`, `postgresql://` or `sqlite:`. Tests can use
 `SqliteDb::connect_memory()` for an isolated database.
 
+The service and example crates forward the same features. Disable defaults on
+each direct dependency to keep Cargo from enabling both drivers. For example,
+`cargo run -p example-backend --bin example-queries --no-default-features --features sqlite`
+uses an in-memory SQLite database unless a database URL is supplied.
+
 ## Models
 
 Use both storage declarations in `db_model!` when specifying a column or

@@ -65,13 +65,10 @@ pub async fn seed_mockdata(
         let mut tenant_args = appframe::db::DbArguments::for_dialect(tx.dialect());
         appframe::db::DbCodec::bind_db(&ids.tenant_id, &mut tenant_args)?;
         appframe::db::DbCodec::bind_db(&"Acme Corp".to_owned(), &mut tenant_args)?;
-        let tenant_sql = match tx.dialect() {
-            appframe::db::Dialect::Postgres => {
-                r#"INSERT INTO "tenant" ("id", "name") VALUES ($1, $2) ON CONFLICT ("id") DO NOTHING"#
-            }
-            appframe::db::Dialect::Sqlite => {
-                r#"INSERT INTO "tenant" ("id", "name") VALUES (?, ?) ON CONFLICT ("id") DO NOTHING"#
-            }
+        let tenant_sql = if tx.dialect().is_postgres() {
+            r#"INSERT INTO "tenant" ("id", "name") VALUES ($1, $2) ON CONFLICT ("id") DO NOTHING"#
+        } else {
+            r#"INSERT INTO "tenant" ("id", "name") VALUES (?, ?) ON CONFLICT ("id") DO NOTHING"#
         };
         tx.execute_with(tenant_sql.to_owned(), tenant_args).await?;
 

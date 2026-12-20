@@ -3,13 +3,18 @@ name = "example-websocket-chat"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["appframe/postgres", "dep:pgtest-server"]
+sqlite = ["appframe/sqlite"]
+
 [dependencies]
-appframe = { path = "../../crates/appframe", features = ["ws"] }
+appframe = { default-features = false, path = "../../crates/appframe", features = ["ws"] }
 chrono.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 garde.workspace = true
-pgtest-server = { path = "../../crates/pgtest-server" }
+pgtest-server = { optional = true, path = "../../crates/pgtest-server" }
 serde.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync"] }

@@ -61,12 +61,7 @@ impl<P: InsertRow> InsertQuery<P> {
             Meta::SubQuery(_) | Meta::Fragment(_) => return Err(InsertError::NotATable),
         };
 
-        match dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => crate::db::postgres::insert::render(meta, &self.entries),
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => crate::db::sqlite::insert::render(meta, &self.entries),
-        }
+        dispatch_dialect!(dialect, insert::render(meta, &self.entries))
     }
 
     /// Renders first, then runs one transaction (savepoint when nested); a failure rolls all back.
