@@ -4,6 +4,7 @@ pub(crate) mod query;
 
 pub use query::DeleteDialect;
 pub use query::DeleteError;
+pub use query::DeleteExecutor;
 pub use query::DeleteKey;
 pub use query::DeleteLimits;
 pub use query::DeleteQuery;

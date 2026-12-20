@@ -1,3 +1,6 @@
+#[cfg(feature = "postgres")]
+mod postgres;
+
 use appframe::db::Db;
 use appframe::db::DbModel;
 use appframe::db::DbPatch;
@@ -132,10 +135,11 @@ async fn a_batch_updates_every_row() {
         version: 0,
     };
 
-    let results = WidgetLive::patch([first, second])
-        .execute(&db)
-        .await
-        .unwrap();
+    postgres::record_statements(&db, "widget_live", "update").await;
+    let batch = WidgetLive::patch([first, second]);
+    let expected = batch.render(&db).unwrap().sql;
+    let results = batch.execute(&db).await.unwrap();
+    postgres::assert_single_statement(&db, expected).await;
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].id, id(1));
     assert_eq!(results[0].version, 1);
@@ -153,6 +157,28 @@ async fn a_batch_updates_every_row() {
     assert_eq!(second.name, "two");
     assert_eq!(second.note, None, "the patch cleared it");
     assert_eq!(second.version, 1);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_stale_version_takes_precedence_over_a_missing_row_in_either_order() {
+    let db = seeded().await;
+    for ids in [[3, 1], [1, 3]] {
+        let batch = WidgetLive::patch(ids.map(|number| WidgetLivePatch {
+            id: id(number),
+            name: Patch::Set("changed".to_owned()),
+            note: Patch::Absent,
+            updated_at: Patch::Absent,
+            version: 99,
+        }));
+        let error = batch.execute(&db).await.unwrap_err();
+        let PatchError::VersionConflict { detail } = error else {
+            panic!("{error}");
+        };
+        for number in ids {
+            assert!(detail.contains(&id(number).to_string()), "{detail}");
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]

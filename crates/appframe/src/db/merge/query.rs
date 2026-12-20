@@ -57,22 +57,8 @@ pub struct MergeColumnSpec {
     pub default_sql: Option<DialectSql>,
 }
 
-#[cfg(feature = "postgres")]
-#[doc(hidden)]
-pub trait MergeBackend: crate::db::postgres::PgMergeRow {}
-
-#[cfg(feature = "postgres")]
-impl<T: crate::db::postgres::PgMergeRow> MergeBackend for T {}
-
-#[cfg(not(feature = "postgres"))]
-#[doc(hidden)]
-pub trait MergeBackend {}
-
-#[cfg(not(feature = "postgres"))]
-impl<T> MergeBackend for T {}
-
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
-pub trait MergeRow: crate::db::WriteGuardRow + MergeBackend + Sized + Send + Sync {
+pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -128,6 +114,21 @@ pub trait MergeRow: crate::db::WriteGuardRow + MergeBackend + Sized + Send + Syn
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
+}
+
+/// A database handle that can execute a batch of `P` inputs.
+pub trait MergeExecutor<P: MergeRow>: Db {
+    #[doc(hidden)]
+    fn execute_merge<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<MergeOutcome<R>>, MergeError>> + Send
+    where
+        R: FromDbRow + Send;
 }
 
 /// Per-dialect merge rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
@@ -201,7 +202,10 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.
-    pub async fn execute(self, db: &impl Db) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
+    pub async fn execute(
+        self,
+        db: &impl MergeExecutor<P>,
+    ) -> Result<Vec<MergeOutcome<P::Result>>, MergeError> {
         let meta = table_meta::<P>()?;
         let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
@@ -214,7 +218,10 @@ impl<P: MergeRow> MergeQuery<P> {
     }
 
     /// Executes a single-row merge and returns its `MergeOutcome<P::Result>`.
-    pub async fn execute_one(self, db: &impl Db) -> Result<MergeOutcome<P::Result>, MergeError> {
+    pub async fn execute_one(
+        self,
+        db: &impl MergeExecutor<P>,
+    ) -> Result<MergeOutcome<P::Result>, MergeError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -224,7 +231,7 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Executes the merge batch and returns `MergeOutcome<P::Model>` in input order.
     pub async fn execute_returning(
         self,
-        db: &impl Db,
+        db: &impl MergeExecutor<P>,
     ) -> Result<Vec<MergeOutcome<P::Model>>, MergeError>
     where
         P::Model: FromDbRow + Send + Unpin,
@@ -240,7 +247,7 @@ impl<P: MergeRow> MergeQuery<P> {
     /// Executes a single-row merge and returns its `MergeOutcome<P::Model>`.
     pub async fn execute_one_returning(
         self,
-        db: &impl Db,
+        db: &impl MergeExecutor<P>,
     ) -> Result<MergeOutcome<P::Model>, MergeError>
     where
         P::Model: FromDbRow + Send + Unpin,

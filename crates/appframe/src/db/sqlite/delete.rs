@@ -1,6 +1,7 @@
 use super::render::push_identifier;
 use super::render::quoted;
 use crate::db::Db;
+use crate::db::DeleteExecutor;
 use crate::db::FromDbRow;
 use crate::db::SqlDialect;
 use crate::db::Sqlite;
@@ -15,75 +16,76 @@ use crate::db::delete::query::check_batch_preconditions;
 use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
 
-pub(crate) async fn execute<K, R>(
-    db: &SqliteDb,
-    meta: &'static TableMeta,
-    entries: &[K],
-    returning_cols: &[&str],
-    limits: DeleteLimits,
-    _result_key: fn(&R) -> String,
-) -> Result<Vec<R>, DeleteError>
-where
-    K: DeleteKey,
-    R: FromDbRow + Send,
-{
-    check_batch_preconditions(entries, limits)?;
-    let id_cols = K::identity_columns();
-    let wg_cols = K::write_guard_columns();
+impl<K: DeleteKey> DeleteExecutor<K> for SqliteDb {
+    async fn execute_delete<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        _result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, DeleteError>
+    where
+        R: FromDbRow + Send,
+    {
+        check_batch_preconditions(entries, limits)?;
+        let id_cols = K::identity_columns();
+        let wg_cols = K::write_guard_columns();
 
-    db.transaction(|tx| async move {
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let rendered = render_entry(meta, entry, returning_cols)?;
-            let row = tx
-                .fetch_optional_raw(rendered.sql, rendered.arguments)
-                .await
-                .map_err(map_constraint_error)?;
-            if let Some(row) = row {
-                out.push(R::from_db_row(&row)?);
-                continue;
-            }
+        self.transaction(|tx| async move {
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let rendered = render_entry(meta, entry, returning_cols)?;
+                let row = tx
+                    .fetch_optional_raw(rendered.sql, rendered.arguments)
+                    .await
+                    .map_err(map_constraint_error)?;
+                if let Some(row) = row {
+                    out.push(R::from_db_row(&row)?);
+                    continue;
+                }
 
-            let detail = key_string(&entry.extract_key());
-            if meta.version.is_some() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
-                let mut select_sql = String::new();
-                for (idx, col) in meta.primary_key.iter().enumerate() {
-                    if idx > 0 {
-                        select_sql.push_str(", ");
+                let detail = key_string(&entry.extract_key());
+                if meta.version.is_some() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
+                    let mut select_sql = String::new();
+                    for (idx, col) in meta.primary_key.iter().enumerate() {
+                        if idx > 0 {
+                            select_sql.push_str(", ");
+                        }
+                        push_identifier(&mut select_sql, col);
                     }
-                    push_identifier(&mut select_sql, col);
-                }
-                let mut args = Sqlite.arguments();
-                let mut dummy = Vec::new();
-                entry.bind_single_identity(&mut args, &mut dummy)?;
-                let mut where_sql = String::new();
-                for (idx, col) in id_cols.iter().enumerate() {
-                    if idx > 0 {
-                        where_sql.push_str(" AND ");
-                    }
-                    push_identifier(&mut where_sql, col);
-                    where_sql.push_str(" = ?");
-                }
-                for (idx, col) in wg_cols.iter().enumerate() {
-                    if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
-                        where_sql.push_str(" AND ");
+                    let mut args = Sqlite.arguments();
+                    let mut dummy = Vec::new();
+                    entry.bind_single_identity(&mut args, &mut dummy)?;
+                    let mut where_sql = String::new();
+                    for (idx, col) in id_cols.iter().enumerate() {
+                        if idx > 0 {
+                            where_sql.push_str(" AND ");
+                        }
                         push_identifier(&mut where_sql, col);
                         where_sql.push_str(" = ?");
                     }
+                    for (idx, col) in wg_cols.iter().enumerate() {
+                        if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
+                            where_sql.push_str(" AND ");
+                            push_identifier(&mut where_sql, col);
+                            where_sql.push_str(" = ?");
+                        }
+                    }
+                    let diag_sql = format!(
+                        "SELECT {select_sql} FROM {} WHERE {where_sql}",
+                        quoted(meta.table)
+                    );
+                    if tx.fetch_optional_raw(diag_sql, args).await?.is_some() {
+                        return Err(DeleteError::VersionConflict { detail });
+                    }
                 }
-                let diag_sql = format!(
-                    "SELECT {select_sql} FROM {} WHERE {where_sql}",
-                    quoted(meta.table)
-                );
-                if tx.fetch_optional_raw(diag_sql, args).await?.is_some() {
-                    return Err(DeleteError::VersionConflict { detail });
-                }
+                return Err(DeleteError::NotFound { detail });
             }
-            return Err(DeleteError::NotFound { detail });
-        }
-        Ok(out)
-    })
-    .await
+            Ok(out)
+        })
+        .await
+    }
 }
 
 pub(crate) fn plan<K: DeleteKey>(

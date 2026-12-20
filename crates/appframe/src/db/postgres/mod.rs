@@ -26,7 +26,6 @@ use crate::db::Assignment;
 use crate::db::DbArguments;
 use crate::db::DeleteDialect;
 use crate::db::DeleteError;
-use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::DialectSql;
 use crate::db::ErasedColumn;
@@ -34,12 +33,10 @@ use crate::db::InsertError;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
-use crate::db::MergeRow;
 use crate::db::Meta;
 use crate::db::PatchDialect;
 use crate::db::PatchError;
 use crate::db::PatchLimits;
-use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
@@ -135,7 +132,7 @@ impl SqlDialect for Postgres {
     }
 }
 
-impl<P: PatchRow> PatchDialect<P> for Postgres {
+impl<P: PgPatchRow> PatchDialect<P> for Postgres {
     type Output = RenderedPatch;
 
     fn render_patch(
@@ -148,7 +145,7 @@ impl<P: PatchRow> PatchDialect<P> for Postgres {
     }
 }
 
-impl<P: MergeRow> MergeDialect<P> for Postgres {
+impl<P: PgMergeRow> MergeDialect<P> for Postgres {
     type Output = RenderedMerge;
 
     fn render_merge(
@@ -161,7 +158,7 @@ impl<P: MergeRow> MergeDialect<P> for Postgres {
     }
 }
 
-impl<K: DeleteKey> DeleteDialect<K> for Postgres {
+impl<K: PgDeleteKey> DeleteDialect<K> for Postgres {
     type Output = RenderedDelete;
 
     fn render_delete(

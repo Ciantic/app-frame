@@ -2,6 +2,7 @@ use super::render::push_identifier;
 use super::render::quoted;
 use crate::db::Db;
 use crate::db::DbArguments;
+use crate::db::DeleteExecutor;
 use crate::db::FromDbRow;
 use crate::db::PgDb;
 use crate::db::Postgres;
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// Macro-generated columnar batch-binding hooks for PostgreSQL `DELETE ... USING unnest(...)`.
-pub trait PgDeleteKey: Sized {
+pub trait PgDeleteKey: DeleteKey {
     fn bind_identity_column(
         entries: &[Self],
         col_idx: usize,
@@ -41,188 +42,198 @@ pub trait PgDeleteKey: Sized {
     ) -> Result<(), sqlx::Error>;
 }
 
-pub(crate) async fn execute<K, R>(
-    db: &PgDb,
-    meta: &'static TableMeta,
-    entries: &[K],
-    returning_cols: &[&str],
-    limits: DeleteLimits,
-    result_key: fn(&R) -> String,
-) -> Result<Vec<R>, DeleteError>
-where
-    K: DeleteKey,
-    R: FromDbRow + Send,
-{
-    let rendered = render(entries, returning_cols, limits)?;
-    let expected_keys: Vec<_> = entries
-        .iter()
-        .map(|entry| key_string(&entry.extract_key()))
-        .collect();
-    db.transaction(|tx| async move {
-        let rows = tx
-            .fetch_all_raw(rendered.sql, rendered.arguments)
-            .await
-            .map_err(map_constraint_error)?;
-
-        let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
-        for row in &rows {
-            let value = R::from_db_row(row)?;
-            returned.insert(result_key(&value), value);
-        }
-
-        if returned.len() == expected_keys.len() {
-            let mut ordered = Vec::with_capacity(expected_keys.len());
-            for key in &expected_keys {
-                let val = returned.remove(key).ok_or_else(|| {
-                    DeleteError::SqlError(format!("delete RETURNING missing expected key {key}"))
-                })?;
-                ordered.push(val);
-            }
-            return Ok(ordered);
-        }
-
-        let missing_indices: Vec<usize> = expected_keys
+impl<K: PgDeleteKey> DeleteExecutor<K> for PgDb {
+    async fn execute_delete<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> Result<Vec<R>, DeleteError>
+    where
+        R: FromDbRow + Send,
+    {
+        let rendered = render(entries, returning_cols, limits)?;
+        let expected_keys: Vec<_> = entries
             .iter()
-            .enumerate()
-            .filter(|(_, key)| !returned.contains_key(key.as_str()))
-            .map(|(idx, _)| idx)
+            .map(|entry| key_string(&entry.extract_key()))
             .collect();
-        let missing_detail = missing_indices
-            .iter()
-            .map(|&idx| expected_keys[idx].as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+        self.transaction(|tx| async move {
+            let rows = tx
+                .fetch_all_raw(rendered.sql, rendered.arguments)
+                .await
+                .map_err(map_constraint_error)?;
 
-        if meta.version.is_some() {
-            let id_cols = K::identity_columns();
-            let wg_cols = K::write_guard_columns();
-            if !missing_indices.is_empty() && !meta.primary_key.is_empty() && !id_cols.is_empty() {
-                let mut select_sql = String::new();
-                for (idx, col) in meta.primary_key.iter().enumerate() {
-                    if idx > 0 {
-                        select_sql.push_str(", ");
-                    }
-                    select_sql.push_str("_t.");
-                    push_identifier(&mut select_sql, col);
+            let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
+            for row in &rows {
+                let value = R::from_db_row(row)?;
+                returned.insert(result_key(&value), value);
+            }
+
+            if returned.len() == expected_keys.len() {
+                let mut ordered = Vec::with_capacity(expected_keys.len());
+                for key in &expected_keys {
+                    let val = returned.remove(key).ok_or_else(|| {
+                        DeleteError::SqlError(format!(
+                            "delete RETURNING missing expected key {key}"
+                        ))
+                    })?;
+                    ordered.push(val);
                 }
-                let mut table_sql = String::new();
-                push_identifier(&mut table_sql, meta.table);
+                return Ok(ordered);
+            }
 
-                let mut args = Postgres.arguments();
-                let mut dummy = Vec::new();
-                let diag_sql = if missing_indices.len() == 1 {
-                    let entry = &entries[missing_indices[0]];
-                    entry.bind_single_identity(&mut args, &mut dummy)?;
-                    let mut where_sql = String::new();
-                    let mut ph = 0usize;
-                    for (idx, col) in id_cols.iter().enumerate() {
+            let missing_indices: Vec<usize> = expected_keys
+                .iter()
+                .enumerate()
+                .filter(|(_, key)| !returned.contains_key(key.as_str()))
+                .map(|(idx, _)| idx)
+                .collect();
+            let missing_detail = missing_indices
+                .iter()
+                .map(|&idx| expected_keys[idx].as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            if meta.version.is_some() {
+                let id_cols = K::identity_columns();
+                let wg_cols = K::write_guard_columns();
+                if !missing_indices.is_empty()
+                    && !meta.primary_key.is_empty()
+                    && !id_cols.is_empty()
+                {
+                    let mut select_sql = String::new();
+                    for (idx, col) in meta.primary_key.iter().enumerate() {
                         if idx > 0 {
-                            where_sql.push_str(" AND ");
+                            select_sql.push_str(", ");
                         }
-                        ph += 1;
-                        where_sql.push_str("_t.");
-                        push_identifier(&mut where_sql, col);
-                        where_sql.push_str(&format!(" = ${ph}"));
+                        select_sql.push_str("_t.");
+                        push_identifier(&mut select_sql, col);
                     }
-                    for (idx, col) in wg_cols.iter().enumerate() {
-                        if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
+                    let mut table_sql = String::new();
+                    push_identifier(&mut table_sql, meta.table);
+
+                    let mut args = Postgres.arguments();
+                    let mut dummy = Vec::new();
+                    let diag_sql = if missing_indices.len() == 1 {
+                        let entry = &entries[missing_indices[0]];
+                        entry.bind_single_identity(&mut args, &mut dummy)?;
+                        let mut where_sql = String::new();
+                        let mut ph = 0usize;
+                        for (idx, col) in id_cols.iter().enumerate() {
+                            if idx > 0 {
+                                where_sql.push_str(" AND ");
+                            }
                             ph += 1;
-                            where_sql.push_str(" AND _t.");
+                            where_sql.push_str("_t.");
                             push_identifier(&mut where_sql, col);
                             where_sql.push_str(&format!(" = ${ph}"));
                         }
-                    }
-                    format!("SELECT {select_sql} FROM {table_sql} AS _t WHERE {where_sql}")
-                } else {
-                    let mut unnest_args = Vec::new();
-                    let mut values_cols = Vec::new();
-                    let mut join_clauses = Vec::new();
-                    let mut ph = 0usize;
-                    for (idx, col) in id_cols.iter().enumerate() {
-                        let pg_ty = meta
-                            .column(col)
-                            .expect("column in table metadata")
-                            .sql_type
-                            .postgres;
-                        let alias = format!("k_{idx}");
-                        K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
-                        ph += 1;
-                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
-                        values_cols.push(quoted(&alias));
-                        join_clauses.push(format!("_t.{} = _v.{}", quoted(col), quoted(&alias)));
-                    }
-                    let wg_presences: Vec<Vec<bool>> = entries
-                        .iter()
-                        .map(DeleteKey::write_guard_presences)
-                        .collect();
-                    for (idx, col) in wg_cols.iter().enumerate() {
-                        let has_present = wg_presences.iter().any(|r| r[idx]);
-                        if !has_present {
-                            continue;
+                        for (idx, col) in wg_cols.iter().enumerate() {
+                            if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
+                                ph += 1;
+                                where_sql.push_str(" AND _t.");
+                                push_identifier(&mut where_sql, col);
+                                where_sql.push_str(&format!(" = ${ph}"));
+                            }
                         }
-                        let pg_ty = meta
-                            .column(col)
-                            .expect("column in table metadata")
-                            .sql_type
-                            .postgres;
-                        let has_absent = wg_presences.iter().any(|r| !r[idx]);
-                        let alias = format!("wg_{idx}");
-                        K::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
-                        ph += 1;
-                        unnest_args.push(format!("${ph}::{pg_ty}[]"));
-                        values_cols.push(quoted(&alias));
-                        if has_absent {
-                            join_clauses.push(format!(
-                                "(_v.{} IS NULL OR _t.{} = _v.{})",
-                                quoted(&alias),
-                                quoted(col),
-                                quoted(&alias)
-                            ));
-                        } else {
+                        format!("SELECT {select_sql} FROM {table_sql} AS _t WHERE {where_sql}")
+                    } else {
+                        let mut unnest_args = Vec::new();
+                        let mut values_cols = Vec::new();
+                        let mut join_clauses = Vec::new();
+                        let mut ph = 0usize;
+                        for (idx, col) in id_cols.iter().enumerate() {
+                            let pg_ty = meta
+                                .column(col)
+                                .expect("column in table metadata")
+                                .sql_type
+                                .postgres;
+                            let alias = format!("k_{idx}");
+                            K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
+                            ph += 1;
+                            unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                            values_cols.push(quoted(&alias));
                             join_clauses.push(format!(
                                 "_t.{} = _v.{}",
                                 quoted(col),
                                 quoted(&alias)
                             ));
                         }
-                    }
-                    format!(
-                        "SELECT {select_sql} FROM {table_sql} AS _t JOIN unnest({}) AS _v({}) ON \
-                         {}",
-                        unnest_args.join(", "),
-                        values_cols.join(", "),
-                        join_clauses.join(" AND ")
-                    )
-                };
+                        let wg_presences: Vec<Vec<bool>> = entries
+                            .iter()
+                            .map(DeleteKey::write_guard_presences)
+                            .collect();
+                        for (idx, col) in wg_cols.iter().enumerate() {
+                            let has_present = wg_presences.iter().any(|r| r[idx]);
+                            if !has_present {
+                                continue;
+                            }
+                            let pg_ty = meta
+                                .column(col)
+                                .expect("column in table metadata")
+                                .sql_type
+                                .postgres;
+                            let has_absent = wg_presences.iter().any(|r| !r[idx]);
+                            let alias = format!("wg_{idx}");
+                            K::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
+                            ph += 1;
+                            unnest_args.push(format!("${ph}::{pg_ty}[]"));
+                            values_cols.push(quoted(&alias));
+                            if has_absent {
+                                join_clauses.push(format!(
+                                    "(_v.{} IS NULL OR _t.{} = _v.{})",
+                                    quoted(&alias),
+                                    quoted(col),
+                                    quoted(&alias)
+                                ));
+                            } else {
+                                join_clauses.push(format!(
+                                    "_t.{} = _v.{}",
+                                    quoted(col),
+                                    quoted(&alias)
+                                ));
+                            }
+                        }
+                        format!(
+                            "SELECT {select_sql} FROM {table_sql} AS _t JOIN unnest({}) AS _v({}) \
+                             ON {}",
+                            unnest_args.join(", "),
+                            values_cols.join(", "),
+                            join_clauses.join(" AND ")
+                        )
+                    };
 
-                let existing = tx.fetch_all_raw(diag_sql, args).await?;
-                let existing_keys: HashSet<String> = existing
-                    .iter()
-                    .map(|row| {
-                        let pk = K::Key::from_db_row(row)?;
-                        Ok(key_string(&pk))
-                    })
-                    .collect::<Result<_, sqlx::Error>>()?;
-                if missing_indices
-                    .iter()
-                    .any(|&idx| existing_keys.contains(&expected_keys[idx]))
-                {
-                    return Err(DeleteError::VersionConflict {
-                        detail: missing_detail,
-                    });
+                    let existing = tx.fetch_all_raw(diag_sql, args).await?;
+                    let existing_keys: HashSet<String> = existing
+                        .iter()
+                        .map(|row| {
+                            let pk = K::Key::from_db_row(row)?;
+                            Ok(key_string(&pk))
+                        })
+                        .collect::<Result<_, sqlx::Error>>()?;
+                    if missing_indices
+                        .iter()
+                        .any(|&idx| existing_keys.contains(&expected_keys[idx]))
+                    {
+                        return Err(DeleteError::VersionConflict {
+                            detail: missing_detail,
+                        });
+                    }
                 }
             }
-        }
 
-        Err(DeleteError::NotFound {
-            detail: missing_detail,
+            Err(DeleteError::NotFound {
+                detail: missing_detail,
+            })
         })
-    })
-    .await
+        .await
+    }
 }
 
 /// Renders a single-row `DELETE ... RETURNING` or multi-row PostgreSQL `DELETE ... USING unnest(...) RETURNING`.
-pub(crate) fn render<K: DeleteKey>(
+pub(crate) fn render<K: PgDeleteKey>(
     entries: &[K],
     returning_cols: &[&str],
     limits: DeleteLimits,

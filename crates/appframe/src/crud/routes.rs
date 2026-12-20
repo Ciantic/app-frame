@@ -16,13 +16,16 @@ use crate::api::respond;
 use crate::crud::ListParams;
 use crate::crud::ops;
 use crate::db::Deletable;
+use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::InsertRow;
 use crate::db::Insertable;
+use crate::db::MergeExecutor;
 use crate::db::MergeLimits;
 use crate::db::MergeRow;
 use crate::db::Mergeable;
+use crate::db::PatchExecutor;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::Patchable;
@@ -638,6 +641,7 @@ impl<M, A> PatchRoute<M, A> {
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Patch>>, S>>
     where
         M: Patchable,
+        S::Db: PatchExecutor<M::Patch>,
         M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Patch as PatchRow>::Result: Schema,
         <M::Patch as Validate>::Context: Default,
@@ -683,6 +687,7 @@ impl<M, A> PatchRoute<M, A> {
 impl<M, S> IntoRoute<S> for PatchRoute<M, Public>
 where
     M: Patchable,
+    S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
@@ -696,6 +701,7 @@ where
 impl<M, S> IntoRoute<S> for PatchRoute<M, ModelAuthorizer>
 where
     M: Patchable,
+    S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
@@ -726,6 +732,7 @@ where
 impl<M, S, F, Fut> IntoRoute<S> for PatchRoute<M, FnAuthorizer<F>>
 where
     M: Patchable,
+    S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
@@ -848,6 +855,7 @@ impl<M, A> MergeRoute<M, A> {
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Merge>>, S>>
     where
         M: Mergeable,
+        S::Db: MergeExecutor<M::Merge>,
         M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Merge as MergeRow>::Result: Schema,
         <M::Merge as Validate>::Context: Default,
@@ -894,6 +902,7 @@ impl<M, A> MergeRoute<M, A> {
 impl<M, S> IntoRoute<S> for MergeRoute<M, Public>
 where
     M: Mergeable,
+    S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
@@ -907,6 +916,7 @@ where
 impl<M, S> IntoRoute<S> for MergeRoute<M, ModelAuthorizer>
 where
     M: Mergeable,
+    S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
@@ -937,6 +947,7 @@ where
 impl<M, S, F, Fut> IntoRoute<S> for MergeRoute<M, FnAuthorizer<F>>
 where
     M: Mergeable,
+    S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
@@ -1059,6 +1070,7 @@ impl<M, A> DeleteRoute<M, A> {
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::DeleteKey>>, S>>
     where
         M: Deletable,
+        S::Db: DeleteExecutor<M::DeleteKey>,
         M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
         <M::DeleteKey as DeleteKey>::Key: Schema,
         S: HasDb + Clone + Send + Sync + 'static,
@@ -1100,6 +1112,7 @@ impl<M, A> DeleteRoute<M, A> {
 impl<M, S> IntoRoute<S> for DeleteRoute<M, Public>
 where
     M: Deletable,
+    S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
     S: HasDb + Clone + Send + Sync + 'static,
@@ -1112,6 +1125,7 @@ where
 impl<M, S> IntoRoute<S> for DeleteRoute<M, ModelAuthorizer>
 where
     M: Deletable,
+    S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
     S: HasAuth + HasDb + Clone + Send + Sync + 'static,
@@ -1141,6 +1155,7 @@ where
 impl<M, S, F, Fut> IntoRoute<S> for DeleteRoute<M, FnAuthorizer<F>>
 where
     M: Deletable,
+    S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
     S: HasDb + Clone + Send + Sync + 'static,

@@ -5,6 +5,7 @@ pub(crate) mod query;
 pub use query::PatchColumnSpec;
 pub use query::PatchDialect;
 pub use query::PatchError;
+pub use query::PatchExecutor;
 pub use query::PatchLimits;
 pub use query::PatchQuery;
 pub use query::PatchRow;

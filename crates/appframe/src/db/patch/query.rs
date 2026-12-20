@@ -40,22 +40,8 @@ pub struct PatchColumnSpec {
     pub updated_at_default: Option<DialectSql>,
 }
 
-#[cfg(feature = "postgres")]
-#[doc(hidden)]
-pub trait PatchBackend: crate::db::postgres::PgPatchRow {}
-
-#[cfg(feature = "postgres")]
-impl<T: crate::db::postgres::PgPatchRow> PatchBackend for T {}
-
-#[cfg(not(feature = "postgres"))]
-#[doc(hidden)]
-pub trait PatchBackend {}
-
-#[cfg(not(feature = "postgres"))]
-impl<T> PatchBackend for T {}
-
 /// The update contract of a patch from `#[derive(DbPatch)]`.
-pub trait PatchRow: crate::db::WriteGuardRow + PatchBackend + Sized + Send + Sync {
+pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -103,6 +89,21 @@ pub trait PatchRow: crate::db::WriteGuardRow + PatchBackend + Sized + Send + Syn
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
+}
+
+/// A database handle that can execute a batch of `P` inputs.
+pub trait PatchExecutor<P: PatchRow>: Db {
+    #[doc(hidden)]
+    fn execute_patch<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: PatchLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<R>, PatchError>> + Send
+    where
+        R: FromDbRow + Send;
 }
 
 /// Per-dialect patch rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
@@ -165,7 +166,7 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes the patch batch in one transaction and returns `P::Result` in input order.
-    pub async fn execute(self, db: &impl Db) -> Result<Vec<P::Result>, PatchError> {
+    pub async fn execute(self, db: &impl PatchExecutor<P>) -> Result<Vec<P::Result>, PatchError> {
         let meta = table_meta::<P>()?;
         let mut returning: Vec<&'static str> = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
@@ -178,7 +179,7 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes a single-row patch and returns its `P::Result`.
-    pub async fn execute_one(self, db: &impl Db) -> Result<P::Result, PatchError> {
+    pub async fn execute_one(self, db: &impl PatchExecutor<P>) -> Result<P::Result, PatchError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -186,7 +187,10 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes the patch batch and returns full `P::Model` rows in input order.
-    pub async fn execute_returning(self, db: &impl Db) -> Result<Vec<P::Model>, PatchError>
+    pub async fn execute_returning(
+        self,
+        db: &impl PatchExecutor<P>,
+    ) -> Result<Vec<P::Model>, PatchError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {
@@ -199,7 +203,10 @@ impl<P: PatchRow> PatchQuery<P> {
     }
 
     /// Executes a single-row patch and returns the full updated `P::Model` row.
-    pub async fn execute_one_returning(self, db: &impl Db) -> Result<P::Model, PatchError>
+    pub async fn execute_one_returning(
+        self,
+        db: &impl PatchExecutor<P>,
+    ) -> Result<P::Model, PatchError>
     where
         P::Model: FromDbRow + Send + Unpin,
     {

@@ -9,6 +9,7 @@ pub use query::MergeAction;
 pub use query::MergeColumnSpec;
 pub use query::MergeDialect;
 pub use query::MergeError;
+pub use query::MergeExecutor;
 pub use query::MergeLimits;
 pub use query::MergeOutcome;
 pub use query::MergeQuery;

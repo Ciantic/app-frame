@@ -1,6 +1,7 @@
 use super::render::quoted;
 use crate::db::Db;
 use crate::db::FromDbRow;
+use crate::db::MergeExecutor;
 use crate::db::SQLITE_NOW_EXPR;
 use crate::db::SqlDialect;
 use crate::db::Sqlite;
@@ -18,75 +19,78 @@ use crate::db::merge::query::check_batch_preconditions;
 use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
 
-pub(crate) async fn execute<P, R>(
-    db: &SqliteDb,
-    meta: &'static TableMeta,
-    entries: &[P],
-    returning_cols: &[&str],
-    limits: MergeLimits,
-    _result_key: fn(&R) -> String,
-) -> Result<Vec<MergeOutcome<R>>, MergeError>
-where
-    P: MergeRow,
-    R: FromDbRow + Send,
-{
-    check_batch_preconditions(entries, limits)?;
-    let id_cols = P::identity_columns();
+impl<P: MergeRow> MergeExecutor<P> for SqliteDb {
+    async fn execute_merge<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[P],
+        returning_cols: &[&str],
+        limits: MergeLimits,
+        _result_key: fn(&R) -> String,
+    ) -> Result<Vec<MergeOutcome<R>>, MergeError>
+    where
+        R: FromDbRow + Send,
+    {
+        check_batch_preconditions(entries, limits)?;
+        let id_cols = P::identity_columns();
 
-    db.transaction(|tx| async move {
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let (statement, mut action, fallback) = match plan_entry(meta, entry, returning_cols)? {
-                MergeStep::Insert(stmt) => (stmt, MergeAction::Inserted, None),
-                MergeStep::Update(stmt) => (stmt, MergeAction::Updated, None),
-                MergeStep::UpdateOrInsert { update, insert } => {
-                    (update, MergeAction::Updated, Some(insert))
-                }
-                MergeStep::Merge(_) => unreachable!(),
-            };
-            let mut row = tx
-                .fetch_optional_raw(statement.sql, statement.arguments)
-                .await
-                .map_err(map_constraint_error)?;
-            if row.is_none()
-                && let Some(insert) = fallback
-            {
-                row = tx
-                    .fetch_optional_raw(insert.sql, insert.arguments)
+        self.transaction(|tx| async move {
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let (statement, mut action, fallback) =
+                    match plan_entry(meta, entry, returning_cols)? {
+                        MergeStep::Insert(stmt) => (stmt, MergeAction::Inserted, None),
+                        MergeStep::Update(stmt) => (stmt, MergeAction::Updated, None),
+                        MergeStep::UpdateOrInsert { update, insert } => {
+                            (update, MergeAction::Updated, Some(insert))
+                        }
+                        MergeStep::Merge(_) => unreachable!(),
+                    };
+                let mut row = tx
+                    .fetch_optional_raw(statement.sql, statement.arguments)
                     .await
                     .map_err(map_constraint_error)?;
-                action = MergeAction::Inserted;
-            }
-            if let Some(row) = row {
-                let row = super::after_triggers(&tx, meta, &id_cols, returning_cols, row, |args| {
-                    entry.bind_single_identity(args, &mut Vec::new())
-                })
-                .await?;
-                out.push(MergeOutcome {
-                    action,
-                    value: R::from_db_row(&row)?,
-                });
-                continue;
-            }
-            let detail = key_string(&entry.extract_key());
-            if meta.version.is_some() {
-                let mut args = Sqlite.arguments();
-                entry.bind_single_identity(&mut args, &mut Vec::new())?;
-                let predicate = id_cols
-                    .iter()
-                    .map(|name| format!("{} = ?", quoted(name)))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                let sql = format!("SELECT 1 FROM {} WHERE {predicate}", quoted(meta.table));
-                if tx.fetch_optional_raw(sql, args).await?.is_some() {
-                    return Err(MergeError::VersionConflict { detail });
+                if row.is_none()
+                    && let Some(insert) = fallback
+                {
+                    row = tx
+                        .fetch_optional_raw(insert.sql, insert.arguments)
+                        .await
+                        .map_err(map_constraint_error)?;
+                    action = MergeAction::Inserted;
                 }
+                if let Some(row) = row {
+                    let row =
+                        super::after_triggers(&tx, meta, &id_cols, returning_cols, row, |args| {
+                            entry.bind_single_identity(args, &mut Vec::new())
+                        })
+                        .await?;
+                    out.push(MergeOutcome {
+                        action,
+                        value: R::from_db_row(&row)?,
+                    });
+                    continue;
+                }
+                let detail = key_string(&entry.extract_key());
+                if meta.version.is_some() {
+                    let mut args = Sqlite.arguments();
+                    entry.bind_single_identity(&mut args, &mut Vec::new())?;
+                    let predicate = id_cols
+                        .iter()
+                        .map(|name| format!("{} = ?", quoted(name)))
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    let sql = format!("SELECT 1 FROM {} WHERE {predicate}", quoted(meta.table));
+                    if tx.fetch_optional_raw(sql, args).await?.is_some() {
+                        return Err(MergeError::VersionConflict { detail });
+                    }
+                }
+                return Err(MergeError::NotFound { detail });
             }
-            return Err(MergeError::NotFound { detail });
-        }
-        Ok(out)
-    })
-    .await
+            Ok(out)
+        })
+        .await
+    }
 }
 
 pub(crate) fn plan<P: MergeRow>(

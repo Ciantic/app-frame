@@ -1,5 +1,7 @@
 use appframe::db::AnyDb;
 use appframe::db::Db;
+use appframe::db::DeleteExecutor;
+use appframe::db::PatchExecutor;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::SqlDialect;
@@ -73,7 +75,11 @@ async fn invoice_row(db: &impl Db, id: InvoiceRowId) -> InvoiceRow {
         .unwrap()
 }
 
-async fn check_computed_amounts(db: impl Db) {
+async fn check_computed_amounts(
+    db: impl PatchExecutor<InvoiceRowPatch>
+    + PatchExecutor<InvoicePatch>
+    + DeleteExecutor<InvoiceRowDelete>,
+) {
     let tenant = TenantId(Uuid::from_u128(10));
     ensure_tenant(&db, tenant).await;
 
@@ -161,7 +167,7 @@ async fn check_computed_amounts(db: impl Db) {
     assert!(rows.is_empty());
 }
 
-async fn check_cascade_delete(db: impl Db) {
+async fn check_cascade_delete(db: impl DeleteExecutor<InvoiceDelete>) {
     let tenant = TenantId(Uuid::from_u128(20));
     ensure_tenant(&db, tenant).await;
 

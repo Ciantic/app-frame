@@ -32,6 +32,7 @@ use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::Deletable;
 use appframe::db::Insertable;
+use appframe::db::MergeExecutor;
 use appframe::db::Mergeable;
 use appframe::db::Patchable;
 use appframe::db::QueryGraph;
@@ -701,7 +702,9 @@ async fn sqlite_query_authorize_closure_can_scope_queries_and_run_without_sessio
     check_query_authorize_closure_can_scope_queries_and_run_without_session_trait(db).await;
 }
 
-async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait<D: Db>(
+async fn check_query_authorize_closure_can_scope_queries_and_run_without_session_trait<
+    D: MergeExecutor<WidgetMerge>,
+>(
     db: D,
 ) {
     let state = TestState { db };

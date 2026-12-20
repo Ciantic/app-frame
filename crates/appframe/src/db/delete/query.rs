@@ -27,22 +27,8 @@ impl Default for DeleteLimits {
     }
 }
 
-#[cfg(feature = "postgres")]
-#[doc(hidden)]
-pub trait DeleteBackend: crate::db::postgres::PgDeleteKey {}
-
-#[cfg(feature = "postgres")]
-impl<T: crate::db::postgres::PgDeleteKey> DeleteBackend for T {}
-
-#[cfg(not(feature = "postgres"))]
-#[doc(hidden)]
-pub trait DeleteBackend {}
-
-#[cfg(not(feature = "postgres"))]
-impl<T> DeleteBackend for T {}
-
 /// The delete key contract of `{Model}Delete` from `#[derive(DbDelete)]`.
-pub trait DeleteKey: crate::db::WriteGuardRow + DeleteBackend + Sized + Send + Sync {
+pub trait DeleteKey: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
 
@@ -74,6 +60,21 @@ pub trait DeleteKey: crate::db::WriteGuardRow + DeleteBackend + Sized + Send + S
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
+}
+
+/// A database handle that can execute a batch of `K` inputs.
+pub trait DeleteExecutor<K: DeleteKey>: Db {
+    #[doc(hidden)]
+    fn execute_delete<R>(
+        &self,
+        meta: &'static TableMeta,
+        entries: &[K],
+        returning_cols: &[&str],
+        limits: DeleteLimits,
+        result_key: fn(&R) -> String,
+    ) -> impl Future<Output = Result<Vec<R>, DeleteError>> + Send
+    where
+        R: FromDbRow + Send;
 }
 
 /// Per-dialect delete rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
@@ -132,7 +133,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
-    pub async fn execute(self, db: &impl Db) -> Result<Vec<K::Key>, DeleteError> {
+    pub async fn execute(self, db: &impl DeleteExecutor<K>) -> Result<Vec<K::Key>, DeleteError> {
         let meta = table_meta::<K>()?;
         db.execute_delete(
             meta,
@@ -145,7 +146,7 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes a single-row delete and returns its `K::Key` (`PK`).
-    pub async fn execute_one(self, db: &impl Db) -> Result<K::Key, DeleteError> {
+    pub async fn execute_one(self, db: &impl DeleteExecutor<K>) -> Result<K::Key, DeleteError> {
         let mut results = self.execute(db).await?;
         results
             .pop()
@@ -153,7 +154,10 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes the delete batch and returns full deleted `K::Model` rows in input order.
-    pub async fn execute_returning(self, db: &impl Db) -> Result<Vec<K::Model>, DeleteError>
+    pub async fn execute_returning(
+        self,
+        db: &impl DeleteExecutor<K>,
+    ) -> Result<Vec<K::Model>, DeleteError>
     where
         K::Model: FromDbRow + Send + Unpin,
     {
@@ -166,7 +170,10 @@ impl<K: DeleteKey> DeleteQuery<K> {
     }
 
     /// Executes a single-row delete and returns the full deleted `K::Model` row.
-    pub async fn execute_one_returning(self, db: &impl Db) -> Result<K::Model, DeleteError>
+    pub async fn execute_one_returning(
+        self,
+        db: &impl DeleteExecutor<K>,
+    ) -> Result<K::Model, DeleteError>
     where
         K::Model: FromDbRow + Send + Unpin,
     {

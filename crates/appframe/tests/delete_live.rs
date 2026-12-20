@@ -1,3 +1,6 @@
+#[cfg(feature = "postgres")]
+mod postgres;
+
 use appframe::db::Db;
 use appframe::db::DbCodec;
 use appframe::db::DbDelete;
@@ -169,7 +172,8 @@ async fn note_count(db: &impl Db) -> i64 {
 async fn a_batch_deletes_every_row() {
     let db = seeded().await;
 
-    let deleted = WidgetLive::delete([
+    postgres::record_statements(&db, "widget_live", "delete").await;
+    let batch = WidgetLive::delete([
         WidgetLiveDelete {
             id: id(3),
             version: 0,
@@ -182,11 +186,10 @@ async fn a_batch_deletes_every_row() {
             id: id(2),
             version: 0,
         },
-    ])
-    .execute(&db)
-    .await
-    .unwrap();
-
+    ]);
+    let expected = batch.render(&db).unwrap().sql;
+    let deleted = batch.execute(&db).await.unwrap();
+    postgres::assert_single_statement(&db, expected).await;
     assert_eq!(deleted.len(), 3);
     assert_eq!(deleted[0].id, id(3));
     assert_eq!(deleted[1].id, id(1));

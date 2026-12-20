@@ -1,3 +1,6 @@
+#[cfg(feature = "postgres")]
+mod postgres;
+
 use appframe::db::Db;
 use appframe::db::DbMerge;
 use appframe::db::DbModel;
@@ -275,7 +278,8 @@ async fn version_conflict_and_unique_violation_are_classified() {
 async fn unversioned_merge_performs_unconditional_upsert() {
     let db = database().await;
 
-    let first = TranslationLive::merge([
+    postgres::record_statements(&db, "translation_merge_live", "insert").await;
+    let batch = TranslationLive::merge([
         TranslationLiveMerge {
             lang: "en".to_owned(),
             key: "hello".to_owned(),
@@ -286,10 +290,10 @@ async fn unversioned_merge_performs_unconditional_upsert() {
             key: "hello".to_owned(),
             value: "Hej".to_owned(),
         },
-    ])
-    .execute(&db)
-    .await
-    .unwrap();
+    ]);
+    let expected = batch.render(&db).unwrap().sql;
+    let first = batch.execute(&db).await.unwrap();
+    postgres::assert_single_statement(&db, expected).await;
     assert_eq!(first[0].action, MergeAction::Inserted);
     assert_eq!(first[1].action, MergeAction::Inserted);
 

@@ -1,16 +1,15 @@
 //! SQLite database handle backed by a `SqlitePool` or an active transaction connection.
 
+use crate::db::AnyDb;
 use crate::db::DeleteDialect;
 use crate::db::DeleteError;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
-use crate::db::FromDbRow;
 use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
-use crate::db::MergeOutcome;
 use crate::db::MergeRow;
 use crate::db::MergeStep;
 use crate::db::PatchDialect;
@@ -24,9 +23,9 @@ use crate::db::Sqlite;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
-use crate::db::pool::AnyDb;
 use crate::db::pool::Db;
 use crate::db::pool::DbHandle;
+use crate::db::pool::HasRowsAffected;
 use crate::db::pool::run_savepoint;
 use crate::db::pool::run_transaction;
 use crate::db::pool::sealed;
@@ -235,56 +234,17 @@ impl Db for SqliteDb {
         super::plan::execute_batches(self, planned, key_batches).await
     }
 
-    async fn execute_patch<P, R>(
-        &self,
-        meta: &'static TableMeta,
-        entries: &[P],
-        returning_cols: &[&str],
-        limits: PatchLimits,
-        result_key: fn(&R) -> String,
-    ) -> Result<Vec<R>, PatchError>
-    where
-        P: PatchRow,
-        R: FromDbRow + Send,
-    {
-        super::patch::execute(self, meta, entries, returning_cols, limits, result_key).await
-    }
-
-    async fn execute_merge<P, R>(
-        &self,
-        meta: &'static TableMeta,
-        entries: &[P],
-        returning_cols: &[&str],
-        limits: MergeLimits,
-        result_key: fn(&R) -> String,
-    ) -> Result<Vec<MergeOutcome<R>>, MergeError>
-    where
-        P: MergeRow,
-        R: FromDbRow + Send,
-    {
-        super::merge::execute(self, meta, entries, returning_cols, limits, result_key).await
-    }
-
-    async fn execute_delete<K, R>(
-        &self,
-        meta: &'static TableMeta,
-        entries: &[K],
-        returning_cols: &[&str],
-        limits: DeleteLimits,
-        result_key: fn(&R) -> String,
-    ) -> Result<Vec<R>, DeleteError>
-    where
-        K: DeleteKey,
-        R: FromDbRow + Send,
-    {
-        super::delete::execute(self, meta, entries, returning_cols, limits, result_key).await
-    }
-
     async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
         super::schema::check_db(self, models).await
     }
 
     fn into_any(&self) -> AnyDb {
         AnyDb::Sqlite(self.clone())
+    }
+}
+
+impl HasRowsAffected for sqlx::sqlite::SqliteQueryResult {
+    fn rows_affected(&self) -> u64 {
+        sqlx::sqlite::SqliteQueryResult::rows_affected(self)
     }
 }

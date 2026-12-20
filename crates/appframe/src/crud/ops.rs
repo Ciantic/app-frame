@@ -4,14 +4,17 @@ use crate::api::ApiError;
 use crate::api::ApiResult;
 use crate::db::Combinator;
 use crate::db::Db;
+use crate::db::DeleteExecutor;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
 use crate::db::FilterOperator;
 use crate::db::InsertRow;
+use crate::db::MergeExecutor;
 use crate::db::MergeLimits;
 use crate::db::MergeOutcome;
 use crate::db::MergeRow;
 use crate::db::Operand;
+use crate::db::PatchExecutor;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::Query;
@@ -170,7 +173,7 @@ where
     Ok(keys)
 }
 
-pub async fn patch<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
+pub async fn patch<P>(db: &impl PatchExecutor<P>, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
@@ -179,7 +182,7 @@ where
 }
 
 pub async fn patch_with_limits<P>(
-    db: &impl Db,
+    db: &impl PatchExecutor<P>,
     entries: Vec<P>,
     limits: PatchLimits,
 ) -> ApiResult<Vec<P::Result>>
@@ -200,7 +203,10 @@ where
     Ok(results)
 }
 
-pub async fn merge<P>(db: &impl Db, entries: Vec<P>) -> ApiResult<Vec<MergeOutcome<P::Result>>>
+pub async fn merge<P>(
+    db: &impl MergeExecutor<P>,
+    entries: Vec<P>,
+) -> ApiResult<Vec<MergeOutcome<P::Result>>>
 where
     P: MergeRow + DeserializeOwned + Validate,
     <P as Validate>::Context: Default,
@@ -209,7 +215,7 @@ where
 }
 
 pub async fn merge_with_limits<P>(
-    db: &impl Db,
+    db: &impl MergeExecutor<P>,
     entries: Vec<P>,
     limits: MergeLimits,
 ) -> ApiResult<Vec<MergeOutcome<P::Result>>>
@@ -230,7 +236,7 @@ where
     Ok(outcomes)
 }
 
-pub async fn delete<K>(db: &impl Db, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
+pub async fn delete<K>(db: &impl DeleteExecutor<K>, keys: Vec<K>) -> ApiResult<Vec<K::Key>>
 where
     K: DeleteKey + DeserializeOwned + Serialize,
 {
@@ -238,7 +244,7 @@ where
 }
 
 pub async fn delete_with_limits<K>(
-    db: &impl Db,
+    db: &impl DeleteExecutor<K>,
     keys: Vec<K>,
     limits: DeleteLimits,
 ) -> ApiResult<Vec<K::Key>>

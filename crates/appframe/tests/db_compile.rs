@@ -140,3 +140,26 @@ fn column_handles_and_projections_enforce_capabilities_and_types() {
         &["items"]
     );
 }
+
+#[cfg(feature = "sqlite")]
+const _: () = {
+    use appframe::db::DeleteKey;
+    use appframe::db::DeleteQuery;
+    use appframe::db::MergeQuery;
+    use appframe::db::MergeRow;
+    use appframe::db::PatchQuery;
+    use appframe::db::PatchRow;
+    use appframe::db::SqliteDb;
+
+    #[expect(dead_code, reason = "compile-time check for dual-backend builds")]
+    async fn sqlite_needs_only_generic_rows<P: PatchRow, M: MergeRow, K: DeleteKey>(
+        db: &SqliteDb,
+        patch: PatchQuery<P>,
+        merge: MergeQuery<M>,
+        delete: DeleteQuery<K>,
+    ) {
+        let _ = patch.execute(db).await;
+        let _ = merge.execute(db).await;
+        let _ = delete.execute(db).await;
+    }
+};

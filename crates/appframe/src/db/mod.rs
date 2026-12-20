@@ -3,6 +3,7 @@
 #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
 compile_error!("appframe requires at least one database feature: `postgres` or `sqlite`");
 
+mod any;
 #[doc(hidden)]
 pub mod batch;
 mod codec;
@@ -25,6 +26,7 @@ pub mod sqlite;
 mod sqlite_defaults;
 
 pub use crate::schema::FilterOperator;
+pub use any::AnyDb;
 pub use appframe_macros::DbCodec;
 pub use appframe_macros::DbDelete;
 pub use appframe_macros::DbInsert;
@@ -49,6 +51,7 @@ pub use columns::Column;
 pub use columns::Columns;
 pub use delete::DeleteDialect;
 pub use delete::DeleteError;
+pub use delete::DeleteExecutor;
 pub use delete::DeleteKey;
 pub use delete::DeleteLimits;
 pub use delete::DeleteQuery;
@@ -68,6 +71,7 @@ pub use merge::MergeAction;
 pub use merge::MergeColumnSpec;
 pub use merge::MergeDialect;
 pub use merge::MergeError;
+pub use merge::MergeExecutor;
 pub use merge::MergeLimits;
 pub use merge::MergeOutcome;
 pub use merge::MergeQuery;
@@ -105,12 +109,12 @@ pub use patch::Patch;
 pub use patch::PatchColumnSpec;
 pub use patch::PatchDialect;
 pub use patch::PatchError;
+pub use patch::PatchExecutor;
 pub use patch::PatchLimits;
 pub use patch::PatchQuery;
 pub use patch::PatchRow;
 pub use patch::RenderedPatch;
 pub use patch::check_batch_preconditions as check_patch_preconditions;
-pub use pool::AnyDb;
 pub use pool::Db;
 #[cfg(feature = "postgres")]
 pub use postgres::PgDb;
