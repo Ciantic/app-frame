@@ -1,5 +1,6 @@
 use crate::schema::SCHEMA;
 use appframe::db::Db;
+use appframe::db::SqlDialect;
 use chrono::DateTime;
 use chrono::Utc;
 use invoice_service::db::models::customer::Customer;
@@ -62,15 +63,15 @@ pub async fn seed_mockdata(
     let vat_25 = TaxRate(Decimal::new(25, 2));
 
     db.transaction(|tx| async move {
-        let mut tenant_args = appframe::db::DbArguments::for_dialect(tx.dialect());
+        let mut tenant_args = tx.dialect().arguments();
         appframe::db::DbCodec::bind_db(&ids.tenant_id, &mut tenant_args)?;
         appframe::db::DbCodec::bind_db(&"Acme Corp".to_owned(), &mut tenant_args)?;
-        let tenant_sql = if tx.dialect().is_postgres() {
-            r#"INSERT INTO "tenant" ("id", "name") VALUES ($1, $2) ON CONFLICT ("id") DO NOTHING"#
-        } else {
-            r#"INSERT INTO "tenant" ("id", "name") VALUES (?, ?) ON CONFLICT ("id") DO NOTHING"#
-        };
-        tx.execute_with(tenant_sql.to_owned(), tenant_args).await?;
+        let tenant_sql = format!(
+            r#"INSERT INTO "tenant" ("id", "name") VALUES ({}, {}) ON CONFLICT ("id") DO NOTHING"#,
+            tx.dialect().placeholder(1),
+            tx.dialect().placeholder(2),
+        );
+        tx.execute_with(tenant_sql, tenant_args).await?;
 
         Seller::insert([Seller {
             id: ids.seller_id,

@@ -3,8 +3,8 @@
 use crate::db::Column;
 use crate::db::Columns;
 use crate::db::Db;
+use crate::db::HasDialect;
 use crate::db::Queryable;
-use crate::db::SqlDialect;
 use crate::db::codec::FromDbRow;
 use crate::schema::FilterOperator;
 use indexmap::IndexMap;
@@ -284,15 +284,21 @@ impl<M: Queryable> Query<M> {
         serde::parse_with::<M>(json, graph, limits)
     }
 
-    /// The SQL and its parameters rendered for `dialect`.
-    pub fn render(&self, dialect: &(impl SqlDialect + ?Sized)) -> Result<Rendered, Error> {
-        render::render_model::<M>(&self.raw, &QueryLimits::default(), &[], false, dialect)
+    /// The SQL and its parameters rendered for `source`.
+    pub fn render(&self, source: &(impl HasDialect + ?Sized)) -> Result<Rendered, Error> {
+        render::render_model::<M>(
+            &self.raw,
+            &QueryLimits::default(),
+            &[],
+            false,
+            source.dialect(),
+        )
     }
 
-    /// Renders SQL for `dialect` with explicit limits, extra join columns, and optional default limit.
+    /// Renders SQL for `source` with explicit limits, extra join columns, and optional default limit.
     pub fn render_with(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
         limits: &QueryLimits,
         extra_select: &[&str],
         apply_default_limit: bool,
@@ -302,54 +308,54 @@ impl<M: Queryable> Query<M> {
             limits,
             extra_select,
             apply_default_limit,
-            dialect,
+            source.dialect(),
         )
     }
 
-    /// Plans full `M` row decoding for `dialect`, rejecting partial `select` or `include`.
+    /// Plans full `M` row decoding for `source`, rejecting partial `select` or `include`.
     pub fn plan_models(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M>, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
-        plan::plan_models::<M>(self, limits, dialect)
+        plan::plan_models::<M>(self, limits, source.dialect())
     }
 
-    /// Plans projected `M::Select` row decoding for `dialect`, requiring an explicit `select` and no `include`.
+    /// Plans projected `M::Select` row decoding for `source`, requiring an explicit `select` and no `include`.
     pub fn plan_selected(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
     where
         M::Select: Send + Unpin,
     {
-        plan::plan_selected::<M>(self, limits, dialect)
+        plan::plan_selected::<M>(self, limits, source.dialect())
     }
 
-    /// Plans dynamic `M::Select` projection decoding for `dialect` with split-query `include`s.
+    /// Plans dynamic `M::Select` projection decoding for `source` with split-query `include`s.
     pub fn plan_projections(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
         graph: &QueryGraph,
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
     where
         M::Select: ::serde::Serialize + Send + Unpin,
     {
-        plan::plan_projections::<M>(self, graph, limits, dialect)
+        plan::plan_projections::<M>(self, graph, limits, source.dialect())
     }
 
-    /// Plans static DTO projection (`#[derive(DbProjection)]`) for `dialect`.
+    /// Plans static DTO projection (`#[derive(DbProjection)]`) for `source`.
     pub fn plan_into<Dto: QueryProjection<M>>(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<Dto>, Error> {
-        projection::plan_into::<M, Dto>(self, limits, dialect)
+        projection::plan_into::<M, Dto>(self, limits, source.dialect())
     }
 
     /// Executes the query on `db` and decodes all matching rows into `M`.

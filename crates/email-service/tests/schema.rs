@@ -2,11 +2,11 @@ use appframe::db::Db;
 use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::DbRow;
-use appframe::db::Dialect;
 use appframe::db::FromDbRow;
 use appframe::db::Model;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use email_service::db::models::MODELS;
@@ -18,7 +18,7 @@ use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
 type Decode = fn(&DbRow) -> Result<(), String>;
-type Insert = fn(Dialect) -> (String, DbArguments);
+type Insert = fn(DbArguments) -> (String, DbArguments);
 
 struct Fixture {
     meta: fn() -> appframe::db::Meta,
@@ -28,7 +28,7 @@ struct Fixture {
 
 const FIXTURES: &[Fixture] = &[Fixture {
     meta: Email::meta,
-    insert: |dialect| {
+    insert: |mut args| {
         let email = Email {
             id: EmailId(Uuid::from_u128(1)),
             from: "sender@example.com".to_owned(),
@@ -41,7 +41,6 @@ const FIXTURES: &[Fixture] = &[Fixture {
             version: 0,
         };
 
-        let mut args = DbArguments::for_dialect(dialect);
         email.id.bind_db(&mut args).unwrap();
         email.from.bind_db(&mut args).unwrap();
         email.to.bind_db(&mut args).unwrap();
@@ -52,15 +51,14 @@ const FIXTURES: &[Fixture] = &[Fixture {
         email.updated_at.bind_db(&mut args).unwrap();
         email.version.bind_db(&mut args).unwrap();
 
-        let sql = if dialect.is_sqlite() {
-            r#"INSERT INTO "email"
+        let sql = args.dialect().sql(appframe::db::DialectSql {
+            postgres: r#"INSERT INTO "email"
                (id, "from", "to", subject, body, sent_at, created_at, updated_at, version)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#
-        } else {
-            r#"INSERT INTO "email"
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
+            sqlite: r#"INSERT INTO "email"
                (id, "from", "to", subject, body, sent_at, created_at, updated_at, version)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#
-        };
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#,
+        });
         (sql.to_owned(), args)
     },
     decode: |row| {
@@ -97,7 +95,7 @@ async fn check_models_insert(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let (sql, args) = (fixture.insert)(db.dialect());
+        let (sql, args) = (fixture.insert)(db.dialect().arguments());
         let row = db
             .fetch_one_raw(sql, args)
             .await
@@ -112,13 +110,13 @@ async fn check_models_select(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let (sql, args) = (fixture.insert)(db.dialect());
+        let (sql, args) = (fixture.insert)(db.dialect().arguments());
         db.execute_with(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
         let sql = format!("SELECT * FROM \"{}\"", meta.table);
         let row = db
-            .fetch_one_raw(sql, DbArguments::for_dialect(db.dialect()))
+            .fetch_one_raw(sql, db.dialect().arguments())
             .await
             .unwrap_or_else(|error| panic!("{}: select failed: {error}", meta.table));
         (fixture.decode)(&row).unwrap_or_else(|error| {

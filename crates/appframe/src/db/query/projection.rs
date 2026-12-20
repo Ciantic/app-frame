@@ -2,6 +2,7 @@
 
 use crate::db::AnyDb;
 use crate::db::Cardinality;
+use crate::db::HasDialect;
 use crate::db::Queryable;
 use crate::db::SqlDialect;
 use crate::db::codec::DbRow;
@@ -224,7 +225,7 @@ async fn load_child_matches<Src: Queryable, Dst: Queryable, ChildDto: QueryProje
         is_many,
         ChildDto::extra_join_cols(),
         &limits,
-        pool,
+        pool.dialect(),
     )?;
     let child_rows = planned.execute_batches(pool, &key_batches).await?;
 

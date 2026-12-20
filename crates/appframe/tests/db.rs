@@ -1,6 +1,5 @@
 use appframe::db::Cardinality;
 use appframe::db::Db;
-use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
@@ -9,6 +8,7 @@ use appframe::db::DbQuery;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::QueryLimits;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use appframe::db::query::Relation;
@@ -115,7 +115,7 @@ async fn parent_count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "db_parent""#.to_owned(),
-            DbArguments::for_dialect(db.dialect()),
+            db.dialect().arguments(),
         )
         .await
         .unwrap();

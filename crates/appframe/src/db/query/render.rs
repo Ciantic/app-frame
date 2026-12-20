@@ -1,7 +1,6 @@
 //! Shared query rendering types, validation helpers, and dialect dispatch.
 
 use crate::db::ErasedColumn;
-use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SqlDialect;
 use crate::db::codec::DbArguments;
@@ -10,10 +9,8 @@ use crate::db::query::Bind;
 use crate::db::query::BindList;
 use crate::db::query::Error;
 use crate::db::query::Operand;
-use crate::db::query::OrderDirection;
 use crate::db::query::QueryLimits;
 use crate::db::query::RawLeaf;
-use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
 use crate::schema::FilterOperator;
 use std::any::Any;
@@ -136,87 +133,6 @@ pub(crate) fn render_model<M: Queryable>(
     )
 }
 
-/// Resolves and deduplicates requested and extra select columns, returning `None` for `SELECT *`.
-pub(crate) fn resolve_select_columns<'a>(
-    columns: &[&'static dyn ErasedColumn],
-    select: Option<&[String]>,
-    extra_select: &[&'a str],
-) -> Result<Option<Vec<&'a str>>, Error> {
-    match select {
-        Some(requested) => {
-            if requested.is_empty() {
-                return Err(Error::EmptySelection);
-            }
-            let mut resolved: Vec<&'a str> =
-                Vec::with_capacity(requested.len() + extra_select.len());
-            for name in requested {
-                let Some(col) = find_col(columns, name) else {
-                    return Err(Error::UnknownColumn {
-                        name: name.clone(),
-                        known: columns.iter().map(|c| c.name()).collect(),
-                    });
-                };
-                if !resolved.contains(&col.name()) {
-                    resolved.push(col.name());
-                }
-            }
-            for &extra in extra_select {
-                if !resolved.contains(&extra) {
-                    resolved.push(extra);
-                }
-            }
-            Ok(Some(resolved))
-        }
-        None if extra_select.is_empty() => Ok(None),
-        None => {
-            let mut resolved: Vec<&'a str> = columns.iter().map(|c| c.name()).collect();
-            for &extra in extra_select {
-                if !resolved.contains(&extra) {
-                    resolved.push(extra);
-                }
-            }
-            Ok(Some(resolved))
-        }
-    }
-}
-
-/// Validates requested `ORDER BY` terms and appends missing tiebreaker columns.
-pub(crate) fn resolve_order_terms(
-    meta: Meta,
-    columns: &[&'static dyn ErasedColumn],
-    order: &[RawOrderTerm],
-    limits: &QueryLimits,
-) -> Result<Vec<RawOrderTerm>, Error> {
-    if order.len() > limits.max_order_terms {
-        return Err(Error::OrderTerms { len: order.len() });
-    }
-
-    let mut resolved: Vec<RawOrderTerm> = Vec::with_capacity(order.len() + meta.tiebreaker().len());
-    for term in order {
-        let Some(col) = find_col(columns, &term.column) else {
-            return Err(Error::UnknownColumn {
-                name: term.column.clone(),
-                known: columns.iter().map(|c| c.name()).collect(),
-            });
-        };
-        if !col.orderable() {
-            return Err(Error::NotOrderable { column: col.name() });
-        }
-        resolved.push(term.clone());
-    }
-
-    for &tb in meta.tiebreaker() {
-        if !resolved.iter().any(|t| t.column == tb) && find_col(columns, tb).is_some() {
-            resolved.push(RawOrderTerm {
-                column: tb.to_owned(),
-                direction: OrderDirection::Asc,
-            });
-        }
-    }
-
-    Ok(resolved)
-}
-
 /// Rejects an undeclared operator, one unfit for the column type, or an operand of the wrong arity.
 pub(crate) fn validate_leaf(
     col: &'static dyn ErasedColumn,
@@ -309,24 +225,4 @@ pub(crate) fn extract_text(
             actual: "non-string".to_owned(),
         }),
     }
-}
-
-/// Quotes an identifier, doubling an embedded `"`.
-pub(crate) fn push_identifier(sql: &mut String, name: &str) {
-    sql.push('"');
-
-    for character in name.chars() {
-        if character == '"' {
-            sql.push('"');
-        }
-        sql.push(character);
-    }
-
-    sql.push('"');
-}
-
-pub(crate) fn quoted(ident: &str) -> String {
-    let mut out = String::new();
-    push_identifier(&mut out, ident);
-    out
 }

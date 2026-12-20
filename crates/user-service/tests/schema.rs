@@ -2,11 +2,11 @@ use appframe::db::Db;
 use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::DbRow;
-use appframe::db::Dialect;
 use appframe::db::FromDbRow;
 use appframe::db::Model;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::Utc;
@@ -28,7 +28,7 @@ use uuid::Uuid;
 const USER_ID: Uuid = Uuid::from_u128(1);
 
 type Decode = fn(&DbRow) -> Result<(), String>;
-type Insert = fn(Dialect) -> (String, DbArguments);
+type Insert = fn(DbArguments) -> (String, DbArguments);
 
 struct Fixture {
     meta: fn() -> appframe::db::Meta,
@@ -39,19 +39,17 @@ struct Fixture {
 const FIXTURES: &[Fixture] = &[
     Fixture {
         meta: Tenant::meta,
-        insert: |dialect| {
+        insert: |mut args| {
             let tenant = Tenant {
                 id: TenantId(Uuid::from_u128(3)),
                 name: "sample".to_owned(),
             };
-            let mut args = DbArguments::for_dialect(dialect);
             tenant.id.bind_db(&mut args).unwrap();
             tenant.name.bind_db(&mut args).unwrap();
-            let sql = if dialect.is_sqlite() {
-                r#"INSERT INTO "tenant" (id, name) VALUES (?, ?) RETURNING *"#
-            } else {
-                r#"INSERT INTO "tenant" (id, name) VALUES ($1, $2) RETURNING *"#
-            };
+            let sql = args.dialect().sql(appframe::db::DialectSql {
+                postgres: r#"INSERT INTO "tenant" (id, name) VALUES ($1, $2) RETURNING *"#,
+                sqlite: r#"INSERT INTO "tenant" (id, name) VALUES (?, ?) RETURNING *"#,
+            });
             (sql.to_owned(), args)
         },
         decode: |row| {
@@ -62,7 +60,7 @@ const FIXTURES: &[Fixture] = &[
     },
     Fixture {
         meta: User::meta,
-        insert: |dialect| {
+        insert: |mut args| {
             let user = User {
                 id: UserId(USER_ID),
                 email: Email("sample@example.com".to_owned()),
@@ -72,7 +70,6 @@ const FIXTURES: &[Fixture] = &[
                 deleted_at: None,
                 version: 0,
             };
-            let mut args = DbArguments::for_dialect(dialect);
             user.id.bind_db(&mut args).unwrap();
             user.email.bind_db(&mut args).unwrap();
             user.email_verified_at.bind_db(&mut args).unwrap();
@@ -80,15 +77,14 @@ const FIXTURES: &[Fixture] = &[
             user.updated_at.bind_db(&mut args).unwrap();
             user.deleted_at.bind_db(&mut args).unwrap();
             user.version.bind_db(&mut args).unwrap();
-            let sql = if dialect.is_sqlite() {
-                r#"INSERT INTO "user"
+            let sql = args.dialect().sql(appframe::db::DialectSql {
+                postgres: r#"INSERT INTO "user"
                    (id, email, email_verified_at, created_at, updated_at, deleted_at, version)
-                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *"#
-            } else {
-                r#"INSERT INTO "user"
+                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
+                sqlite: r#"INSERT INTO "user"
                    (id, email, email_verified_at, created_at, updated_at, deleted_at, version)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#
-            };
+                   VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *"#,
+            });
             (sql.to_owned(), args)
         },
         decode: |row| {
@@ -99,7 +95,7 @@ const FIXTURES: &[Fixture] = &[
     },
     Fixture {
         meta: UserSession::meta,
-        insert: |dialect| {
+        insert: |mut args| {
             let session = UserSession {
                 id: UserSessionId(Uuid::from_u128(2)),
                 user_id: UserId(USER_ID),
@@ -110,7 +106,6 @@ const FIXTURES: &[Fixture] = &[
                 updated_at: Utc::now(),
                 version: 0,
             };
-            let mut args = DbArguments::for_dialect(dialect);
             session.id.bind_db(&mut args).unwrap();
             session.user_id.bind_db(&mut args).unwrap();
             session.token_hash.bind_db(&mut args).unwrap();
@@ -119,15 +114,14 @@ const FIXTURES: &[Fixture] = &[
             session.created_at.bind_db(&mut args).unwrap();
             session.updated_at.bind_db(&mut args).unwrap();
             session.version.bind_db(&mut args).unwrap();
-            let sql = if dialect.is_sqlite() {
-                r#"INSERT INTO "user_session"
+            let sql = args.dialect().sql(appframe::db::DialectSql {
+                postgres: r#"INSERT INTO "user_session"
                    (id, user_id, token_hash, expires_at, revoked_at, created_at, updated_at, version)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#
-            } else {
-                r#"INSERT INTO "user_session"
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#,
+                sqlite: r#"INSERT INTO "user_session"
                    (id, user_id, token_hash, expires_at, revoked_at, created_at, updated_at, version)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
-            };
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"#,
+            });
             (sql.to_owned(), args)
         },
         decode: |row| {
@@ -165,7 +159,7 @@ async fn check_models_insert(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let (sql, args) = (fixture.insert)(db.dialect());
+        let (sql, args) = (fixture.insert)(db.dialect().arguments());
         let row = db
             .fetch_one_raw(sql, args)
             .await
@@ -180,13 +174,13 @@ async fn check_models_select(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
     for fixture in FIXTURES {
         let meta = (fixture.meta)().into_table();
-        let (sql, args) = (fixture.insert)(db.dialect());
+        let (sql, args) = (fixture.insert)(db.dialect().arguments());
         db.execute_with(sql, args)
             .await
             .unwrap_or_else(|error| panic!("{}: insert failed: {error}", meta.table));
         let sql = format!("SELECT * FROM \"{}\"", meta.table);
         let row = db
-            .fetch_one_raw(sql, DbArguments::for_dialect(db.dialect()))
+            .fetch_one_raw(sql, db.dialect().arguments())
             .await
             .unwrap_or_else(|error| panic!("{}: select failed: {error}", meta.table));
         (fixture.decode)(&row).unwrap_or_else(|error| {

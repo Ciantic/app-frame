@@ -1,13 +1,15 @@
 use appframe::db::Db;
-use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
 use appframe::db::DbType;
 use appframe::db::FromDbRow;
+#[cfg(feature = "postgres")]
+use appframe::db::HasDialect;
 use appframe::db::InsertError;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::DateTime;
@@ -165,7 +167,7 @@ async fn count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "widget_live""#.to_owned(),
-            DbArguments::for_dialect(db.dialect()),
+            db.dialect().arguments(),
         )
         .await
         .unwrap();
@@ -173,13 +175,12 @@ async fn count(db: &impl Db) -> i64 {
 }
 
 async fn row(db: &impl Db, id: WidgetLiveId) -> WidgetLive {
-    let mut args = DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     id.bind_db(&mut args).unwrap();
-    let sql = if db.dialect().is_sqlite() {
-        r#"select * from "widget_live" where "id" = ?"#
-    } else {
-        r#"select * from "widget_live" where "id" = $1"#
-    };
+    let sql = db.dialect().sql(appframe::db::DialectSql {
+        postgres: r#"select * from "widget_live" where "id" = $1"#,
+        sqlite: r#"select * from "widget_live" where "id" = ?"#,
+    });
     let row = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
     WidgetLive::from_db_row(&row).unwrap()
 }
@@ -331,14 +332,13 @@ async fn a_composite_key_inserts_and_returns_its_key() {
     assert_eq!(keys[0].lang, "en");
     assert_eq!(keys[0].key, "greeting");
 
-    let mut args = DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     keys[0].lang.bind_db(&mut args).unwrap();
     keys[0].key.bind_db(&mut args).unwrap();
-    let sql = if db.dialect().is_sqlite() {
-        r#"select * from "translation_live" where "lang" = ? and "key" = ?"#
-    } else {
-        r#"select * from "translation_live" where "lang" = $1 and "key" = $2"#
-    };
+    let sql = db.dialect().sql(appframe::db::DialectSql {
+        postgres: r#"select * from "translation_live" where "lang" = $1 and "key" = $2"#,
+        sqlite: r#"select * from "translation_live" where "lang" = ? and "key" = ?"#,
+    });
     let fetched = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
     let inserted = TranslationLive::from_db_row(&fetched).unwrap();
     assert_eq!(inserted.lang, "en");

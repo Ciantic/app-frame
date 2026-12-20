@@ -1,31 +1,47 @@
-use crate::db::Dialect;
+use super::render::push_identifier;
+use crate::db::Assignment;
+use crate::db::InsertError;
+use crate::db::Postgres;
+use crate::db::RenderedInsert;
+use crate::db::SqlDialect;
 use crate::db::TableMeta;
-use crate::db::codec::DbArguments;
-use crate::db::insert::query::Assignment;
-use crate::db::insert::query::InsertError;
-use crate::db::insert::query::InsertRow;
-use crate::db::insert::query::RenderedInsert;
-use crate::db::insert::query::add_updated_at;
-use crate::db::query::render::push_identifier;
 
-pub(crate) fn render<P: InsertRow>(
-    meta: &TableMeta,
-    entries: &[P],
-) -> Result<Vec<RenderedInsert>, InsertError> {
-    entries
+/// An imported row supplies `created_at` but not `updated_at`; reuse it so `now()` does not mark the row modified.
+fn add_updated_at(meta: &TableMeta, assignments: &mut Vec<Assignment<'_>>) {
+    let (Some(created_at), Some(updated_at)) = (meta.created_at, meta.updated_at) else {
+        return;
+    };
+
+    if assignments
         .iter()
-        .map(|entry| render_entry(meta, entry))
-        .collect()
+        .any(|assignment| assignment.column == updated_at)
+    {
+        return;
+    }
+
+    let Some(created) = assignments
+        .iter()
+        .find(|assignment| assignment.column == created_at)
+        .copied()
+    else {
+        return;
+    };
+
+    assignments.push(Assignment {
+        column: updated_at,
+        value: created.value,
+    });
 }
 
-fn render_entry<P: InsertRow>(meta: &TableMeta, entry: &P) -> Result<RenderedInsert, InsertError> {
-    let mut provided = entry.columns();
+pub(super) fn render(
+    meta: &TableMeta,
+    mut provided: Vec<Assignment<'_>>,
+) -> Result<RenderedInsert, InsertError> {
     add_updated_at(meta, &mut provided);
 
     let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut arguments = Postgres.arguments();
     let mut values = Vec::new();
-    let mut placeholders = 0usize;
 
     sql.push_str("INSERT INTO ");
     push_identifier(&mut sql, meta.table);
@@ -71,9 +87,7 @@ fn render_entry<P: InsertRow>(meta: &TableMeta, entry: &P) -> Result<RenderedIns
         }
         match assignment.value {
             Some(value) => {
-                placeholders += 1;
-                sql.push('$');
-                sql.push_str(&placeholders.to_string());
+                super::render::push_placeholder(&mut sql, values.len() + 1);
                 value.bind(&mut arguments)?;
                 values.push(value.as_json());
             }

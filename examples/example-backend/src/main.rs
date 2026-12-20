@@ -1,5 +1,5 @@
 use appframe::db::AnyDb;
-use appframe::db::Dialect;
+use appframe::db::SqlDialect;
 use appframe::sdk::TsOptions;
 use appframe::ws::WsConfig;
 use clap::Parser;
@@ -26,7 +26,7 @@ struct Cli {
     #[arg(long)]
     schema_out: Option<PathBuf>,
 
-    #[arg(long, default_value = Dialect::default_compiled().as_str())]
+    #[arg(long, default_value = appframe::db::default_dialect().name())]
     schema_dialect: String,
 
     #[arg(long)]
@@ -58,31 +58,21 @@ struct Cli {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
 
-    let parse_dialect = |name: &str| -> Result<Dialect, String> {
-        match name.to_ascii_lowercase().as_str() {
+    if let Some(path) = cli
+        .schema_out
+        .or_else(|| cli.schema.then(|| PathBuf::from(SCHEMA_PATH)))
+    {
+        let dialect: &dyn SqlDialect = match cli.schema_dialect.to_ascii_lowercase().as_str() {
             #[cfg(feature = "postgres")]
-            "postgres" | "pg" => Ok(Dialect::Postgres),
+            "postgres" | "pg" => &appframe::db::Postgres,
             #[cfg(feature = "sqlite")]
-            "sqlite" => Ok(Dialect::Sqlite),
-            other => Err(format!("unknown or disabled schema dialect `{other}`")),
-        }
-    };
-
-    if let Some(path) = cli.schema_out {
-        let dialect = parse_dialect(&cli.schema_dialect)?;
+            "sqlite" => &appframe::db::Sqlite,
+            other => return Err(format!("unknown or disabled schema dialect `{other}`").into()),
+        };
         SCHEMA
-            .write(&dialect, &path)
+            .write(dialect, &path)
             .map_err(|problems| problems.join("\n"))?;
         println!("Wrote {dialect:?} schema SQL to {}", path.display());
-        return Ok(());
-    }
-
-    if cli.schema {
-        let dialect = parse_dialect(&cli.schema_dialect)?;
-        SCHEMA
-            .write(&dialect, SCHEMA_PATH)
-            .map_err(|problems| problems.join("\n"))?;
-        println!("Wrote {dialect:?} schema SQL to {SCHEMA_PATH}");
         return Ok(());
     }
 

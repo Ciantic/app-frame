@@ -1,11 +1,12 @@
 use appframe::db::Db;
-use appframe::db::DbArguments;
 use appframe::db::DbCodec;
 use appframe::db::DbDelete;
 use appframe::db::DbModel;
 use appframe::db::DeleteError;
+use appframe::db::HasDialect;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::DateTime;
@@ -95,20 +96,14 @@ async fn database() -> PgDb {
 #[cfg(feature = "postgres")]
 async fn seeded() -> PgDb {
     let db = database().await;
-    let ph = |n| {
-        if db.dialect().is_sqlite() {
-            "?".to_owned()
-        } else {
-            format!("${n}")
-        }
-    };
+    let ph = |n| db.dialect().placeholder(n);
 
     for (number, name, note) in [
         (1, "one", None::<&str>),
         (2, "two", Some("keep")),
         (3, "three", None::<&str>),
     ] {
-        let mut args = DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         id(number).bind_db(&mut args).unwrap();
         name.to_owned().bind_db(&mut args).unwrap();
         note.map(str::to_owned).bind_db(&mut args).unwrap();
@@ -129,7 +124,7 @@ async fn seeded() -> PgDb {
     }
 
     for (number, body) in [(1, "first"), (2, "second")] {
-        let mut args = DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         id(number).bind_db(&mut args).unwrap();
         body.to_owned().bind_db(&mut args).unwrap();
         db.execute_with(
@@ -151,7 +146,7 @@ async fn count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "widget_live""#.to_owned(),
-            DbArguments::for_dialect(db.dialect()),
+            db.dialect().arguments(),
         )
         .await
         .unwrap();
@@ -162,7 +157,7 @@ async fn note_count(db: &impl Db) -> i64 {
     let row = db
         .fetch_one_raw(
             r#"select count(*) as "count" from "note_live""#.to_owned(),
-            DbArguments::for_dialect(db.dialect()),
+            db.dialect().arguments(),
         )
         .await
         .unwrap();
@@ -397,7 +392,7 @@ async fn sqlite_seeded() -> SqliteDb {
         (2, "two", Some("keep")),
         (3, "three", None::<&str>),
     ] {
-        let mut args = DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         id(number).bind_db(&mut args).unwrap();
         name.to_owned().bind_db(&mut args).unwrap();
         note.map(str::to_owned).bind_db(&mut args).unwrap();
@@ -412,7 +407,7 @@ async fn sqlite_seeded() -> SqliteDb {
         .unwrap();
     }
     for (number, body) in [(1, "first"), (2, "second")] {
-        let mut args = DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         id(number).bind_db(&mut args).unwrap();
         body.to_owned().bind_db(&mut args).unwrap();
         db.execute_with(

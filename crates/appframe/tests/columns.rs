@@ -311,7 +311,7 @@ fn sql_types_follow_the_selection_order() {
 
     assert_eq!(
         columns
-            .sql_types(appframe::db::Dialect::Postgres)
+            .sql_types(&appframe::db::Postgres)
             .collect::<Vec<_>>(),
         ["bigint", "uuid"]
     );

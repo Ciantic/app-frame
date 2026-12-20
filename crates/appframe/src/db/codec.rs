@@ -1,6 +1,6 @@
 //! Dialect-aware row, argument, and per-backend value codec abstractions.
 
-use crate::db::Dialect;
+use crate::db::SqlDialect;
 #[cfg(feature = "postgres")]
 use crate::db::postgres::PgValue;
 #[cfg(feature = "sqlite")]
@@ -31,12 +31,12 @@ pub enum DbRow {
 }
 
 impl DbRow {
-    pub fn dialect(&self) -> Dialect {
+    pub fn dialect(&self) -> &'static dyn SqlDialect {
         match self {
             #[cfg(feature = "postgres")]
-            DbRow::Pg(_) => Dialect::Postgres,
+            DbRow::Pg(_) => &crate::db::Postgres,
             #[cfg(feature = "sqlite")]
-            DbRow::Sqlite(_) => Dialect::Sqlite,
+            DbRow::Sqlite(_) => &crate::db::Sqlite,
         }
     }
 
@@ -99,28 +99,19 @@ pub enum DbArguments {
 }
 
 impl DbArguments {
-    pub fn for_dialect(dialect: Dialect) -> Self {
-        match dialect {
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => DbArguments::Pg(PgArguments::default()),
-            #[cfg(feature = "sqlite")]
-            Dialect::Sqlite => DbArguments::Sqlite(SqliteArguments::default()),
-        }
-    }
-
-    pub fn dialect(&self) -> Dialect {
+    pub fn dialect(&self) -> &'static dyn SqlDialect {
         match self {
             #[cfg(feature = "postgres")]
-            DbArguments::Pg(_) => Dialect::Postgres,
+            DbArguments::Pg(_) => &crate::db::Postgres,
             #[cfg(feature = "sqlite")]
-            DbArguments::Sqlite(_) => Dialect::Sqlite,
+            DbArguments::Sqlite(_) => &crate::db::Sqlite,
         }
     }
 }
 
 impl Default for DbArguments {
     fn default() -> Self {
-        Self::for_dialect(Dialect::default_compiled())
+        crate::db::default_dialect().arguments()
     }
 }
 

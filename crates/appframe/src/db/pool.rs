@@ -3,25 +3,17 @@
 use crate::db::DeleteError;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
-use crate::db::Dialect;
-use crate::db::ErasedColumn;
 use crate::db::FromDbRow;
-use crate::db::InsertError;
-use crate::db::InsertRow;
+use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
 use crate::db::MergeOutcome;
 use crate::db::MergeRow;
-use crate::db::Meta;
 use crate::db::PatchError;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
-use crate::db::QueryLimits;
-use crate::db::RawQuery;
-use crate::db::Rendered;
-use crate::db::RenderedInsert;
 use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
@@ -303,7 +295,7 @@ where
 }
 
 /// Sealed trait implemented by `PgDb`, `SqliteDb`, and `AnyDb`.
-pub trait Db: SqlDialect + sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
+pub trait Db: HasDialect + sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
     /// Returns `true` when this handle is bound to an active transaction.
     fn in_transaction(&self) -> bool;
 
@@ -469,16 +461,6 @@ impl AnyDb {
             AnyDb::Pg(_) => None,
         }
     }
-
-    /// Returns the active [`Dialect`] of the wrapped handle.
-    pub fn dialect(&self) -> Dialect {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.dialect(),
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.dialect(),
-        }
-    }
 }
 
 #[cfg(feature = "postgres")]
@@ -511,104 +493,15 @@ impl From<SqlitePool> for AnyDb {
 
 impl sealed::Sealed for AnyDb {}
 
-impl SqlDialect for AnyDb {
-    fn dialect(&self) -> Dialect {
+impl HasDialect for AnyDb {
+    type Dialect = dyn SqlDialect;
+
+    fn dialect(&self) -> &Self::Dialect {
         match self {
             #[cfg(feature = "postgres")]
             AnyDb::Pg(db) => db.dialect(),
             #[cfg(feature = "sqlite")]
             AnyDb::Sqlite(db) => db.dialect(),
-        }
-    }
-
-    fn render_select(
-        &self,
-        meta: Meta,
-        columns: &[&'static dyn ErasedColumn],
-        raw: &RawQuery,
-        limits: &QueryLimits,
-        extra_select: &[&str],
-        apply_default_limit: bool,
-    ) -> Result<Rendered, query::Error> {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.render_select(
-                meta,
-                columns,
-                raw,
-                limits,
-                extra_select,
-                apply_default_limit,
-            ),
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.render_select(
-                meta,
-                columns,
-                raw,
-                limits,
-                extra_select,
-                apply_default_limit,
-            ),
-        }
-    }
-
-    fn render_child_batch_plan(
-        &self,
-        meta: Meta,
-        columns: &[&'static dyn ErasedColumn],
-        local_and_target_cols: (&[&str], &[&str]),
-        child_query: &RawQuery,
-        is_many: bool,
-        extra_select: &[&str],
-        limits: &QueryLimits,
-    ) -> Result<PlannedChildSql, query::Error> {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.render_child_batch_plan(
-                meta,
-                columns,
-                local_and_target_cols,
-                child_query,
-                is_many,
-                extra_select,
-                limits,
-            ),
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.render_child_batch_plan(
-                meta,
-                columns,
-                local_and_target_cols,
-                child_query,
-                is_many,
-                extra_select,
-                limits,
-            ),
-        }
-    }
-
-    fn render_insert<P: InsertRow>(
-        &self,
-        meta: &TableMeta,
-        entries: &[P],
-    ) -> Result<Vec<RenderedInsert>, InsertError> {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.render_insert(meta, entries),
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.render_insert(meta, entries),
-        }
-    }
-
-    fn generate_ddl_body(
-        &self,
-        owned: &[TableMeta],
-        known: &[TableMeta],
-    ) -> Result<String, Vec<String>> {
-        match self {
-            #[cfg(feature = "postgres")]
-            AnyDb::Pg(db) => db.generate_ddl_body(owned, known),
-            #[cfg(feature = "sqlite")]
-            AnyDb::Sqlite(db) => db.generate_ddl_body(owned, known),
         }
     }
 }

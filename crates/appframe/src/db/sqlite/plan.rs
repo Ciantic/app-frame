@@ -1,11 +1,13 @@
+use super::render::push_identifier;
 use crate::db::Bind;
 use crate::db::Combinator;
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
 use crate::db::SqliteDb;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
@@ -14,7 +16,6 @@ use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
 use crate::db::query::plan::PlannedChildSql;
 use crate::db::query::render::find_col;
-use crate::db::query::render::push_identifier;
 use crate::db::sqlite::render::SqliteRenderer;
 use crate::db::sqlite::render::push_order_by;
 use crate::db::sqlite::render::push_select_list;
@@ -165,7 +166,7 @@ pub(crate) async fn execute_batches(
     let chunk_size = (900 / arity).max(1);
     let mut out = Vec::new();
     for chunk in key_batches.chunks(chunk_size) {
-        let mut arguments = DbArguments::for_dialect(Dialect::Sqlite);
+        let mut arguments = Sqlite.arguments();
         let predicate = if arity == 1 {
             let mut ident = String::new();
             push_identifier(&mut ident, join_col_names[0]);

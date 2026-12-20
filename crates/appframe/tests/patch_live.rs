@@ -1,10 +1,12 @@
 use appframe::db::Db;
 use appframe::db::DbModel;
 use appframe::db::DbPatch;
+use appframe::db::HasDialect;
 use appframe::db::Patch;
 use appframe::db::PatchError;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::DateTime;
@@ -73,16 +75,10 @@ async fn database() -> PgDb {
 #[cfg(feature = "postgres")]
 async fn seeded() -> PgDb {
     let db = database().await;
-    let ph = |n| {
-        if db.dialect().is_sqlite() {
-            "?".to_owned()
-        } else {
-            format!("${n}")
-        }
-    };
+    let ph = |n| db.dialect().placeholder(n);
 
     for (number, name, note) in [(1, "one", None::<&str>), (2, "two", Some("keep"))] {
-        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         appframe::db::DbCodec::bind_db(&id(number), &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&note.map(str::to_owned), &mut args).unwrap();
@@ -106,13 +102,12 @@ async fn seeded() -> PgDb {
 }
 
 async fn row(db: &impl Db, id: Uuid) -> WidgetLive {
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
-    let sql = if db.dialect().is_sqlite() {
-        r#"select * from "widget_live" where "id" = ?"#
-    } else {
-        r#"select * from "widget_live" where "id" = $1"#
-    };
+    let sql = db.dialect().sql(appframe::db::DialectSql {
+        postgres: r#"select * from "widget_live" where "id" = $1"#,
+        sqlite: r#"select * from "widget_live" where "id" = ?"#,
+    });
     let row = db.fetch_one_raw(sql.to_owned(), args).await.unwrap();
     appframe::db::FromDbRow::from_db_row(&row).unwrap()
 }
@@ -248,13 +243,12 @@ async fn a_nested_batch_uses_a_savepoint() {
 async fn a_deleted_row_is_not_updated() {
     let db = seeded().await;
 
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&id(2), &mut args).unwrap();
-    let sql = if db.dialect().is_sqlite() {
-        r#"delete from "widget_live" where "id" = ?"#
-    } else {
-        r#"delete from "widget_live" where "id" = $1"#
-    };
+    let sql = db.dialect().sql(appframe::db::DialectSql {
+        postgres: r#"delete from "widget_live" where "id" = $1"#,
+        sqlite: r#"delete from "widget_live" where "id" = ?"#,
+    });
     db.execute_with(sql.to_owned(), args).await.unwrap();
 
     let patch = WidgetLivePatch {
@@ -321,7 +315,7 @@ async fn sqlite_seeded() -> SqliteDb {
     .await
     .unwrap();
     for (number, name, note) in [(1, "one", None::<&str>), (2, "two", Some("keep"))] {
-        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         appframe::db::DbCodec::bind_db(&id(number), &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&note.map(str::to_owned), &mut args).unwrap();

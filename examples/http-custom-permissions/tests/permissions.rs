@@ -3,6 +3,7 @@ use appframe::api::Request;
 use appframe::api::StatusCode;
 use appframe::db::AnyDb;
 use appframe::db::Db;
+use appframe::db::HasDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use appframe::http::CompiledRouter;
@@ -58,20 +59,14 @@ async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) 
         building_b: BuildingId(id(200)),
     };
 
-    let ph = |n| {
-        if db.dialect().is_sqlite() {
-            "?".to_owned()
-        } else {
-            format!("${n}")
-        }
-    };
+    let ph = |n| db.dialect().placeholder(n);
 
     for (estate, name) in [
         (fixture.estate_a, "Estate A"),
         (fixture.estate_b, "Estate B"),
         (fixture.estate_c, "Estate C"),
     ] {
-        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         appframe::db::DbCodec::bind_db(&estate.0, &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
         db.execute_with(
@@ -90,7 +85,7 @@ async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) 
         (fixture.building_a, fixture.estate_a, "Building A"),
         (fixture.building_b, fixture.estate_b, "Building B"),
     ] {
-        let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+        let mut args = db.dialect().arguments();
         appframe::db::DbCodec::bind_db(&building.0, &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&estate.0, &mut args).unwrap();
         appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
@@ -107,7 +102,7 @@ async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) 
         .unwrap();
     }
 
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&fixture.user_a, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&fixture.estate_a.0, &mut args).unwrap();
     db.execute_with(
@@ -120,7 +115,7 @@ async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) 
     )
     .await
     .unwrap();
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&fixture.user_a, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&fixture.estate_c.0, &mut args).unwrap();
     db.execute_with(
@@ -133,7 +128,7 @@ async fn setup_with(db: AnyDb) -> (CompiledRouter<AppState>, AppState, Fixture) 
     )
     .await
     .unwrap();
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&fixture.user_b, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&fixture.building_b.0, &mut args).unwrap();
     db.execute_with(

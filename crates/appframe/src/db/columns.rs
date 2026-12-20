@@ -213,13 +213,13 @@ impl<C: Column> Columns<C> {
     }
 
     /// The column types in insertion order, as DDL spells them for `dialect`.
-    pub fn sql_types(
-        &self,
-        dialect: crate::db::Dialect,
-    ) -> impl Iterator<Item = &'static str> + '_ {
+    pub fn sql_types<'a>(
+        &'a self,
+        dialect: &'a (impl crate::db::SqlDialect + ?Sized),
+    ) -> impl Iterator<Item = &'static str> + 'a {
         self.0
             .iter()
-            .map(move |column| Column::sql_type(*column).for_dialect(dialect))
+            .map(move |column| dialect.sql(Column::sql_type(*column)))
     }
 }
 

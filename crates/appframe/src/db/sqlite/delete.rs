@@ -1,7 +1,9 @@
+use super::render::push_identifier;
+use super::render::quoted;
 use crate::db::Db;
-use crate::db::DbArguments;
-use crate::db::Dialect;
 use crate::db::FromDbRow;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
@@ -12,8 +14,6 @@ use crate::db::delete::query::RenderedDelete;
 use crate::db::delete::query::check_batch_preconditions;
 use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
-use crate::db::query::render::push_identifier;
-use crate::db::query::render::quoted;
 
 pub(crate) async fn execute<K, R>(
     db: &SqliteDb,
@@ -30,7 +30,6 @@ where
     check_batch_preconditions(entries, limits)?;
     let id_cols = K::identity_columns();
     let wg_cols = K::write_guard_columns();
-    let dialect = db.dialect();
 
     db.transaction(|tx| async move {
         let mut out = Vec::with_capacity(entries.len());
@@ -54,7 +53,7 @@ where
                     }
                     push_identifier(&mut select_sql, col);
                 }
-                let mut args = DbArguments::for_dialect(dialect);
+                let mut args = Sqlite.arguments();
                 let mut dummy = Vec::new();
                 entry.bind_single_identity(&mut args, &mut dummy)?;
                 let mut where_sql = String::new();
@@ -107,7 +106,7 @@ fn render_entry<K: DeleteKey>(
 ) -> Result<RenderedDelete, DeleteError> {
     let id_cols = K::identity_columns();
     let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(Dialect::Sqlite);
+    let mut arguments = Sqlite.arguments();
     let mut values = Vec::new();
 
     sql.push_str("DELETE FROM ");

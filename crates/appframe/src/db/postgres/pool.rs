@@ -4,32 +4,23 @@ use crate::db::DeleteDialect;
 use crate::db::DeleteError;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
-use crate::db::Dialect;
-use crate::db::ErasedColumn;
 use crate::db::FromDbRow;
-use crate::db::InsertError;
-use crate::db::InsertRow;
+use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
 use crate::db::MergeOutcome;
 use crate::db::MergeRow;
-use crate::db::Meta;
 use crate::db::PatchDialect;
 use crate::db::PatchError;
 use crate::db::PatchLimits;
 use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
 use crate::db::Postgres;
-use crate::db::QueryLimits;
-use crate::db::RawQuery;
-use crate::db::Rendered;
 use crate::db::RenderedDelete;
-use crate::db::RenderedInsert;
 use crate::db::RenderedMerge;
 use crate::db::RenderedPatch;
-use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
@@ -74,74 +65,15 @@ impl PgDb {
     pub fn pool(&self) -> Option<&PgPool> {
         self.handle.pool()
     }
-
-    /// Returns [`Dialect::Postgres`].
-    pub fn dialect(&self) -> Dialect {
-        Dialect::Postgres
-    }
 }
 
 impl sealed::Sealed for PgDb {}
 
-impl SqlDialect for PgDb {
-    fn dialect(&self) -> Dialect {
-        Postgres.dialect()
-    }
+impl HasDialect for PgDb {
+    type Dialect = Postgres;
 
-    fn render_select(
-        &self,
-        meta: Meta,
-        columns: &[&'static dyn ErasedColumn],
-        raw: &RawQuery,
-        limits: &QueryLimits,
-        extra_select: &[&str],
-        apply_default_limit: bool,
-    ) -> Result<Rendered, query::Error> {
-        Postgres.render_select(
-            meta,
-            columns,
-            raw,
-            limits,
-            extra_select,
-            apply_default_limit,
-        )
-    }
-
-    fn render_child_batch_plan(
-        &self,
-        meta: Meta,
-        columns: &[&'static dyn ErasedColumn],
-        local_and_target_cols: (&[&str], &[&str]),
-        child_query: &RawQuery,
-        is_many: bool,
-        extra_select: &[&str],
-        limits: &QueryLimits,
-    ) -> Result<PlannedChildSql, query::Error> {
-        Postgres.render_child_batch_plan(
-            meta,
-            columns,
-            local_and_target_cols,
-            child_query,
-            is_many,
-            extra_select,
-            limits,
-        )
-    }
-
-    fn render_insert<P: InsertRow>(
-        &self,
-        meta: &TableMeta,
-        entries: &[P],
-    ) -> Result<Vec<RenderedInsert>, InsertError> {
-        Postgres.render_insert(meta, entries)
-    }
-
-    fn generate_ddl_body(
-        &self,
-        owned: &[TableMeta],
-        known: &[TableMeta],
-    ) -> Result<String, Vec<String>> {
-        Postgres.generate_ddl_body(owned, known)
+    fn dialect(&self) -> &Self::Dialect {
+        &Postgres
     }
 }
 

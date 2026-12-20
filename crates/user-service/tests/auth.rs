@@ -3,6 +3,7 @@ use appframe::api::Request;
 use appframe::db::Db;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use chrono::Duration;
@@ -26,15 +27,9 @@ async fn state_for<D: Db>(db: D) -> (AppState<D>, Uuid) {
     let session_id = Uuid::from_u128(2);
     let hash = hex::encode(Sha256::digest(TOKEN.as_bytes()));
 
-    let ph = |n| {
-        if db.dialect().is_sqlite() {
-            "?".to_owned()
-        } else {
-            format!("${n}")
-        }
-    };
+    let ph = |n| db.dialect().placeholder(n);
 
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&user_id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"sample@example.com".to_owned(), &mut args).unwrap();
     db.execute_with(
@@ -48,7 +43,7 @@ async fn state_for<D: Db>(db: D) -> (AppState<D>, Uuid) {
     .await
     .unwrap();
 
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&session_id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&user_id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&hash, &mut args).unwrap();

@@ -1,12 +1,14 @@
+use super::render::push_identifier;
 use crate::db::Bind;
 use crate::db::Combinator;
 use crate::db::Db;
-use crate::db::Dialect;
 use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::PgDb;
+use crate::db::Postgres;
 use crate::db::QueryLimits;
 use crate::db::RawQuery;
+use crate::db::SqlDialect;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
 use crate::db::codec::DbRow;
@@ -21,7 +23,6 @@ use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
 use crate::db::query::plan::PlannedChildSql;
 use crate::db::query::render::find_col;
-use crate::db::query::render::push_identifier;
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;
@@ -184,7 +185,7 @@ pub(crate) async fn execute_batches(
     plan: &PlannedChildSql,
     key_batches: &[Vec<JoinKeyVal>],
 ) -> Result<Vec<DbRow>, Error> {
-    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut arguments = Postgres.arguments();
     for (idx, &kind) in plan.join_col_kinds.iter().enumerate() {
         let col_keys: Vec<JoinKeyVal> = key_batches
             .iter()

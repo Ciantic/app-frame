@@ -1,8 +1,9 @@
+use super::render::quoted;
 use crate::db::Db;
-use crate::db::DbArguments;
-use crate::db::Dialect;
 use crate::db::FromDbRow;
 use crate::db::SQLITE_NOW_EXPR;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
@@ -16,7 +17,6 @@ use crate::db::merge::query::RenderedMerge;
 use crate::db::merge::query::check_batch_preconditions;
 use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
-use crate::db::query::render::quoted;
 
 pub(crate) async fn execute<P, R>(
     db: &SqliteDb,
@@ -32,7 +32,6 @@ where
 {
     check_batch_preconditions(entries, limits)?;
     let id_cols = P::identity_columns();
-    let dialect = db.dialect();
 
     db.transaction(|tx| async move {
         let mut out = Vec::with_capacity(entries.len());
@@ -71,7 +70,7 @@ where
             }
             let detail = key_string(&entry.extract_key());
             if meta.version.is_some() {
-                let mut args = DbArguments::for_dialect(dialect);
+                let mut args = Sqlite.arguments();
                 entry.bind_single_identity(&mut args, &mut Vec::new())?;
                 let predicate = id_cols
                     .iter()
@@ -130,7 +129,7 @@ fn render_update<P: MergeRow>(
     let merge_cols = P::merge_columns();
     let presences = entry.cell_presences();
 
-    let mut args = DbArguments::for_dialect(Dialect::Sqlite);
+    let mut args = Sqlite.arguments();
     let mut dummy = Vec::new();
     let mut set_clauses = Vec::new();
 
@@ -210,7 +209,7 @@ fn render_insert<P: MergeRow>(
     let merge_cols = P::merge_columns();
     let presences = entry.cell_presences();
 
-    let mut args = DbArguments::for_dialect(Dialect::Sqlite);
+    let mut args = Sqlite.arguments();
     let mut dummy = Vec::new();
     let mut col_names = Vec::new();
     let mut val_exprs = Vec::new();

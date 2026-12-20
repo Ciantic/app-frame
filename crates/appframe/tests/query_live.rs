@@ -501,8 +501,7 @@ async fn fetch_all_decodes_the_whole_row_into_the_model() {
 #[tokio::test]
 async fn plan_selected_rejects_a_query_without_a_selection() {
     let limits = QueryLimits::default();
-    let Err(error) =
-        OrderLive::query().plan_selected(&appframe::db::Dialect::default_compiled(), &limits)
+    let Err(error) = OrderLive::query().plan_selected(&appframe::db::default_dialect(), &limits)
     else {
         panic!("the query reads every column");
     };
@@ -600,7 +599,7 @@ async fn plan_selected_surfaces_the_render_error_before_any_sql_runs() {
     let limits = QueryLimits::default();
     let Err(error) = OrderLive::query()
         .select(appframe::db::Columns::default())
-        .plan_selected(&appframe::db::Dialect::default_compiled(), &limits)
+        .plan_selected(&appframe::db::default_dialect(), &limits)
     else {
         panic!("the projection is empty");
     };

@@ -208,7 +208,7 @@ fn an_optional_field_left_none_is_omitted() {
     let insert = WidgetInsert::new(Label("abc".to_owned()));
 
     let rendered = Widget::insert([insert])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -224,7 +224,7 @@ fn an_optional_field_set_adds_a_column() {
     let insert = WidgetInsert::new(Label("abc".to_owned())).set_note("kept");
 
     let rendered = Widget::insert([insert])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -237,7 +237,7 @@ fn an_optional_field_set_adds_a_column() {
 #[test]
 fn an_all_optional_entry_renders_default_values() {
     let rendered = AllDefaults::insert([AllDefaultsInsert::new()])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -317,7 +317,7 @@ fn a_supplied_created_at_also_supplies_updated_at() {
     let insert = WidgetInsert::new(Label("abc".to_owned())).set_created_at(at);
 
     let rendered = Widget::insert([insert])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -337,7 +337,7 @@ fn a_synthesized_updated_at_keeps_model_order() {
         .set_version(2);
 
     let rendered = Widget::insert([insert])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -360,7 +360,7 @@ fn an_explicit_updated_at_is_not_overwritten() {
         .set_updated_at(updated);
 
     let rendered = Widget::insert([insert])
-        .render(&appframe::db::Dialect::default_compiled())
+        .render(&appframe::db::default_dialect())
         .unwrap();
 
     assert_eq!(
@@ -549,4 +549,20 @@ fn to_insert_and_from_model_convert_models_and_fragments() {
         frame_rendered[0].sql,
         r#"INSERT INTO "frame" ("id", "width", "note", "label") VALUES ($1, $2, $3, $4) RETURNING "id""#,
     );
+}
+
+#[test]
+fn insert_uses_the_selected_dialect_for_sql_and_arguments() {
+    let query = Widget::insert([WidgetInsert::new(Label("abc".to_owned())).set_note("kept")]);
+    let cases: &[(&dyn appframe::db::SqlDialect, &str)] = &[
+        #[cfg(feature = "postgres")]
+        (&appframe::db::Postgres, "VALUES ($1, $2)"),
+        #[cfg(feature = "sqlite")]
+        (&appframe::db::Sqlite, "VALUES (?, ?)"),
+    ];
+    for &(dialect, expected) in cases {
+        let rendered = query.render(dialect).unwrap();
+        assert!(rendered[0].sql.contains(expected), "{}", rendered[0].sql);
+        assert_eq!(rendered[0].arguments.dialect().name(), dialect.name());
+    }
 }

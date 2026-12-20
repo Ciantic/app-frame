@@ -1,8 +1,11 @@
+use super::render::push_identifier;
+use super::render::quoted;
 use crate::db::Db;
 use crate::db::DbArguments;
-use crate::db::Dialect;
 use crate::db::FromDbRow;
 use crate::db::PgDb;
+use crate::db::Postgres;
+use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::batch::key_string;
 use crate::db::delete::query::DeleteError;
@@ -12,8 +15,6 @@ use crate::db::delete::query::RenderedDelete;
 use crate::db::delete::query::check_batch_preconditions;
 use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
-use crate::db::query::render::push_identifier;
-use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -107,7 +108,7 @@ where
                 let mut table_sql = String::new();
                 push_identifier(&mut table_sql, meta.table);
 
-                let mut args = DbArguments::for_dialect(tx.dialect());
+                let mut args = Postgres.arguments();
                 let mut dummy = Vec::new();
                 let diag_sql = if missing_indices.len() == 1 {
                     let entry = &entries[missing_indices[0]];
@@ -243,13 +244,12 @@ pub(crate) fn render<K: DeleteKey>(
         )));
     }
 
-    let dialect = Dialect::Postgres;
     if entries.len() == 1 {
         return render_entry(meta, &entries[0], returning_cols);
     }
 
     let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(dialect);
+    let mut arguments = Postgres.arguments();
     let mut values = Vec::new();
     let mut placeholders = 0usize;
 
@@ -351,7 +351,7 @@ fn render_entry<K: DeleteKey>(
 ) -> Result<RenderedDelete, DeleteError> {
     let id_cols = K::identity_columns();
     let mut sql = String::new();
-    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut arguments = Postgres.arguments();
     let mut values = Vec::new();
     let mut placeholders = 0usize;
 

@@ -1,7 +1,7 @@
 pub(crate) mod codec;
 pub mod ddl;
 pub(crate) mod delete;
-pub(crate) mod insert;
+mod insert;
 pub(crate) mod merge;
 pub(crate) mod patch;
 pub(crate) mod plan;
@@ -9,6 +9,8 @@ mod pool;
 pub(crate) mod render;
 pub mod schema;
 
+use self::render::quoted;
+use crate::db::Assignment;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbRow;
@@ -16,10 +18,9 @@ use crate::db::DeleteDialect;
 use crate::db::DeleteError;
 use crate::db::DeleteKey;
 use crate::db::DeleteLimits;
-use crate::db::Dialect;
+use crate::db::DialectSql;
 use crate::db::ErasedColumn;
 use crate::db::InsertError;
-use crate::db::InsertRow;
 use crate::db::MergeDialect;
 use crate::db::MergeError;
 use crate::db::MergeLimits;
@@ -40,7 +41,6 @@ use crate::db::RenderedPatch;
 use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::query;
-use crate::db::query::render::quoted;
 pub use pool::SqliteDb;
 use rust_decimal::Decimal;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -53,8 +53,32 @@ pub const SQLITE_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
 pub struct Sqlite;
 
 impl SqlDialect for Sqlite {
-    fn dialect(&self) -> Dialect {
-        Dialect::Sqlite
+    fn name(&self) -> &'static str {
+        "sqlite"
+    }
+
+    fn arguments(&self) -> DbArguments {
+        DbArguments::Sqlite(Default::default())
+    }
+
+    fn sql(&self, pair: DialectSql) -> &'static str {
+        pair.sqlite
+    }
+
+    fn list_predicate(&self, _index: usize, count: usize) -> String {
+        format!("IN ({})", vec!["?"; count].join(", "))
+    }
+
+    fn placeholder(&self, _index: usize) -> String {
+        "?".to_owned()
+    }
+
+    fn render_insert(
+        &self,
+        meta: &TableMeta,
+        assignments: Vec<Assignment<'_>>,
+    ) -> Result<RenderedInsert, InsertError> {
+        insert::render(meta, assignments)
     }
 
     fn render_select(
@@ -95,14 +119,6 @@ impl SqlDialect for Sqlite {
             extra_select,
             limits,
         )
-    }
-
-    fn render_insert<P: InsertRow>(
-        &self,
-        meta: &TableMeta,
-        entries: &[P],
-    ) -> Result<Vec<RenderedInsert>, InsertError> {
-        insert::render(meta, entries)
     }
 
     fn generate_ddl_body(
@@ -198,7 +214,7 @@ async fn after_triggers(
         "SELECT {columns} FROM {} WHERE {predicate}",
         quoted(meta.table)
     );
-    let mut args = DbArguments::for_dialect(tx.dialect());
+    let mut args = Sqlite.arguments();
     bind(&mut args)?;
     tx.fetch_one_raw(sql, args).await
 }

@@ -1,7 +1,8 @@
 use super::ddl::identifier;
 use crate::db::Db;
-use crate::db::DbArguments;
 use crate::db::DbCodec;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ pub async fn check_live_schema_against_models(
         .fetch_all_raw(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
                 .to_owned(),
-            DbArguments::for_dialect(db.dialect()),
+            Sqlite.arguments(),
         )
         .await?;
     let mut live_tables = BTreeMap::new();
@@ -70,7 +71,7 @@ async fn column_mismatches(
     let col_rows = db
         .fetch_all_raw(
             format!("PRAGMA table_xinfo({})", identifier(meta.table)),
-            DbArguments::for_dialect(db.dialect()),
+            Sqlite.arguments(),
         )
         .await?;
     let mut live_cols: BTreeMap<String, SqliteLiveCol> = BTreeMap::new();
@@ -167,7 +168,7 @@ async fn foreign_key_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result
     let fk_rows = db
         .fetch_all_raw(
             format!("PRAGMA foreign_key_list({})", identifier(meta.table)),
-            DbArguments::for_dialect(db.dialect()),
+            Sqlite.arguments(),
         )
         .await?;
     let mut fk_groups: BTreeMap<i64, Vec<(i64, String, String, String, String, String)>> =
@@ -269,7 +270,7 @@ async fn trigger_mismatches(db: &SqliteDb, models: &[TableMeta]) -> sqlx::Result
     }
 
     for meta in models {
-        let mut trig_args = DbArguments::for_dialect(db.dialect());
+        let mut trig_args = Sqlite.arguments();
         meta.table.to_owned().bind_db(&mut trig_args)?;
         let trig_rows = db
             .fetch_all_raw(
@@ -313,7 +314,7 @@ async fn unique_key_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<
     let idx_rows = db
         .fetch_all_raw(
             format!("PRAGMA index_list({})", identifier(meta.table)),
-            DbArguments::for_dialect(db.dialect()),
+            Sqlite.arguments(),
         )
         .await?;
     let mut live_unique: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -325,7 +326,7 @@ async fn unique_key_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<
         let info_rows = db
             .fetch_all_raw(
                 format!("PRAGMA index_info({})", identifier(&idx_name)),
-                DbArguments::for_dialect(db.dialect()),
+                Sqlite.arguments(),
             )
             .await?;
         let mut col_names = Vec::new();
@@ -369,7 +370,7 @@ async fn index_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<Vec<S
     let idx_rows = db
         .fetch_all_raw(
             format!("PRAGMA index_list({})", identifier(meta.table)),
-            DbArguments::for_dialect(db.dialect()),
+            Sqlite.arguments(),
         )
         .await?;
     let mut live_indexes: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -381,7 +382,7 @@ async fn index_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<Vec<S
         let info_rows = db
             .fetch_all_raw(
                 format!("PRAGMA index_info({})", identifier(&idx_name)),
-                DbArguments::for_dialect(db.dialect()),
+                Sqlite.arguments(),
             )
             .await?;
         let mut cols: Vec<(i64, String)> = Vec::new();

@@ -3,6 +3,7 @@ use appframe::db::Model;
 #[cfg(feature = "postgres")]
 use appframe::db::PgDb;
 use appframe::db::QueryLimits;
+use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use invoice_service::db::models::customer::Customer;
@@ -45,15 +46,15 @@ async fn sqlite_database() -> SqliteDb {
 }
 
 async fn ensure_tenant(db: &impl Db, id: TenantId) {
-    let mut args = appframe::db::DbArguments::for_dialect(db.dialect());
+    let mut args = db.dialect().arguments();
     appframe::db::DbCodec::bind_db(&id, &mut args).unwrap();
     appframe::db::DbCodec::bind_db(&"test".to_owned(), &mut args).unwrap();
-    let sql = if db.dialect().is_sqlite() {
-        r#"insert into "tenant" ("id", "name") values (?, ?) on conflict ("id") do nothing"#
-    } else {
-        r#"insert into "tenant" ("id", "name") values ($1, $2) on conflict ("id") do nothing"#
-    };
-    db.execute_with(sql.to_owned(), args).await.unwrap();
+    let sql = format!(
+        r#"INSERT INTO "tenant" ("id", "name") VALUES ({}, {}) ON CONFLICT ("id") DO NOTHING"#,
+        db.dialect().placeholder(1),
+        db.dialect().placeholder(2),
+    );
+    db.execute_with(sql, args).await.unwrap();
 }
 
 async fn add_customer(db: &impl Db, tenant: TenantId, name: &str) -> CustomerId {

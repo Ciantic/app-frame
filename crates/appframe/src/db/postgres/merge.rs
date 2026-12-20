@@ -1,9 +1,12 @@
+use super::render::push_identifier;
+use super::render::quoted;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbCodec;
-use crate::db::Dialect;
 use crate::db::FromDbRow;
 use crate::db::PgDb;
+use crate::db::Postgres;
+use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
 use crate::db::batch::key_string;
@@ -16,8 +19,6 @@ use crate::db::merge::query::RenderedMerge;
 use crate::db::merge::query::check_batch_preconditions;
 use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
-use crate::db::query::render::push_identifier;
-use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -138,7 +139,7 @@ where
                 let mut table_sql = String::new();
                 push_identifier(&mut table_sql, meta.table);
 
-                let mut args = DbArguments::for_dialect(tx.dialect());
+                let mut args = Postgres.arguments();
                 let mut dummy = Vec::new();
                 let diag_sql = if missing_indices.len() == 1 {
                     entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
@@ -250,7 +251,7 @@ pub(crate) fn render<P: MergeRow>(
         })
         .collect();
 
-    let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
+    let mut arguments = Postgres.arguments();
     let mut values = Vec::new();
     let mut placeholders = 0usize;
 

@@ -1,10 +1,10 @@
 //! Inserting rows: one `INSERT` per entry, all in one transaction, returning the inserted primary keys.
 
 use crate::db::Db;
+use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::SqlDialect;
-use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
@@ -49,17 +49,21 @@ impl<P: InsertRow> InsertQuery<P> {
         }
     }
 
-    /// One statement per entry, in entry order, rendered for `dialect`.
+    /// One statement per entry, in entry order, rendered for `source`.
     pub fn render(
         &self,
-        dialect: &(impl SqlDialect + ?Sized),
+        source: &(impl HasDialect + ?Sized),
     ) -> Result<Vec<RenderedInsert>, InsertError> {
         let meta = match P::Model::meta() {
             Meta::Table(meta) => meta,
             Meta::SubQuery(_) | Meta::Fragment(_) => return Err(InsertError::NotATable),
         };
 
-        dialect.render_insert(meta, &self.entries)
+        let dialect = source.dialect();
+        self.entries
+            .iter()
+            .map(|entry| dialect.render_insert(meta, entry.columns()))
+            .collect()
     }
 
     /// Renders first, then runs one transaction (savepoint when nested); a failure rolls all back.
@@ -125,31 +129,4 @@ impl From<sqlx::Error> for InsertError {
     fn from(error: sqlx::Error) -> Self {
         InsertError::Sqlx(error)
     }
-}
-
-/// An imported row supplies `created_at` but not `updated_at`; reuse it so `now()` does not mark the row modified.
-pub(crate) fn add_updated_at(meta: &TableMeta, assignments: &mut Vec<Assignment<'_>>) {
-    let (Some(created_at), Some(updated_at)) = (meta.created_at, meta.updated_at) else {
-        return;
-    };
-
-    if assignments
-        .iter()
-        .any(|assignment| assignment.column == updated_at)
-    {
-        return;
-    }
-
-    let Some(created) = assignments
-        .iter()
-        .find(|assignment| assignment.column == created_at)
-        .copied()
-    else {
-        return;
-    };
-
-    assignments.push(Assignment {
-        column: updated_at,
-        value: created.value,
-    });
 }

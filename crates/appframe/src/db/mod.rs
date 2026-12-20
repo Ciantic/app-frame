@@ -21,6 +21,8 @@ pub mod query;
 mod select;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[path = "sqlite/defaults.rs"]
+mod sqlite_defaults;
 
 pub use crate::schema::FilterOperator;
 pub use appframe_macros::DbCodec;
@@ -52,11 +54,10 @@ pub use delete::DeleteLimits;
 pub use delete::DeleteQuery;
 pub use delete::RenderedDelete;
 pub use delete::check_batch_preconditions as check_delete_preconditions;
-pub use dialect::Dialect;
 pub use dialect::DialectSql;
-pub use dialect::SQLITE_NOW_EXPR;
-pub use dialect::SQLITE_UUIDV7_EXPR;
+pub use dialect::HasDialect;
 pub use dialect::SqlDialect;
+pub use dialect::default_dialect;
 pub use indexmap;
 pub use insert::Assignment;
 pub use insert::InsertError;
@@ -153,6 +154,8 @@ pub use serde_json;
 pub use sqlite::Sqlite;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteDb;
+pub use sqlite_defaults::SQLITE_NOW_EXPR;
+pub use sqlite_defaults::SQLITE_UUIDV7_EXPR;
 
 // Derives must use appframe's enabled drivers, independent of the consuming crate's features.
 #[cfg(feature = "postgres")]

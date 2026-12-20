@@ -5,6 +5,7 @@ use crate::db::Cardinality;
 use crate::db::Column;
 use crate::db::Db;
 use crate::db::ErasedColumn;
+use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::SelectRow;
@@ -409,7 +410,7 @@ fn load_includes_for_rows(
                     is_many,
                     &child_extra,
                     &limits,
-                    &pool,
+                    pool.dialect(),
                 )?;
                 Arc::new(planned.execute_batches(&pool, &key_batches).await?)
             };

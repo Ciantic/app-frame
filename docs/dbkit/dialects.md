@@ -56,9 +56,12 @@ db_model! {
 
 ## Execution
 
-- Explicit rendering and planning take a dialect, for example
-  `query.render_for(db.dialect())`. Without a dialect, inspection defaults to
-  PostgreSQL when enabled. Execution through a builder uses the connected backend.
+- Rendering and planning accept a database handle or a standalone dialect
+  through `HasDialect`, for example `query.render(&db)` or `query.render(&Sqlite)`.
+  `default_dialect()` selects PostgreSQL when enabled and SQLite otherwise.
+- For handwritten SQL, `db.dialect()` provides the backend's `SqlDialect`.
+  Use `arguments()` for a matching argument buffer, `placeholder(1)` for the
+  first parameter and `sql(DialectSql { ... })` for backend-specific statements.
 - For patch, delete and merge, `plan_for` and `plan_returning_for` expose the
   write statements. PostgreSQL batches use one statement. SQLite runs one step
   per entry inside a transaction. An unversioned merge tries its update before

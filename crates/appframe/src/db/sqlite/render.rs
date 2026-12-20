@@ -1,7 +1,6 @@
 use crate::db::Bind;
 use crate::db::BindList;
 use crate::db::Combinator;
-use crate::db::Dialect;
 use crate::db::ErasedColumn;
 use crate::db::FilterOperator;
 use crate::db::FilterOperator::*;
@@ -14,6 +13,8 @@ use crate::db::RawLeaf;
 use crate::db::RawOrderTerm;
 use crate::db::RawQuery;
 use crate::db::Rendered;
+use crate::db::SqlDialect;
+use crate::db::Sqlite;
 use crate::db::codec::DbArguments;
 use crate::db::query::Error;
 use crate::db::query::render::Arity;
@@ -22,11 +23,109 @@ use crate::db::query::render::arity;
 use crate::db::query::render::extract_text;
 use crate::db::query::render::find_col;
 use crate::db::query::render::needs_text_column;
-use crate::db::query::render::push_identifier;
-use crate::db::query::render::resolve_order_terms;
-use crate::db::query::render::resolve_select_columns;
 use crate::db::query::render::validate_leaf;
 use std::sync::Arc;
+
+/// Quotes an identifier, doubling an embedded `"`.
+pub(crate) fn push_identifier(sql: &mut String, name: &str) {
+    sql.push('"');
+
+    for character in name.chars() {
+        if character == '"' {
+            sql.push('"');
+        }
+        sql.push(character);
+    }
+
+    sql.push('"');
+}
+
+pub(crate) fn quoted(ident: &str) -> String {
+    let mut out = String::new();
+    push_identifier(&mut out, ident);
+    out
+}
+
+/// Resolves and deduplicates requested and extra select columns, returning `None` for `SELECT *`.
+fn resolve_select_columns<'a>(
+    columns: &[&'static dyn ErasedColumn],
+    select: Option<&[String]>,
+    extra_select: &[&'a str],
+) -> Result<Option<Vec<&'a str>>, Error> {
+    match select {
+        Some(requested) => {
+            if requested.is_empty() {
+                return Err(Error::EmptySelection);
+            }
+            let mut resolved: Vec<&'a str> =
+                Vec::with_capacity(requested.len() + extra_select.len());
+            for name in requested {
+                let Some(col) = find_col(columns, name) else {
+                    return Err(Error::UnknownColumn {
+                        name: name.clone(),
+                        known: columns.iter().map(|c| c.name()).collect(),
+                    });
+                };
+                if !resolved.contains(&col.name()) {
+                    resolved.push(col.name());
+                }
+            }
+            for &extra in extra_select {
+                if !resolved.contains(&extra) {
+                    resolved.push(extra);
+                }
+            }
+            Ok(Some(resolved))
+        }
+        None if extra_select.is_empty() => Ok(None),
+        None => {
+            let mut resolved: Vec<&'a str> = columns.iter().map(|c| c.name()).collect();
+            for &extra in extra_select {
+                if !resolved.contains(&extra) {
+                    resolved.push(extra);
+                }
+            }
+            Ok(Some(resolved))
+        }
+    }
+}
+
+/// Validates requested `ORDER BY` terms and appends missing tiebreaker columns.
+fn resolve_order_terms(
+    meta: Meta,
+    columns: &[&'static dyn ErasedColumn],
+    order: &[RawOrderTerm],
+    limits: &QueryLimits,
+) -> Result<Vec<RawOrderTerm>, Error> {
+    if order.len() > limits.max_order_terms {
+        return Err(Error::OrderTerms { len: order.len() });
+    }
+
+    let mut resolved: Vec<RawOrderTerm> = Vec::with_capacity(order.len() + meta.tiebreaker().len());
+    for term in order {
+        let Some(col) = find_col(columns, &term.column) else {
+            return Err(Error::UnknownColumn {
+                name: term.column.clone(),
+                known: columns.iter().map(|c| c.name()).collect(),
+            });
+        };
+        if !col.orderable() {
+            return Err(Error::NotOrderable { column: col.name() });
+        }
+        resolved.push(term.clone());
+    }
+
+    for &tb in meta.tiebreaker() {
+        if !resolved.iter().any(|t| t.column == tb) && find_col(columns, tb).is_some() {
+            resolved.push(RawOrderTerm {
+                column: tb.to_owned(),
+                direction: OrderDirection::Asc,
+            });
+        }
+    }
+
+    Ok(resolved)
+}
 
 pub(crate) fn render_select(
     meta: Meta,
@@ -168,7 +267,7 @@ impl<'a> SqliteRenderer<'a> {
     pub(crate) fn new(limits: &'a QueryLimits) -> Self {
         Self {
             sql: String::new(),
-            arguments: DbArguments::for_dialect(Dialect::Sqlite),
+            arguments: Sqlite.arguments(),
             values: Vec::new(),
             nodes: 0,
             limits,
