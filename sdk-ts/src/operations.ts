@@ -25,7 +25,7 @@ export type HttpOperation<
   readonly wsRpc?: boolean;
   readonly requireAuth?: boolean;
   readonly permissions?: readonly string[];
-  readonly tenantPermissions?: readonly string[];
+  readonly scopedPermissions?: readonly string[];
   readonly id?: string;
   readonly query?: string;
   readonly body?: unknown;
