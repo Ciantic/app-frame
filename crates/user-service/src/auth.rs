@@ -16,7 +16,7 @@ pub const SESSION_COOKIE: &str = "session";
 
 pub type CurrentSession = TenantUserAuth<UserSession>;
 
-/// Authenticates incoming requests via session cookie or bearer token against PostgreSQL.
+/// Authenticates incoming requests via session cookie or bearer token against the database.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SessionAuthenticator;
 

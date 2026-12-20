@@ -28,8 +28,22 @@ impl Default for DeleteLimits {
     }
 }
 
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub trait DeleteBackend: crate::db::postgres::PgDeleteKey {}
+
+#[cfg(feature = "postgres")]
+impl<T: crate::db::postgres::PgDeleteKey> DeleteBackend for T {}
+
+#[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
+pub trait DeleteBackend {}
+
+#[cfg(not(feature = "postgres"))]
+impl<T> DeleteBackend for T {}
+
 /// The delete key contract of `{Model}Delete` from `#[derive(DbDelete)]`.
-pub trait DeleteKey: crate::db::WriteGuardRow + Sized + Send + Sync {
+pub trait DeleteKey: crate::db::WriteGuardRow + DeleteBackend + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
 
@@ -61,29 +75,6 @@ pub trait DeleteKey: crate::db::WriteGuardRow + Sized + Send + Sync {
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_identity_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_version_column(
-        entries: &[Self],
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_write_guard_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
 }
 
 /// A batch of hard deletes executed in one transaction, returning `PK` or full rows in input order.

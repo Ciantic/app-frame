@@ -18,7 +18,25 @@ where
 
 pub(crate) trait SqliteValue: Sized {
     fn bind_sqlite(&self, args: &mut SqliteArguments) -> sqlx::Result<()>;
+
+    fn bind_sqlite_null(args: &mut SqliteArguments) -> sqlx::Result<()> {
+        sqlite_add(args, Option::<String>::None)
+    }
+
     fn decode_sqlite(row: &SqliteRow, col: &str) -> sqlx::Result<Self>;
+
+    fn bind_sqlite_list_refs<'a>(
+        values: impl Iterator<Item = &'a Self>,
+        args: &mut SqliteArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a,
+    {
+        for value in values {
+            value.bind_sqlite(args)?;
+        }
+        Ok(())
+    }
 }
 
 macro_rules! native {
@@ -122,5 +140,17 @@ impl<E: crate::db::ArrayElement> SqliteValue for Vec<E> {
     fn decode_sqlite(row: &SqliteRow, col: &str) -> sqlx::Result<Self> {
         let text: String = row.try_get(col)?;
         serde_json::from_str(&text).map_err(|err| sqlx::Error::Decode(Box::new(err)))
+    }
+
+    fn bind_sqlite_list_refs<'a>(
+        _values: impl Iterator<Item = &'a Self>,
+        _args: &mut SqliteArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a,
+    {
+        Err(sqlx::Error::Protocol(
+            "nested array list binding is not supported".into(),
+        ))
     }
 }

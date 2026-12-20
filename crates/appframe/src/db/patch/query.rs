@@ -41,8 +41,22 @@ pub struct PatchColumnSpec {
     pub updated_at_default: Option<DialectSql>,
 }
 
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub trait PatchBackend: crate::db::postgres::PgPatchRow {}
+
+#[cfg(feature = "postgres")]
+impl<T: crate::db::postgres::PgPatchRow> PatchBackend for T {}
+
+#[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
+pub trait PatchBackend {}
+
+#[cfg(not(feature = "postgres"))]
+impl<T> PatchBackend for T {}
+
 /// The update contract of a patch from `#[derive(DbPatch)]`.
-pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
+pub trait PatchRow: crate::db::WriteGuardRow + PatchBackend + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -90,37 +104,6 @@ pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<bool, sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_identity_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_version_column(
-        entries: &[Self],
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_write_guard_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_patch_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
 }
 
 /// A batch of patches executed in one transaction, returning `PK`/`PKV` or full rows in input order.

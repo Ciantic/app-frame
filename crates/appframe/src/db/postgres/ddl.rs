@@ -94,14 +94,17 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
         let expression = expression.postgres;
         definition.push_str(&format!(" generated always as ({expression}) virtual"));
     }
-    if let Some(identity) = column.identity {
-        definition.push_str(&format!(" generated {} as identity", identity.as_str()));
+    if let Some(auto_increment) = column.auto_increment {
+        definition.push_str(&format!(
+            " generated {} as identity",
+            auto_increment.as_str()
+        ));
     }
     if !column.nullable {
         definition.push_str(" not null");
     }
     if column.generated.is_none()
-        && column.identity.is_none()
+        && column.auto_increment.is_none()
         && let Some(default) = column.default_sql.map(|d| d.postgres)
     {
         definition.push_str(&format!(" default {default}"));

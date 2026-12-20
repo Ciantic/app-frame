@@ -17,6 +17,29 @@ use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
+/// PostgreSQL columnar batch-binding hooks used for `DELETE ... USING unnest(...)`.
+pub trait PgDeleteKey: Sized {
+    fn bind_identity_column(
+        entries: &[Self],
+        col_idx: usize,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_version_column(
+        entries: &[Self],
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+
+    fn bind_write_guard_column(
+        entries: &[Self],
+        col_idx: usize,
+        args: &mut DbArguments,
+        values: &mut Vec<serde_json::Value>,
+    ) -> Result<(), sqlx::Error>;
+}
+
 pub(crate) async fn execute<K, R>(
     db: &PgDb,
     meta: &'static TableMeta,

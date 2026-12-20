@@ -25,7 +25,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 query_ops,
                 orderable,
                 generated,
-                identity,
+                auto_increment,
                 triggers,
             } => {
                 let literal = name.to_string();
@@ -36,15 +36,15 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     Some([pg, sq]) => quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })),
                     None => quote!(::core::option::Option::None),
                 };
-                let identity = match identity {
-                    Some(annotations::Identity::ByDefault) => {
+                let auto_increment = match auto_increment {
+                    Some(annotations::AutoIncrement::ByDefault) => {
                         quote!(::core::option::Option::Some(
-                            ::appframe::db::Identity::ByDefault
+                            ::appframe::db::AutoIncrement::ByDefault
                         ))
                     }
-                    Some(annotations::Identity::Always) => {
+                    Some(annotations::AutoIncrement::Always) => {
                         quote!(::core::option::Option::Some(
-                            ::appframe::db::Identity::Always
+                            ::appframe::db::AutoIncrement::Always
                         ))
                     }
                     None => quote!(::core::option::Option::None),
@@ -78,7 +78,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         default_sql: #default_sql,
                         nullable: #nullable,
                         generated: #generated,
-                        identity: #identity,
+                        auto_increment: #auto_increment,
                         orderable: #orderable,
                         query_ops: &[#(#query_ops),*],
                         triggers: &[#(#triggers),*],

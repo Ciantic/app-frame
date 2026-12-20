@@ -3,10 +3,6 @@
 use crate::db::Db;
 use crate::db::Dialect;
 use crate::db::TableMeta;
-#[cfg(feature = "postgres")]
-use crate::db::postgres::schema::check_live_schema_against_models;
-#[cfg(feature = "postgres")]
-use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -98,23 +94,10 @@ impl DdlSchema {
         db.execute_raw(&sql).await
     }
 
-    /// Checks a live database (`Db`) against this fragment and all of its dependencies.
-    pub async fn check_db(&self, db: &impl Db) -> sqlx::Result<Vec<String>> {
-        match db.as_backend() {
-            #[cfg(feature = "postgres")]
-            crate::db::pool::BackendRef::Postgres(pg) => pg.check_schema(&self.all_models()).await,
-            #[cfg(feature = "sqlite")]
-            crate::db::pool::BackendRef::Sqlite(sq) => {
-                crate::db::sqlite::schema::check_live_schema_against_models(sq, &self.all_models())
-                    .await
-            }
-        }
-    }
-
-    /// Checks the live PostgreSQL schema against this fragment and all of its dependencies.
-    #[cfg(feature = "postgres")]
-    pub async fn check(&self, connection: &mut PgConnection) -> sqlx::Result<Vec<String>> {
-        check_live_schema_against_models(connection, &self.all_models()).await
+    /// Checks a live database against this fragment and all of its dependencies.
+    pub async fn check(&self, db: &impl Db) -> sqlx::Result<Vec<String>> {
+        let models = self.all_models();
+        dispatch_backend!(db, schema::check_db(&models))
     }
 
     /// The dependencies' SQL followed by this fragment's for the default compiled dialect.

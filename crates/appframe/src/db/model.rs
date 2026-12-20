@@ -242,19 +242,19 @@ pub struct SqliteTrigger {
     pub body: &'static str,
 }
 
-/// Whether a column is a PostgreSQL identity column, from `#[db(pg_identity = ...)]`.
+/// Whether a column is an auto-increment column, from `#[db(auto_increment = ...)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Identity {
+pub enum AutoIncrement {
     ByDefault,
     Always,
 }
 
-impl Identity {
+impl AutoIncrement {
     /// The keywords as DDL spells them.
     pub fn as_str(self) -> &'static str {
         match self {
-            Identity::ByDefault => "by default",
-            Identity::Always => "always",
+            AutoIncrement::ByDefault => "by default",
+            AutoIncrement::Always => "always",
         }
     }
 }
@@ -268,7 +268,7 @@ pub struct ColumnMeta {
     pub default_sql: Option<crate::db::DialectSql>,
     pub nullable: bool,
     pub generated: Option<crate::db::DialectSql>,
-    pub identity: Option<Identity>,
+    pub auto_increment: Option<AutoIncrement>,
     pub orderable: bool,
     pub query_ops: &'static [FilterOperator],
     pub triggers: &'static [TriggerRef],

@@ -1,14 +1,33 @@
+use crate::db::AutoIncrement;
 use crate::db::ForeignKeyAction;
-use crate::db::Identity;
+use crate::db::PgDb;
 use crate::db::PostgresTrigger;
 use crate::db::TableMeta;
 use crate::db::TriggerEvent;
 use crate::db::TriggerLevel;
 use crate::db::TriggerTiming;
+use crate::db::pool::HandleInner;
 use sqlx::AssertSqlSafe;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+
+/// Checks a live PostgreSQL pool or transaction handle against `models`.
+pub(crate) async fn check_db(db: &PgDb, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
+    match &db.handle.inner {
+        HandleInner::Pool(pool) => {
+            let mut conn = pool.acquire().await?;
+            check_live_schema_against_models(&mut conn, models).await
+        }
+        HandleInner::Tx(state) => {
+            let mut guard = state.conn.lock().await;
+            let conn = guard
+                .as_deref_mut()
+                .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
+            check_live_schema_against_models(conn, models).await
+        }
+    }
+}
 
 /// Compares `models` with the connection's tables; one message per difference, and an empty list means they agree.
 pub async fn check_live_schema_against_models(
@@ -106,10 +125,10 @@ async fn column_mismatches(
                     "\"{}\" {} GENERATED ALWAYS AS ({expression}) VIRTUAL",
                     column.name, column.sql_type.postgres
                 )
-            } else if let Some(identity) = column.identity {
-                let mode = match identity {
-                    Identity::ByDefault => "BY DEFAULT",
-                    Identity::Always => "ALWAYS",
+            } else if let Some(auto_increment) = column.auto_increment {
+                let mode = match auto_increment {
+                    AutoIncrement::ByDefault => "BY DEFAULT",
+                    AutoIncrement::Always => "ALWAYS",
                 };
                 format!(
                     "\"{}\" {} GENERATED {mode} AS IDENTITY",
@@ -126,7 +145,10 @@ async fn column_mismatches(
         })
         .collect();
     let generated = meta.columns.iter().any(|column| column.generated.is_some());
-    let has_identity = meta.columns.iter().any(|column| column.identity.is_some());
+    let has_identity = meta
+        .columns
+        .iter()
+        .any(|column| column.auto_increment.is_some());
     let type_definition: Vec<String> = meta
         .columns
         .iter()
@@ -163,9 +185,9 @@ async fn column_mismatches(
             )
         } else {
             let annotation = match (generated, has_identity) {
-                (true, true) => "`pgdefault`, `generated` or `pg_identity`",
+                (true, true) => "`pgdefault`, `generated` or `auto_increment`",
                 (true, false) => "`pgdefault` or `generated`",
-                (false, true) => "`pgdefault` or `pg_identity`",
+                (false, true) => "`pgdefault` or `auto_increment`",
                 (false, false) => "`pgdefault`",
             };
             format!(

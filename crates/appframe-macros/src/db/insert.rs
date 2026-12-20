@@ -100,13 +100,16 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 nullable,
                 default_sql,
                 generated,
-                identity,
+                auto_increment,
                 triggers,
                 ..
             } => {
                 if generated.is_some()
                     || !triggers.is_empty()
-                    || matches!(identity, Some(super::annotations::Identity::Always))
+                    || matches!(
+                        auto_increment,
+                        Some(super::annotations::AutoIncrement::Always)
+                    )
                 {
                     continue;
                 }
@@ -119,7 +122,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.write_guards.contains(field);
                 let optional = match default_sql {
                     ColumnDefault::Declared(_, _) | ColumnDefault::Inherited => true,
-                    ColumnDefault::None => *nullable || identity.is_some(),
+                    ColumnDefault::None => *nullable || auto_increment.is_some(),
                 };
                 if annotations.version.as_ref() == Some(field) && optional {
                     to_insert_fields.push(quote!(#field: ::core::option::Option::None));

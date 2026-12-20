@@ -24,7 +24,7 @@ mod kw {
     syn::custom_keyword!(fragment);
     syn::custom_keyword!(flatten);
     syn::custom_keyword!(inherit);
-    syn::custom_keyword!(identity);
+    syn::custom_keyword!(auto_increment);
     syn::custom_keyword!(none);
     syn::custom_keyword!(on);
     syn::custom_keyword!(inverse);
@@ -98,8 +98,8 @@ enum DefaultSpec {
     Inherit,
     Sql([LitStr; 2]),
     Virtual([LitStr; 2]),
-    IdentityByDefault,
-    IdentityAlways,
+    AutoIncrementByDefault,
+    AutoIncrementAlways,
 }
 
 struct ColumnDef {
@@ -465,24 +465,25 @@ impl Parse for ColumnDef {
                         return Err(inner.error("unexpected token after virtual expression"));
                     }
                     default = DefaultSpec::Virtual(expr);
-                } else if input.peek(kw::identity) {
-                    input.parse::<kw::identity>()?;
+                } else if input.peek(kw::auto_increment) {
+                    input.parse::<kw::auto_increment>()?;
                     let inner;
                     parenthesized!(inner in input);
                     let mode: Ident = inner.parse().map_err(|_| {
-                        inner.error("expected `by_default` or `always` inside `identity(...)`")
+                        inner
+                            .error("expected `by_default` or `always` inside `auto_increment(...)`")
                     })?;
                     if !inner.is_empty() {
-                        return Err(inner.error("unexpected token after identity mode"));
+                        return Err(inner.error("unexpected token after auto_increment mode"));
                     }
                     if mode == "by_default" {
-                        default = DefaultSpec::IdentityByDefault;
+                        default = DefaultSpec::AutoIncrementByDefault;
                     } else if mode == "always" {
-                        default = DefaultSpec::IdentityAlways;
+                        default = DefaultSpec::AutoIncrementAlways;
                     } else {
                         return Err(syn::Error::new(
                             mode.span(),
-                            "expected `by_default` or `always` inside `identity(...)`",
+                            "expected `by_default` or `always` inside `auto_increment(...)`",
                         ));
                     }
                 } else {
@@ -1387,11 +1388,11 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
                 DefaultSpec::Virtual([pg, sq]) => {
                     field_attrs.push(quote!(#[db(generated(postgres = #pg, sqlite = #sq))]))
                 }
-                DefaultSpec::IdentityByDefault => {
-                    field_attrs.push(quote!(#[db(pg_identity = by_default)]))
+                DefaultSpec::AutoIncrementByDefault => {
+                    field_attrs.push(quote!(#[db(auto_increment = by_default)]))
                 }
-                DefaultSpec::IdentityAlways => {
-                    field_attrs.push(quote!(#[db(pg_identity = always)]))
+                DefaultSpec::AutoIncrementAlways => {
+                    field_attrs.push(quote!(#[db(auto_increment = always)]))
                 }
             }
 

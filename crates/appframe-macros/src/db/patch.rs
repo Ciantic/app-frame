@@ -51,7 +51,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
-        let (field_name, ty, nullable, sql_type, default_sql, generated, identity, triggers) =
+        let (field_name, ty, nullable, sql_type, default_sql, generated, auto_increment, triggers) =
             match column {
                 Column::Scalar {
                     name,
@@ -60,7 +60,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     sql_type,
                     default_sql,
                     generated,
-                    identity,
+                    auto_increment,
                     triggers,
                     ..
                 } => (
@@ -70,7 +70,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     sql_type,
                     default_sql,
                     generated,
-                    identity,
+                    auto_increment,
                     triggers,
                 ),
                 Column::Flattened { name, ty } => {
@@ -113,7 +113,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         if col_idx < offset + count {
                             let sub: ::std::vec::Vec<#nested> =
                                 entries.iter().map(|e| e.#name.clone()).collect();
-                            return <#nested as ::appframe::db::PatchRow>::bind_patch_column(
+                            return <#nested as ::appframe::db::postgres::PgPatchRow>::bind_patch_column(
                                 &sub,
                                 col_idx - offset,
                                 args,
@@ -186,7 +186,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
 
-        if matches!(identity, Some(annotations::Identity::Always)) {
+        if matches!(auto_increment, Some(annotations::AutoIncrement::Always)) {
             continue;
         }
 
@@ -691,8 +691,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     _ => ::core::result::Result::Ok(false),
                 }
             }
+        }
 
-            ::appframe::__appframe_postgres! {
+        ::appframe::__appframe_postgres! {
+            #[automatically_derived]
+            impl #impl_generics ::appframe::db::postgres::PgPatchRow for #patch #type_generics #where_clause {
                 #[allow(unused_variables)]
                 fn bind_identity_column(
                     entries: &[Self],

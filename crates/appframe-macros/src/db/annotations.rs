@@ -290,8 +290,8 @@ pub enum Column {
         orderable: bool,
         /// The generated-column expression from `#[db(generated(postgres = "...", sqlite = "..."))]`.
         generated: Option<[String; 2]>,
-        /// Identity column mode from `#[db(pg_identity = ...)]`.
-        identity: Option<Identity>,
+        /// Auto-increment column mode from `#[db(auto_increment = ...)]`.
+        auto_increment: Option<AutoIncrement>,
         /// Triggers that fill this column, from `#[db(pg_trigger)]`.
         triggers: Vec<TriggerRef>,
     },
@@ -326,9 +326,9 @@ enum FieldDefault {
     Declared(String),
 }
 
-/// PostgreSQL identity column mode from `#[db(pg_identity = ...)]`.
+/// Auto-increment column mode from `#[db(auto_increment = ...)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Identity {
+pub enum AutoIncrement {
     ByDefault,
     Always,
 }
@@ -345,7 +345,7 @@ struct FieldAnnotations {
     orderable: bool,
     foreign_key: Option<ForeignKeyAnnotation>,
     generated: Option<[String; 2]>,
-    pg_identity: Option<Identity>,
+    auto_increment: Option<AutoIncrement>,
     triggers: Vec<TriggerInput>,
     unique: bool,
 }
@@ -515,10 +515,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(flatten)]` cannot be combined with `generated`",
                 ));
             }
-            if annotations.pg_identity.is_some() {
+            if annotations.auto_increment.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(flatten)]` cannot be combined with `pg_identity`",
+                    "`#[db(flatten)]` cannot be combined with `auto_increment`",
                 ));
             }
             if !annotations.triggers.is_empty() {
@@ -584,10 +584,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(generated)]` is only legal on a table row",
                 ));
             }
-            if annotations.pg_identity.is_some() {
+            if annotations.auto_increment.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_identity)]` is only legal on a table row",
+                    "`#[db(auto_increment)]` is only legal on a table row",
                 ));
             }
             if annotations.foreign_key.is_some() {
@@ -624,10 +624,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(pg_trigger)]` cannot be combined with `generated`",
                 ));
             }
-            if annotations.pg_identity.is_some() {
+            if annotations.auto_increment.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_trigger)]` cannot be combined with `pg_identity`",
+                    "`#[db(pg_trigger)]` cannot be combined with `auto_increment`",
                 ));
             }
             if !field_roles.is_empty() {
@@ -638,30 +638,30 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             }
         }
         let nullable = is(&field.ty, "Option");
-        if annotations.pg_identity.is_some() {
+        if annotations.auto_increment.is_some() {
             if annotations.pg_default.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_identity)]` cannot be combined with `pgdefault`",
+                    "`#[db(auto_increment)]` cannot be combined with `pgdefault`",
                 ));
             }
             if annotations.generated.is_some() {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_identity)]` cannot be combined with `generated`",
+                    "`#[db(auto_increment)]` cannot be combined with `generated`",
                 ));
             }
             if nullable {
                 errors.push(syn::Error::new(
                     field.ty.span(),
-                    "`#[db(pg_identity)]` field must not be `Option`; PostgreSQL identity columns \
+                    "`#[db(auto_increment)]` field must not be `Option`; auto-increment columns \
                      are always `NOT NULL`",
                 ));
             }
             if field_roles.iter().any(|r| *r != Role::PrimaryKey) {
                 errors.push(syn::Error::new(
                     field.span(),
-                    "`#[db(pg_identity)]` can only be combined with `primary_key`",
+                    "`#[db(auto_increment)]` can only be combined with `primary_key`",
                 ));
             }
         }
@@ -730,7 +730,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             query_ops: annotations.query_ops.clone(),
             orderable: annotations.orderable,
             generated: annotations.generated.clone(),
-            identity: annotations.pg_identity,
+            auto_increment: annotations.auto_increment,
             triggers: field_triggers,
         });
     }
@@ -1359,29 +1359,29 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                 {
                     return Err(meta.error("duplicate `generated`"));
                 }
-            } else if meta.path.is_ident("pg_identity") {
-                if annotations.pg_identity.is_some() {
-                    return Err(meta.error("duplicate `pg_identity`"));
+            } else if meta.path.is_ident("auto_increment") {
+                if annotations.auto_increment.is_some() {
+                    return Err(meta.error("duplicate `auto_increment`"));
                 }
                 if !meta.input.peek(syn::Token![=]) {
                     return Err(meta.error(
-                        "bare `pg_identity` is not supported; use `pg_identity = by_default` or \
-                         `pg_identity = always`",
+                        "bare `auto_increment` is not supported; use `auto_increment = \
+                         by_default` or `auto_increment = always`",
                     ));
                 }
 
                 let input = meta.value()?;
                 let value: Ident = input.parse().map_err(|_| {
-                    input.error("expected `by_default` or `always` after `pg_identity =`")
+                    input.error("expected `by_default` or `always` after `auto_increment =`")
                 })?;
                 if value == "by_default" {
-                    annotations.pg_identity = Some(Identity::ByDefault);
+                    annotations.auto_increment = Some(AutoIncrement::ByDefault);
                 } else if value == "always" {
-                    annotations.pg_identity = Some(Identity::Always);
+                    annotations.auto_increment = Some(AutoIncrement::Always);
                 } else {
                     return Err(syn::Error::new(
                         value.span(),
-                        "expected `by_default` or `always` after `pg_identity =`",
+                        "expected `by_default` or `always` after `auto_increment =`",
                     ));
                 }
             } else if meta.path.is_ident("unique") {
@@ -1466,7 +1466,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
                     return Err(meta.error(
                         "unknown attribute; expected `primary_key`, `version`, `created_at`, \
                          `updated_at`, `write_guard`, `flatten`, `pgtype`, `sqlite_type`, \
-                         `pgdefault`, `sqlite_default`, `default_sql`, `pg_identity`, \
+                         `pgdefault`, `sqlite_default`, `default_sql`, `auto_increment`, \
                          `query_ops`, `orderable` or `pg_trigger`",
                     ));
                 };
@@ -4285,7 +4285,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_pg_identity_modes() {
+    fn reads_auto_increment_modes() {
         let model = parse_model(
             r#"
             #[db(table = "measurement_point")]
@@ -4293,11 +4293,11 @@ mod tests {
                 #[db(primary_key)]
                 #[db(pgtype = "bigint")]
                 #[db(sqlite_type = "integer")]
-                #[db(pg_identity = by_default)]
+                #[db(auto_increment = by_default)]
                 id: i64,
                 #[db(pgtype = "bigint")]
                 #[db(sqlite_type = "integer")]
-                #[db(pg_identity = always)]
+                #[db(auto_increment = always)]
                 seq: i64,
             }
         "#,
@@ -4305,59 +4305,59 @@ mod tests {
         .unwrap();
 
         let Column::Scalar {
-            identity: id_identity,
+            auto_increment: id_auto_increment,
             ..
         } = &model.columns[0]
         else {
             panic!("expected scalar");
         };
         let Column::Scalar {
-            identity: seq_identity,
+            auto_increment: seq_auto_increment,
             ..
         } = &model.columns[1]
         else {
             panic!("expected scalar");
         };
 
-        assert_eq!(*id_identity, Some(Identity::ByDefault));
-        assert_eq!(*seq_identity, Some(Identity::Always));
+        assert_eq!(*id_auto_increment, Some(AutoIncrement::ByDefault));
+        assert_eq!(*seq_auto_increment, Some(AutoIncrement::Always));
     }
 
     #[test]
-    fn rejects_invalid_pg_identity_forms_and_combinations() {
+    fn rejects_invalid_auto_increment_forms_and_combinations() {
         for (snippet, expected) in [
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, pgtype = "bigint", pg_identity)]
+                    #[db(primary_key, pgtype = "bigint", auto_increment)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "bare `pg_identity` is not supported",
+                "bare `auto_increment` is not supported",
             ),
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, pgtype = "bigint", pg_identity = never)]
+                    #[db(primary_key, pgtype = "bigint", auto_increment = never)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "expected `by_default` or `always` after `pg_identity =`",
+                "expected `by_default` or `always` after `auto_increment =`",
             ),
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, pgtype = "bigint", pg_identity = always, pg_identity = by_default)]
+                    #[db(primary_key, pgtype = "bigint", auto_increment = always, auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "duplicate `pg_identity`",
+                "duplicate `auto_increment`",
             ),
             (
                 r#"
@@ -4366,56 +4366,56 @@ mod tests {
                     #[db(primary_key, pgtype = "bigint")]
                     #[db(sqlite_type = "integer")]
                     id: i64,
-                    #[db(flatten, pg_identity = always)]
+                    #[db(flatten, auto_increment = always)]
                     extra: Extra,
                 }
                 "#,
-                "`#[db(flatten)]` cannot be combined with `pg_identity`",
+                "`#[db(flatten)]` cannot be combined with `auto_increment`",
             ),
             (
                 r#"
                 #[db(fragment)]
                 struct F {
-                    #[db(pgtype = "bigint", pg_identity = by_default)]
+                    #[db(pgtype = "bigint", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` is only legal on a table row",
+                "`#[db(auto_increment)]` is only legal on a table row",
             ),
             (
                 r#"
                 #[db(subquery(postgres = "select 1 as id", sqlite = "select 1 as id"))]
                 struct S {
-                    #[db(pgtype = "bigint", pg_identity = by_default)]
+                    #[db(pgtype = "bigint", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` is only legal on a table row",
+                "`#[db(auto_increment)]` is only legal on a table row",
             ),
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(primary_key, pgtype = "bigint", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     id: Option<i64>,
                 }
                 "#,
-                "`#[db(pg_identity)]` field must not be `Option`",
+                "`#[db(auto_increment)]` field must not be `Option`",
             ),
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, pgtype = "bigint", pgdefault = "1", pg_identity = by_default)]
+                    #[db(primary_key, pgtype = "bigint", pgdefault = "1", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     #[db(sqlite_default = "1")]
                     id: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` cannot be combined with `pgdefault`",
+                "`#[db(auto_increment)]` cannot be combined with `pgdefault`",
             ),
             (
                 r#"
@@ -4424,12 +4424,12 @@ mod tests {
                     #[db(primary_key, pgtype = "bigint")]
                     #[db(sqlite_type = "integer")]
                     id: i64,
-                    #[db(pgtype = "bigint", generated(postgres = "1", sqlite = "1"), pg_identity = always)]
+                    #[db(pgtype = "bigint", generated(postgres = "1", sqlite = "1"), auto_increment = always)]
                     #[db(sqlite_type = "integer")]
                     v: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` cannot be combined with `generated`",
+                "`#[db(auto_increment)]` cannot be combined with `generated`",
             ),
             (
                 r#"
@@ -4438,12 +4438,12 @@ mod tests {
                     #[db(primary_key, pgtype = "bigint")]
                     #[db(sqlite_type = "integer")]
                     id: i64,
-                    #[db(pgtype = "bigint", pg_trigger = "fill_seq", pg_identity = always)]
+                    #[db(pgtype = "bigint", pg_trigger = "fill_seq", auto_increment = always)]
                     #[db(sqlite_type = "integer")]
                     seq: i64,
                 }
                 "#,
-                "`#[db(pg_trigger)]` cannot be combined with `pg_identity`",
+                "`#[db(pg_trigger)]` cannot be combined with `auto_increment`",
             ),
             (
                 r#"
@@ -4452,23 +4452,23 @@ mod tests {
                     #[db(primary_key, pgtype = "bigint")]
                     #[db(sqlite_type = "integer")]
                     id: i64,
-                    #[db(version, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(version, pgtype = "bigint", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     version: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` can only be combined with `primary_key`",
+                "`#[db(auto_increment)]` can only be combined with `primary_key`",
             ),
             (
                 r#"
                 #[db(table = "t")]
                 struct T {
-                    #[db(primary_key, write_guard, pgtype = "bigint", pg_identity = by_default)]
+                    #[db(primary_key, write_guard, pgtype = "bigint", auto_increment = by_default)]
                     #[db(sqlite_type = "integer")]
                     id: i64,
                 }
                 "#,
-                "`#[db(pg_identity)]` can only be combined with `primary_key`",
+                "`#[db(auto_increment)]` can only be combined with `primary_key`",
             ),
         ] {
             let message = error(snippet);

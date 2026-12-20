@@ -5,7 +5,10 @@ use chrono::NaiveDate;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use sqlx::Row;
 use sqlx::postgres::PgArguments;
+use sqlx::postgres::PgHasArrayType;
+use sqlx::postgres::PgRow;
 use sqlx::postgres::Postgres;
 use uuid::Uuid;
 
@@ -15,6 +18,140 @@ where
 {
     use sqlx::Arguments as _;
     args.add(value).map_err(sqlx::Error::Encode)
+}
+
+pub(crate) trait PgValue: Sized {
+    fn bind_pg(&self, args: &mut PgArguments) -> sqlx::Result<()>;
+
+    fn bind_pg_null(args: &mut PgArguments) -> sqlx::Result<()>;
+
+    fn decode_pg(row: &PgRow, col: &str) -> sqlx::Result<Self>;
+
+    fn bind_pg_list_refs<'a>(
+        values: impl Iterator<Item = &'a Self>,
+        args: &mut PgArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a;
+}
+
+pub trait PgArrayElement: Sized {
+    fn bind_pg_vec(values: &[Self], args: &mut PgArguments) -> sqlx::Result<()>;
+
+    fn bind_pg_vec_null(args: &mut PgArguments) -> sqlx::Result<()>;
+
+    fn decode_pg_vec(row: &PgRow, col: &str) -> sqlx::Result<Vec<Self>>;
+}
+
+macro_rules! impl_pg_scalar {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl PgValue for $ty {
+                fn bind_pg(&self, args: &mut PgArguments) -> sqlx::Result<()> {
+                    pg_add(args, self.clone())
+                }
+
+                fn bind_pg_null(args: &mut PgArguments) -> sqlx::Result<()> {
+                    pg_add(args, Option::<Self>::None)
+                }
+
+                fn decode_pg(row: &PgRow, col: &str) -> sqlx::Result<Self> {
+                    row.try_get(col)
+                }
+
+                fn bind_pg_list_refs<'a>(
+                    values: impl Iterator<Item = &'a Self>,
+                    args: &mut PgArguments,
+                ) -> sqlx::Result<()>
+                where
+                    Self: 'a,
+                {
+                    let list: Vec<&'a Self> = values.collect();
+                    pg_add(args, list)
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_pg_array_element {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl PgArrayElement for $ty
+            where
+                $ty: Clone + Sync + sqlx::Type<Postgres> + PgHasArrayType,
+            {
+                fn bind_pg_vec(values: &[Self], args: &mut PgArguments) -> sqlx::Result<()> {
+                    pg_add(args, values.to_vec())
+                }
+
+                fn bind_pg_vec_null(args: &mut PgArguments) -> sqlx::Result<()> {
+                    pg_add(args, Option::<Vec<Self>>::None)
+                }
+
+                fn decode_pg_vec(row: &PgRow, col: &str) -> sqlx::Result<Vec<Self>> {
+                    row.try_get(col)
+                }
+            }
+        )*
+    };
+}
+
+impl_pg_scalar!(
+    String,
+    bool,
+    i16,
+    i32,
+    i64,
+    f32,
+    f64,
+    Uuid,
+    Decimal,
+    DateTime<Utc>,
+    NaiveDate,
+    serde_json::Value,
+    Vec<u8>
+);
+
+impl_pg_array_element!(
+    String,
+    bool,
+    i16,
+    i32,
+    i64,
+    f32,
+    f64,
+    Uuid,
+    Decimal,
+    DateTime<Utc>,
+    NaiveDate,
+    serde_json::Value
+);
+
+impl<E: ArrayElement> PgValue for Vec<E> {
+    fn bind_pg(&self, args: &mut PgArguments) -> sqlx::Result<()> {
+        E::bind_pg_vec(self, args)
+    }
+
+    fn bind_pg_null(args: &mut PgArguments) -> sqlx::Result<()> {
+        E::bind_pg_vec_null(args)
+    }
+
+    fn decode_pg(row: &PgRow, col: &str) -> sqlx::Result<Self> {
+        E::decode_pg_vec(row, col)
+    }
+
+    fn bind_pg_list_refs<'a>(
+        _values: impl Iterator<Item = &'a Self>,
+        _args: &mut PgArguments,
+    ) -> sqlx::Result<()>
+    where
+        Self: 'a,
+    {
+        Err(sqlx::Error::Protocol(
+            "nested array list binding is not supported".into(),
+        ))
+    }
 }
 
 /// Encodes a slice of serializable elements as a PostgreSQL array literal string.

@@ -153,7 +153,7 @@ fn every_model_has_an_insert_fixture() {
 
 async fn check_models_and_schema(db: impl Db) {
     SCHEMA.apply(&db).await.unwrap();
-    let problems = SCHEMA.check_db(&db).await.unwrap();
+    let problems = SCHEMA.check(&db).await.unwrap();
     assert!(
         problems.is_empty(),
         "model/schema mismatch:\n{}",

@@ -348,8 +348,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     _ => ::core::result::Result::Ok(false),
                 }
             }
+        }
 
-            ::appframe::__appframe_postgres! {
+        ::appframe::__appframe_postgres! {
+            #[automatically_derived]
+            impl ::appframe::db::postgres::PgDeleteKey for #delete_ident {
                 #[allow(unused_variables)]
                 fn bind_identity_column(
                     entries: &[Self],

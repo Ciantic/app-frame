@@ -7,6 +7,11 @@ use crate::db::TableMeta;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+/// Checks a live SQLite pool or transaction handle against `models`.
+pub(crate) async fn check_db(db: &SqliteDb, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
+    check_live_schema_against_models(db, models).await
+}
+
 /// Compares `models` against a live SQLite database using `sqlite_master` and `PRAGMA`s.
 pub async fn check_live_schema_against_models(
     db: &SqliteDb,

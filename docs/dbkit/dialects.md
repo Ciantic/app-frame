@@ -52,7 +52,7 @@ db_model! {
   See [invoice rows](../../examples/invoice-service/src/db/models/invoice_row.rs).
 - Handwritten schemas use `SchemaSource::Handwritten(DialectSql { postgres:
   include_str!("postgres.sql"), sqlite: include_str!("sqlite.sql") })`.
-  Use `SCHEMA.apply(&db)` and `SCHEMA.check_db(&db)` for the connected backend.
+  Use `SCHEMA.apply(&db)` and `SCHEMA.check(&db)` for the connected backend.
 
 ## Execution
 

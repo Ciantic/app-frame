@@ -63,7 +63,7 @@ pub fn derive_db_patch(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Generates `<Model>Merge` and `Model::merge` for PostgreSQL `MERGE` upserts.
+/// Generates `<Model>Merge` and `Model::merge` for atomic full-record upserts.
 #[proc_macro_derive(DbMerge, attributes(db))]
 pub fn derive_db_merge(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

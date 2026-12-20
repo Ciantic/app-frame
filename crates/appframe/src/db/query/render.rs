@@ -1,4 +1,4 @@
-//! Rendering a [`RawQuery`] to SQL and bound parameters for PostgreSQL or SQLite.
+//! Shared query rendering types, validation helpers, and dialect dispatch.
 
 use crate::db::Dialect;
 use crate::db::ErasedColumn;
@@ -8,12 +8,10 @@ use crate::db::codec::DbArguments;
 use crate::db::codec::ValueKind;
 use crate::db::query::Bind;
 use crate::db::query::BindList;
-use crate::db::query::Combinator;
 use crate::db::query::Error;
 use crate::db::query::Operand;
 use crate::db::query::OrderDirection;
 use crate::db::query::QueryLimits;
-use crate::db::query::RawFilter;
 use crate::db::query::RawLeaf;
 use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
@@ -23,7 +21,7 @@ use std::sync::Arc;
 
 /// Wraps a [`BindList`] so `Rendered.values` keeps a uniform `Vec<Arc<dyn Bind>>` slice.
 #[derive(Debug)]
-struct ListBind(Arc<dyn BindList>);
+pub(crate) struct ListBind(pub(crate) Arc<dyn BindList>);
 
 impl Bind for ListBind {
     fn bind(&self, arguments: &mut DbArguments) -> Result<(), sqlx::Error> {
@@ -74,14 +72,14 @@ impl Rendered {
 
 /// How many values an operator binds, and in what shape.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Arity {
+pub(crate) enum Arity {
     One,
     List,
     Two,
     None,
 }
 
-fn arity(operator: FilterOperator) -> Arity {
+pub(crate) fn arity(operator: FilterOperator) -> Arity {
     match operator {
         FilterOperator::Any
         | FilterOperator::NotAny
@@ -96,7 +94,7 @@ fn arity(operator: FilterOperator) -> Arity {
 }
 
 /// The operators that compare against an array column.
-fn needs_array_column(operator: FilterOperator) -> bool {
+pub(crate) fn needs_array_column(operator: FilterOperator) -> bool {
     matches!(
         operator,
         FilterOperator::Overlaps
@@ -107,7 +105,7 @@ fn needs_array_column(operator: FilterOperator) -> bool {
 }
 
 /// The operators that require a text column.
-fn needs_text_column(operator: FilterOperator) -> bool {
+pub(crate) fn needs_text_column(operator: FilterOperator) -> bool {
     matches!(
         operator,
         FilterOperator::Like
@@ -148,72 +146,32 @@ pub(crate) fn render_select(
     apply_default_limit: bool,
     dialect: Dialect,
 ) -> Result<Rendered, Error> {
-    let mut renderer = Renderer::new(limits, dialect);
-
-    renderer.sql.push_str("SELECT ");
-    push_select_list(
-        &mut renderer.sql,
-        columns,
-        raw.select.as_deref(),
-        extra_select,
-    )?;
-
-    renderer.sql.push_str(" FROM ");
-    push_source(meta, dialect, &mut renderer.sql)?;
-
-    if !raw.filters.is_empty() {
-        renderer.sql.push_str(" WHERE ");
-        renderer.level(columns, &raw.filters, Combinator::And, 0)?;
-    }
-
-    push_order_by(
-        meta,
-        columns,
-        &raw.order,
-        limits,
+    dispatch_dialect!(
         dialect,
-        &mut renderer.sql,
-    )?;
-
-    let effective_limit = if apply_default_limit {
-        Some(raw.limit.unwrap_or(limits.default_limit))
-    } else {
-        raw.limit
-    };
-
-    if let Some(limit) = effective_limit {
-        if limit == 0 || limit > limits.max_limit {
-            return Err(Error::Limit);
-        }
-
-        renderer.sql.push_str(" LIMIT ");
-        renderer.push(Arc::new(i64::from(limit)))?;
-    }
-
-    if let Some(offset) = raw.offset.filter(|offset| *offset != 0) {
-        renderer.sql.push_str(" OFFSET ");
-        renderer.push(Arc::new(i64::from(offset)))?;
-    }
-
-    Ok(Rendered {
-        sql: renderer.sql,
-        arguments: renderer.arguments,
-        values: renderer.values,
-    })
+        render::render_select(
+            meta,
+            columns,
+            raw,
+            limits,
+            extra_select,
+            apply_default_limit
+        )
+    )
 }
 
-pub(crate) fn push_select_list(
-    sql: &mut String,
+/// Resolves and deduplicates requested and extra select columns, returning `None` for `SELECT *`.
+pub(crate) fn resolve_select_columns<'a>(
     columns: &[&'static dyn ErasedColumn],
     select: Option<&[String]>,
-    extra_select: &[&str],
-) -> Result<(), Error> {
+    extra_select: &[&'a str],
+) -> Result<Option<Vec<&'a str>>, Error> {
     match select {
         Some(requested) => {
             if requested.is_empty() {
                 return Err(Error::EmptySelection);
             }
-            let mut resolved: Vec<&str> = Vec::with_capacity(requested.len() + extra_select.len());
+            let mut resolved: Vec<&'a str> =
+                Vec::with_capacity(requested.len() + extra_select.len());
             for name in requested {
                 let Some(col) = find_col(columns, name) else {
                     return Err(Error::UnknownColumn {
@@ -230,40 +188,28 @@ pub(crate) fn push_select_list(
                     resolved.push(extra);
                 }
             }
-            for (index, name) in resolved.iter().enumerate() {
-                if index > 0 {
-                    sql.push_str(", ");
-                }
-                push_identifier(sql, name);
-            }
+            Ok(Some(resolved))
         }
-        None if extra_select.is_empty() => sql.push('*'),
+        None if extra_select.is_empty() => Ok(None),
         None => {
-            let mut resolved: Vec<&str> = columns.iter().map(|c| c.name()).collect();
+            let mut resolved: Vec<&'a str> = columns.iter().map(|c| c.name()).collect();
             for &extra in extra_select {
                 if !resolved.contains(&extra) {
                     resolved.push(extra);
                 }
             }
-            for (index, name) in resolved.iter().enumerate() {
-                if index > 0 {
-                    sql.push_str(", ");
-                }
-                push_identifier(sql, name);
-            }
+            Ok(Some(resolved))
         }
     }
-    Ok(())
 }
 
-pub(crate) fn push_order_by(
+/// Validates requested `ORDER BY` terms and appends missing tiebreaker columns.
+pub(crate) fn resolve_order_terms(
     meta: Meta,
     columns: &[&'static dyn ErasedColumn],
     order: &[RawOrderTerm],
     limits: &QueryLimits,
-    dialect: Dialect,
-    sql: &mut String,
-) -> Result<(), Error> {
+) -> Result<Vec<RawOrderTerm>, Error> {
     if order.len() > limits.max_order_terms {
         return Err(Error::OrderTerms { len: order.len() });
     }
@@ -291,23 +237,76 @@ pub(crate) fn push_order_by(
         }
     }
 
-    if resolved.is_empty() {
-        return Ok(());
+    Ok(resolved)
+}
+
+/// Rejects an undeclared operator, one unfit for the column type, or an operand of the wrong arity.
+pub(crate) fn validate_leaf(
+    col: &'static dyn ErasedColumn,
+    leaf: &RawLeaf,
+    limits: &QueryLimits,
+) -> Result<(), Error> {
+    let operator = leaf.operator;
+    let column = col.name();
+
+    if !operator.is_nullary() && !col.query_ops().contains(&operator) {
+        return Err(Error::OperatorNotAllowed {
+            column,
+            operator,
+            allowed: col.query_ops(),
+        });
     }
 
-    sql.push_str(" ORDER BY ");
-    for (index, term) in resolved.iter().enumerate() {
-        if index > 0 {
-            sql.push_str(", ");
+    let kind = col.value_kind();
+
+    if needs_array_column(operator) && !kind.is_array() {
+        return Err(Error::ArrayRequired { column, operator });
+    }
+
+    if needs_text_column(operator) && !kind.is_text() {
+        return Err(Error::TextRequired { column, operator });
+    }
+
+    if matches!(
+        operator,
+        FilterOperator::Contains | FilterOperator::NotContains
+    ) && !kind.is_array()
+        && !kind.is_text()
+    {
+        return Err(Error::ArrayRequired { column, operator });
+    }
+
+    if matches!(operator, FilterOperator::Any | FilterOperator::NotAny) && kind.is_array() {
+        return Err(Error::ArrayAny { column });
+    }
+
+    match (arity(operator), &leaf.operand) {
+        (Arity::One, Operand::One(_)) | (Arity::None, Operand::None) => Ok(()),
+        // The two spellings of "there is no value" that are not nullary.
+        (Arity::One, Operand::None) if operator == FilterOperator::Neq => Ok(()),
+        (Arity::One, Operand::None) if operator == FilterOperator::Eq => {
+            Err(Error::NullNotAllowed { column })
         }
-        let col = find_col(columns, &term.column);
-        dispatch_dialect!(
-            dialect,
-            render::push_order_term(sql, col, &term.column, term.direction)
-        );
+        (Arity::Two, Operand::Two(_, _)) => Ok(()),
+        (Arity::List, Operand::List { len: 0, .. }) => Err(Error::EmptyList { operator }),
+        (Arity::List, Operand::List { len, .. }) if *len > limits.max_list_len => {
+            Err(Error::ListTooLong {
+                operator,
+                len: *len,
+            })
+        }
+        (Arity::List, Operand::List { .. }) => Ok(()),
+        (expected, operand) => Err(Error::WrongShape {
+            operator,
+            expected: match expected {
+                Arity::One => "one value",
+                Arity::List => "a non-empty list",
+                Arity::Two => "two values",
+                Arity::None => "no value",
+            },
+            actual: operand.kind().to_owned(),
+        }),
     }
-
-    Ok(())
 }
 
 pub(crate) fn find_col(
@@ -315,254 +314,6 @@ pub(crate) fn find_col(
     name: &str,
 ) -> Option<&'static dyn ErasedColumn> {
     columns.iter().copied().find(|col| col.name() == name)
-}
-
-pub(crate) struct Renderer<'a> {
-    pub(crate) sql: String,
-    pub(crate) arguments: DbArguments,
-    pub(crate) values: Vec<Arc<dyn Bind>>,
-    pub(crate) placeholders: usize,
-    pub(crate) nodes: usize,
-    pub(crate) limits: &'a QueryLimits,
-    pub(crate) dialect: Dialect,
-}
-
-impl<'a> Renderer<'a> {
-    pub(crate) fn new(limits: &'a QueryLimits, dialect: Dialect) -> Self {
-        Self {
-            sql: String::new(),
-            arguments: DbArguments::for_dialect(dialect),
-            values: Vec::new(),
-            placeholders: 0,
-            nodes: 0,
-            limits,
-            dialect,
-        }
-    }
-
-    pub(crate) fn next_placeholder(&mut self) {
-        self.placeholders += 1;
-        dispatch_dialect!(
-            self.dialect,
-            render::push_placeholder(&mut self.sql, self.placeholders)
-        );
-    }
-
-    pub(crate) fn level(
-        &mut self,
-        columns: &[&'static dyn ErasedColumn],
-        filters: &[RawFilter],
-        combinator: Combinator,
-        depth: usize,
-    ) -> Result<(), Error> {
-        if depth > self.limits.max_filter_depth {
-            return Err(Error::Depth);
-        }
-
-        for (index, filter) in filters.iter().enumerate() {
-            if index > 0 {
-                self.sql.push_str(match combinator {
-                    Combinator::And => " AND ",
-                    Combinator::Or => " OR ",
-                });
-            }
-
-            self.filter(columns, filter, depth)?;
-        }
-
-        Ok(())
-    }
-
-    fn filter(
-        &mut self,
-        columns: &[&'static dyn ErasedColumn],
-        filter: &RawFilter,
-        depth: usize,
-    ) -> Result<(), Error> {
-        self.nodes += 1;
-        if self.nodes > self.limits.max_filter_nodes {
-            return Err(Error::Nodes);
-        }
-
-        match filter {
-            RawFilter::Leaf(leaf) => self.leaf(columns, leaf),
-            RawFilter::Group(group) => {
-                if group.filters.is_empty() {
-                    return Err(Error::EmptyGroup {
-                        combinator: group.combinator,
-                    });
-                }
-
-                self.sql.push('(');
-                self.level(columns, &group.filters, group.combinator, depth + 1)?;
-                self.sql.push(')');
-
-                Ok(())
-            }
-        }
-    }
-
-    fn leaf(&mut self, columns: &[&'static dyn ErasedColumn], leaf: &RawLeaf) -> Result<(), Error> {
-        let Some(col) = find_col(columns, &leaf.column) else {
-            return Err(Error::UnknownColumn {
-                name: leaf.column.clone(),
-                known: columns.iter().map(|c| c.name()).collect(),
-            });
-        };
-
-        let operator = leaf.operator;
-        let column = col.name();
-
-        self.check(col, leaf)?;
-
-        match (&leaf.operand, operator) {
-            (Operand::None, FilterOperator::IsNull) => {
-                self.column(column);
-                self.sql.push_str(" IS NULL");
-            }
-            (Operand::None, FilterOperator::IsNotNull) => {
-                self.column(column);
-                self.sql.push_str(" IS NOT NULL");
-            }
-            // `neq` with `null` is the short spelling of `is_not_null`.
-            (Operand::None, FilterOperator::Neq) => {
-                self.column(column);
-                self.sql.push_str(" IS NOT NULL");
-            }
-            (Operand::One(_), op)
-                if needs_text_column(op)
-                    || matches!(op, FilterOperator::Contains | FilterOperator::NotContains) =>
-            {
-                dispatch_dialect!(self.dialect, render::pattern(self, col, leaf))?;
-            }
-            (Operand::One(value), operator) => {
-                self.comparison_column(col);
-                self.sql.push(' ');
-                self.sql.push_str(symbol(operator));
-                self.sql.push(' ');
-                self.push(Arc::clone(value))?;
-            }
-            (Operand::Two(low, high), op) => {
-                self.comparison_column(col);
-                self.sql.push_str(if op == FilterOperator::NotBetween {
-                    " NOT BETWEEN "
-                } else {
-                    " BETWEEN "
-                });
-                self.push(Arc::clone(low))?;
-                self.sql.push_str(" AND ");
-                self.push(Arc::clone(high))?;
-            }
-            (Operand::List { values, .. }, op) => {
-                dispatch_dialect!(self.dialect, render::list(self, col, op, values))?
-            }
-            (operand, operator) => {
-                return Err(Error::WrongShape {
-                    operator,
-                    expected: match arity(operator) {
-                        Arity::One => "one value",
-                        Arity::List => "a non-empty list",
-                        Arity::Two => "two values",
-                        Arity::None => "no value",
-                    },
-                    actual: operand.kind().to_owned(),
-                });
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Rejects an undeclared operator, one unfit for the column type, or an operand of the wrong arity.
-    fn check(&self, col: &'static dyn ErasedColumn, leaf: &RawLeaf) -> Result<(), Error> {
-        let operator = leaf.operator;
-        let column = col.name();
-
-        if !operator.is_nullary() && !col.query_ops().contains(&operator) {
-            return Err(Error::OperatorNotAllowed {
-                column,
-                operator,
-                allowed: col.query_ops(),
-            });
-        }
-
-        let kind = col.value_kind();
-
-        if needs_array_column(operator) && !kind.is_array() {
-            return Err(Error::ArrayRequired { column, operator });
-        }
-
-        if needs_text_column(operator) && !kind.is_text() {
-            return Err(Error::TextRequired { column, operator });
-        }
-
-        if matches!(
-            operator,
-            FilterOperator::Contains | FilterOperator::NotContains
-        ) && !kind.is_array()
-            && !kind.is_text()
-        {
-            return Err(Error::ArrayRequired { column, operator });
-        }
-
-        if matches!(operator, FilterOperator::Any | FilterOperator::NotAny) && kind.is_array() {
-            return Err(Error::ArrayAny { column });
-        }
-
-        match (arity(operator), &leaf.operand) {
-            (Arity::One, Operand::One(_)) | (Arity::None, Operand::None) => Ok(()),
-            // The two spellings of "there is no value" that are not nullary.
-            (Arity::One, Operand::None) if operator == FilterOperator::Neq => Ok(()),
-            (Arity::One, Operand::None) if operator == FilterOperator::Eq => {
-                Err(Error::NullNotAllowed { column })
-            }
-            (Arity::Two, Operand::Two(_, _)) => Ok(()),
-            (Arity::List, Operand::List { len: 0, .. }) => Err(Error::EmptyList { operator }),
-            (Arity::List, Operand::List { len, .. }) if *len > self.limits.max_list_len => {
-                Err(Error::ListTooLong {
-                    operator,
-                    len: *len,
-                })
-            }
-            (Arity::List, Operand::List { .. }) => Ok(()),
-            (expected, operand) => Err(Error::WrongShape {
-                operator,
-                expected: match expected {
-                    Arity::One => "one value",
-                    Arity::List => "a non-empty list",
-                    Arity::Two => "two values",
-                    Arity::None => "no value",
-                },
-                actual: operand.kind().to_owned(),
-            }),
-        }
-    }
-
-    pub(crate) fn comparison_column(&mut self, col: &dyn ErasedColumn) {
-        dispatch_dialect!(
-            self.dialect,
-            render::push_comparison_column(&mut self.sql, col)
-        );
-    }
-
-    pub(crate) fn column(&mut self, column: &str) {
-        push_identifier(&mut self.sql, column);
-    }
-
-    pub(crate) fn push(&mut self, value: Arc<dyn Bind>) -> Result<(), Error> {
-        self.next_placeholder();
-        value.bind(&mut self.arguments)?;
-        self.values.push(value);
-
-        Ok(())
-    }
-
-    pub(crate) fn bind_list(&mut self, values: Arc<dyn BindList>) -> Result<(), Error> {
-        values.bind_list(&mut self.arguments)?;
-        self.values.push(Arc::new(ListBind(values)));
-
-        Ok(())
-    }
 }
 
 pub(crate) fn extract_text(
@@ -581,38 +332,6 @@ pub(crate) fn extract_text(
             actual: "non-string".to_owned(),
         }),
     }
-}
-
-pub(crate) fn symbol(operator: FilterOperator) -> &'static str {
-    match operator {
-        FilterOperator::Eq => "=",
-        FilterOperator::Neq => "<>",
-        FilterOperator::Gt => ">",
-        FilterOperator::Gte => ">=",
-        FilterOperator::Lt => "<",
-        FilterOperator::Lte => "<=",
-        FilterOperator::Like => "LIKE",
-        FilterOperator::ILike => "ILIKE",
-        FilterOperator::NotLike => "NOT LIKE",
-        FilterOperator::NotILike => "NOT ILIKE",
-        _ => unreachable!("only the symbolic and the pattern operators reach here"),
-    }
-}
-
-/// The row source of a query: a quoted table, or a subquery wrapped in parentheses with the alias PostgreSQL requires.
-pub(crate) fn push_source(meta: Meta, dialect: Dialect, sql: &mut String) -> Result<(), Error> {
-    match meta {
-        Meta::Table(meta) => push_identifier(sql, meta.table),
-        Meta::SubQuery(subquery) => {
-            sql.push('(');
-            sql.push_str(subquery.sql.for_dialect(dialect));
-            sql.push_str(") AS ");
-            push_identifier(sql, "subquery");
-        }
-        Meta::Fragment(_) => return Err(Error::NotATable),
-    }
-
-    Ok(())
 }
 
 /// Quotes an identifier, doubling an embedded `"`.

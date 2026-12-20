@@ -1,18 +1,15 @@
 //! PostgreSQL database handle backed by a `PgPool` or an active transaction connection.
 
 use crate::db::Dialect;
-use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
 use crate::db::pool::AnyDb;
 use crate::db::pool::BackendRef;
 use crate::db::pool::Db;
 use crate::db::pool::DbHandle;
-use crate::db::pool::HandleInner;
 use crate::db::pool::run_savepoint;
 use crate::db::pool::run_transaction;
 use crate::db::pool::sealed;
-use crate::db::postgres::schema::check_live_schema_against_models;
 use sqlx::PgPool;
 use sqlx::Postgres;
 use std::future::Future;
@@ -46,22 +43,6 @@ impl PgDb {
     /// Returns the underlying `PgPool` when not inside a transaction.
     pub fn pool(&self) -> Option<&PgPool> {
         self.handle.pool()
-    }
-
-    pub(crate) async fn check_schema(&self, models: &[TableMeta]) -> sqlx::Result<Vec<String>> {
-        match &self.handle.inner {
-            HandleInner::Pool(pool) => {
-                let mut conn = pool.acquire().await?;
-                check_live_schema_against_models(&mut conn, models).await
-            }
-            HandleInner::Tx(state) => {
-                let mut guard = state.conn.lock().await;
-                let conn = guard
-                    .as_deref_mut()
-                    .ok_or_else(|| sqlx::Error::Protocol("transaction already finished".into()))?;
-                check_live_schema_against_models(conn, models).await
-            }
-        }
     }
 }
 

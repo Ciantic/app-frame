@@ -491,7 +491,7 @@ async fn pg_pool_accessor_and_check_db_inside_transaction() {
         let schema = &schema;
         async move {
             assert!(tx.pool().is_none());
-            let problems = schema.check_db(&tx).await?;
+            let problems = schema.check(&tx).await?;
             assert!(problems.is_empty(), "{problems:?}");
             Ok::<(), sqlx::Error>(())
         }

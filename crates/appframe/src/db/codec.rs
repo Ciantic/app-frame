@@ -2,11 +2,9 @@
 
 use crate::db::Dialect;
 #[cfg(feature = "postgres")]
-use crate::db::postgres::pg_add;
+use crate::db::postgres::PgValue;
 #[cfg(feature = "sqlite")]
 use crate::db::sqlite::codec::SqliteValue;
-#[cfg(feature = "sqlite")]
-use crate::db::sqlite::codec::sqlite_add;
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;
@@ -16,11 +14,7 @@ use serde::de::DeserializeOwned;
 #[cfg(feature = "postgres")]
 use sqlx::postgres::PgArguments;
 #[cfg(feature = "postgres")]
-use sqlx::postgres::PgHasArrayType;
-#[cfg(feature = "postgres")]
 use sqlx::postgres::PgRow;
-#[cfg(feature = "postgres")]
-use sqlx::postgres::Postgres;
 #[cfg(feature = "sqlite")]
 use sqlx::sqlite::SqliteArguments;
 #[cfg(feature = "sqlite")]
@@ -327,8 +321,22 @@ pub trait DbCodec: Sized {
         Self: 'a;
 }
 
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub trait ArrayElementBackend: crate::db::postgres::PgArrayElement {}
+
+#[cfg(feature = "postgres")]
+impl<T: crate::db::postgres::PgArrayElement> ArrayElementBackend for T {}
+
+#[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
+pub trait ArrayElementBackend {}
+
+#[cfg(not(feature = "postgres"))]
+impl<T> ArrayElementBackend for T {}
+
 /// Marker trait for element types stored in `Vec<E>` array columns (excludes `u8` so `Vec<u8>` is BLOB/bytea).
-pub trait ArrayElement: DbCodec + Serialize + DeserializeOwned {}
+pub trait ArrayElement: DbCodec + ArrayElementBackend + Serialize + DeserializeOwned {}
 
 macro_rules! impl_scalar_codec {
     ($($ty:ty => $kind:ident),* $(,)?) => {
@@ -339,7 +347,7 @@ macro_rules! impl_scalar_codec {
                 fn bind_db(&self, args: &mut DbArguments) -> Result<(), sqlx::Error> {
                     match args {
                         #[cfg(feature = "postgres")]
-                        DbArguments::Pg(pg) => pg_add(pg, self.clone()),
+                        DbArguments::Pg(pg) => self.bind_pg(pg),
                         #[cfg(feature = "sqlite")]
                         DbArguments::Sqlite(sq) => self.bind_sqlite(sq),
                     }
@@ -348,18 +356,16 @@ macro_rules! impl_scalar_codec {
                 fn bind_null(args: &mut DbArguments) -> Result<(), sqlx::Error> {
                     match args {
                         #[cfg(feature = "postgres")]
-                        DbArguments::Pg(pg) => pg_add(pg, Option::<Self>::None),
+                        DbArguments::Pg(pg) => Self::bind_pg_null(pg),
                         #[cfg(feature = "sqlite")]
-                        DbArguments::Sqlite(sq) => sqlite_add(sq, Option::<String>::None),
+                        DbArguments::Sqlite(sq) => Self::bind_sqlite_null(sq),
                     }
                 }
 
                 fn decode_db(row: &DbRow, col: &str) -> Result<Self, sqlx::Error> {
-                    #[cfg(feature="postgres")]
-                    use sqlx::Row as _;
                     match row {
                         #[cfg(feature = "postgres")]
-                        DbRow::Pg(pg) => pg.try_get(col),
+                        DbRow::Pg(pg) => Self::decode_pg(pg, col),
                         #[cfg(feature = "sqlite")]
                         DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
                     }
@@ -374,17 +380,9 @@ macro_rules! impl_scalar_codec {
                 {
                     match args {
                         #[cfg(feature = "postgres")]
-                        DbArguments::Pg(pg) => {
-                            let list: Vec<&'a Self> = values.collect();
-                            pg_add(pg, list)
-                        }
+                        DbArguments::Pg(pg) => Self::bind_pg_list_refs(values, pg),
                         #[cfg(feature = "sqlite")]
-                        DbArguments::Sqlite(sq) => {
-                            for value in values {
-                                value.bind_sqlite(sq)?;
-                            }
-                            Ok(())
-                        }
+                        DbArguments::Sqlite(sq) => Self::bind_sqlite_list_refs(values, sq),
                     }
                 }
             }
@@ -455,22 +453,13 @@ impl<T: DbCodec> DbCodec for Option<T> {
     }
 }
 
-#[cfg(feature = "postgres")]
-impl<E> DbCodec for Vec<E>
-where
-    E: ArrayElement
-        + Clone
-        + Sync
-        + sqlx::Type<Postgres>
-        + PgHasArrayType
-        + for<'q> sqlx::Encode<'q, Postgres>
-        + for<'r> sqlx::Decode<'r, Postgres>,
-{
+impl<E: ArrayElement> DbCodec for Vec<E> {
     const VALUE_KIND: ValueKind = ValueKind::Array(E::VALUE_KIND.element());
 
     fn bind_db(&self, args: &mut DbArguments) -> Result<(), sqlx::Error> {
         match args {
-            DbArguments::Pg(pg) => pg_add(pg, self.clone()),
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(pg) => self.bind_pg(pg),
             #[cfg(feature = "sqlite")]
             DbArguments::Sqlite(sq) => self.bind_sqlite(sq),
         }
@@ -478,68 +467,34 @@ where
 
     fn bind_null(args: &mut DbArguments) -> Result<(), sqlx::Error> {
         match args {
-            DbArguments::Pg(pg) => pg_add(pg, Option::<Self>::None),
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(pg) => Self::bind_pg_null(pg),
             #[cfg(feature = "sqlite")]
-            DbArguments::Sqlite(sq) => sqlite_add(sq, Option::<String>::None),
+            DbArguments::Sqlite(sq) => Self::bind_sqlite_null(sq),
         }
     }
 
     fn decode_db(row: &DbRow, col: &str) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
         match row {
-            DbRow::Pg(pg) => pg.try_get(col),
+            #[cfg(feature = "postgres")]
+            DbRow::Pg(pg) => Self::decode_pg(pg, col),
             #[cfg(feature = "sqlite")]
             DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
         }
     }
 
     fn bind_list_refs<'a>(
-        _values: impl Iterator<Item = &'a Self>,
-        _args: &mut DbArguments,
+        values: impl Iterator<Item = &'a Self>,
+        args: &mut DbArguments,
     ) -> Result<(), sqlx::Error>
     where
         Self: 'a,
     {
-        Err(sqlx::Error::Protocol(
-            "nested array list binding is not supported".into(),
-        ))
-    }
-}
-
-#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-impl<E> DbCodec for Vec<E>
-where
-    E: ArrayElement,
-{
-    const VALUE_KIND: ValueKind = ValueKind::Array(E::VALUE_KIND.element());
-
-    fn bind_db(&self, args: &mut DbArguments) -> Result<(), sqlx::Error> {
         match args {
-            DbArguments::Sqlite(sq) => self.bind_sqlite(sq),
+            #[cfg(feature = "postgres")]
+            DbArguments::Pg(pg) => Self::bind_pg_list_refs(values, pg),
+            #[cfg(feature = "sqlite")]
+            DbArguments::Sqlite(sq) => Self::bind_sqlite_list_refs(values, sq),
         }
-    }
-
-    fn bind_null(args: &mut DbArguments) -> Result<(), sqlx::Error> {
-        match args {
-            DbArguments::Sqlite(sq) => sqlite_add(sq, Option::<String>::None),
-        }
-    }
-
-    fn decode_db(row: &DbRow, col: &str) -> Result<Self, sqlx::Error> {
-        match row {
-            DbRow::Sqlite(sq) => Self::decode_sqlite(sq, col),
-        }
-    }
-
-    fn bind_list_refs<'a>(
-        _values: impl Iterator<Item = &'a Self>,
-        _args: &mut DbArguments,
-    ) -> Result<(), sqlx::Error>
-    where
-        Self: 'a,
-    {
-        Err(sqlx::Error::Protocol(
-            "nested array list binding is not supported".into(),
-        ))
     }
 }

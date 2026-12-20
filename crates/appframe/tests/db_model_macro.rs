@@ -415,8 +415,8 @@ fn subquery_metadata_works() {
 db_model! {
     pub table MeasurementPoint("measurement_point") {
         columns: {
-            id: i64 as postgres("bigint") and sqlite("integer") = identity(by_default),
-            seq: i64 as postgres("bigint") and sqlite("integer") = identity(always),
+            id: i64 as postgres("bigint") and sqlite("integer") = auto_increment(by_default),
+            seq: i64 as postgres("bigint") and sqlite("integer") = auto_increment(always),
             point_type: String as postgres("text") and sqlite("text"),
             unit: Option<String> as postgres("text") and sqlite("text"),
         }
@@ -426,7 +426,7 @@ db_model! {
 
     pub table AlwaysPoint("always_point") {
         columns: {
-            id: i64 as postgres("bigint") and sqlite("integer") = identity(always),
+            id: i64 as postgres("bigint") and sqlite("integer") = auto_increment(always),
             point_type: String as postgres("text") and sqlite("text"),
         }
 
@@ -440,11 +440,14 @@ fn identity_columns_in_db_model_macro_work() {
         panic!("expected table meta");
     };
     assert_eq!(
-        mp.columns[0].identity,
-        Some(appframe::db::Identity::ByDefault)
+        mp.columns[0].auto_increment,
+        Some(appframe::db::AutoIncrement::ByDefault)
     );
-    assert_eq!(mp.columns[1].identity, Some(appframe::db::Identity::Always));
-    assert_eq!(mp.columns[2].identity, None);
+    assert_eq!(
+        mp.columns[1].auto_increment,
+        Some(appframe::db::AutoIncrement::Always)
+    );
+    assert_eq!(mp.columns[2].auto_increment, None);
 
     let default_insert = MeasurementPointInsert::new("temp");
     assert_eq!(default_insert.id, None);

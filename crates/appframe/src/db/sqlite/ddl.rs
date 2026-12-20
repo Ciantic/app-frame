@@ -74,7 +74,7 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
             .iter()
             .find(|c| c.name == pk_name)
             .and_then(|c| {
-                if c.identity.is_some() && c.sql_type.sqlite.eq_ignore_ascii_case("integer") {
+                if c.auto_increment.is_some() && c.sql_type.sqlite.eq_ignore_ascii_case("integer") {
                     Some(pk_name)
                 } else {
                     None
@@ -85,9 +85,9 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
     };
 
     for column in meta.columns {
-        if column.identity.is_some() && single_int_identity_pk != Some(column.name) {
+        if column.auto_increment.is_some() && single_int_identity_pk != Some(column.name) {
             problems.push(format!(
-                "{}: column \"{}\" uses `pg_identity`, which SQLite only supports on a \
+                "{}: column \"{}\" uses `auto_increment`, which SQLite only supports on a \
                  single-column integer primary key",
                 meta.table, column.name
             ));

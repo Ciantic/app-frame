@@ -541,12 +541,12 @@ struct IdentityItem {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
     #[db(sqlite_type = "integer")]
-    #[db(pg_identity = by_default)]
+    #[db(auto_increment = by_default)]
     id: i64,
 
     #[db(pgtype = "int4")]
     #[db(sqlite_type = "integer")]
-    #[db(pg_identity = always)]
+    #[db(auto_increment = always)]
     seq: i32,
 }
 

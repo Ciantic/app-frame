@@ -7,9 +7,8 @@ use pgtest_server::PgtestServer;
 async fn models_and_schema_share_columns() {
     let db = appframe::db::PgDb::from(PgtestServer::start().await.database().await);
     SCHEMA.apply(&db).await.unwrap();
-    let mut connection = db.pool().unwrap().acquire().await.unwrap();
 
-    let problems = SCHEMA.check(&mut connection).await.unwrap();
+    let problems = SCHEMA.check(&db).await.unwrap();
 
     assert!(
         problems.is_empty(),
@@ -24,7 +23,7 @@ async fn sqlite_models_and_schema_share_columns() {
     let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
     SCHEMA.apply(&db).await.unwrap();
 
-    let problems = SCHEMA.check_db(&db).await.unwrap();
+    let problems = SCHEMA.check(&db).await.unwrap();
 
     assert!(
         problems.is_empty(),

@@ -221,7 +221,6 @@ where
                 MergeStep::UpdateOrInsert { update, insert } => {
                     (update, MergeAction::Updated, Some(insert))
                 }
-                #[cfg(feature = "postgres")]
                 MergeStep::Merge(_) => unreachable!(),
             };
             let mut row = tx

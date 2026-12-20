@@ -34,7 +34,7 @@ impl MergeAction {
             "INSERT" => Ok(MergeAction::Inserted),
             "UPDATE" => Ok(MergeAction::Updated),
             other => Err(MergeError::SqlError(format!(
-                "unexpected PostgreSQL merge_action() value `{other}`"
+                "unexpected merge action value `{other}`"
             ))),
         }
     }
@@ -73,8 +73,22 @@ pub struct MergeColumnSpec {
     pub default_sql: Option<DialectSql>,
 }
 
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub trait MergeBackend: crate::db::postgres::PgMergeRow {}
+
+#[cfg(feature = "postgres")]
+impl<T: crate::db::postgres::PgMergeRow> MergeBackend for T {}
+
+#[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
+pub trait MergeBackend {}
+
+#[cfg(not(feature = "postgres"))]
+impl<T> MergeBackend for T {}
+
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
-pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
+pub trait MergeRow: crate::db::WriteGuardRow + MergeBackend + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
     type Result: Serialize + FromDbRow + Send + Unpin;
@@ -130,45 +144,6 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
         args: &mut DbArguments,
         values: &mut Vec<serde_json::Value>,
     ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_identity_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_pk_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_write_guard_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_version_column(
-        entries: &[Self],
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
-
-    #[cfg(feature = "postgres")]
-    fn bind_merge_column(
-        entries: &[Self],
-        col_idx: usize,
-        args: &mut DbArguments,
-        values: &mut Vec<serde_json::Value>,
-    ) -> Result<(), sqlx::Error>;
 }
 
 /// A batch of full-record upserts executed atomically.
@@ -188,13 +163,9 @@ pub struct RenderedMerge {
 
 #[derive(Debug)]
 pub enum MergeStep {
-    #[cfg(feature = "postgres")]
     Merge(RenderedMerge),
-    #[cfg(feature = "sqlite")]
     Insert(RenderedMerge),
-    #[cfg(feature = "sqlite")]
     Update(RenderedMerge),
-    #[cfg(feature = "sqlite")]
     UpdateOrInsert {
         update: RenderedMerge,
         insert: RenderedMerge,
@@ -252,11 +223,7 @@ impl<P: MergeRow> MergeQuery<P> {
             ));
         }
         match steps.remove(0) {
-            #[cfg(feature = "postgres")]
-            MergeStep::Merge(stmt) => Ok(stmt),
-            #[cfg(feature = "sqlite")]
-            MergeStep::Insert(stmt) | MergeStep::Update(stmt) => Ok(stmt),
-            #[cfg(feature = "sqlite")]
+            MergeStep::Merge(stmt) | MergeStep::Insert(stmt) | MergeStep::Update(stmt) => Ok(stmt),
             MergeStep::UpdateOrInsert { .. } => Err(MergeError::SqlError(
                 "conditional merge needs plan_for".into(),
             )),

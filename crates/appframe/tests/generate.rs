@@ -213,12 +213,12 @@ struct IdentityItem {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
     #[db(sqlite_type = "integer")]
-    #[db(pg_identity = by_default)]
+    #[db(auto_increment = by_default)]
     id: i64,
 
     #[db(pgtype = "int4")]
     #[db(sqlite_type = "integer")]
-    #[db(pg_identity = always)]
+    #[db(auto_increment = always)]
     seq: i32,
 }
 
@@ -252,7 +252,7 @@ struct SqliteIdentityPk {
     #[db(primary_key)]
     #[db(pgtype = "bigint")]
     #[db(sqlite_type = "integer")]
-    #[db(pg_identity = by_default)]
+    #[db(auto_increment = by_default)]
     id: i64,
 
     #[db(pgtype = "text")]
@@ -268,7 +268,7 @@ fn generates_sqlite_ddl_for_keys_virtual_and_identity() {
         appframe::db::ddl::generate_for(appframe::db::Dialect::Sqlite, &bad_models, &bad_models)
             .unwrap_err();
     assert!(
-        bad_err.iter().any(|p| p.contains("pg_identity")),
+        bad_err.iter().any(|p| p.contains("auto_increment")),
         "{bad_err:?}"
     );
 

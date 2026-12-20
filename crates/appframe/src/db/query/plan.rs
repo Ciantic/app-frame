@@ -13,7 +13,6 @@ use crate::db::codec::DbRow;
 use crate::db::codec::FromDbRow;
 use crate::db::codec::ValueKind;
 use crate::db::query::Bind;
-use crate::db::query::Combinator;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
 use crate::db::query::Query;
@@ -22,12 +21,7 @@ use crate::db::query::QueryLimits;
 use crate::db::query::RawInclude;
 use crate::db::query::RawQuery;
 use crate::db::query::graph::source_name_of;
-use crate::db::query::render::Renderer;
 use crate::db::query::render::find_col;
-use crate::db::query::render::push_identifier;
-use crate::db::query::render::push_order_by;
-use crate::db::query::render::push_select_list;
-use crate::db::query::render::push_source;
 use crate::db::query::render::render_model;
 use crate::db::query::value::extract_join_key;
 use indexmap::IndexMap;
@@ -44,7 +38,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct PlannedChildSql {
     pub sql: String,
     pub params: Vec<Option<Arc<dyn Bind>>>,
-    dialect: Dialect,
+    pub(crate) dialect: Dialect,
     pub(crate) join_col_names: Vec<&'static str>,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) join_col_kinds: Vec<ValueKind>,
@@ -194,148 +188,18 @@ pub fn render_child_batch_plan(
     limits: &QueryLimits,
     dialect: Dialect,
 ) -> Result<PlannedChildSql, Error> {
-    let (_, target_join_cols) = local_and_target_cols;
-    if target_join_cols.is_empty() {
-        return Err(Error::InvalidRelation {
-            relation: "include".to_owned(),
-            reason: "include relation has no join columns".to_owned(),
-        });
-    }
-
-    let mut all_extra: Vec<&str> = target_join_cols.to_vec();
-    for &extra in extra_select {
-        if !all_extra.contains(&extra) {
-            all_extra.push(extra);
-        }
-    }
-
-    let mut select_sql = String::new();
-    push_select_list(
-        &mut select_sql,
-        columns,
-        child_query.select.as_deref(),
-        &all_extra,
-    )?;
-
-    let (parent_pred, join_col_names, join_col_kinds) =
-        render_parent_key_predicate(columns, target_join_cols, dialect)?;
-    let key_count = join_col_kinds.len();
-
-    let mut renderer = Renderer::new(limits, dialect);
-    renderer.placeholders = key_count;
-
-    let mut where_sql = format!(" WHERE {parent_pred}");
-    if !child_query.filters.is_empty() {
-        let mut filter_renderer = Renderer::new(limits, dialect);
-        filter_renderer.placeholders = key_count;
-        filter_renderer.level(columns, &child_query.filters, Combinator::And, 0)?;
-        where_sql.push_str(" AND ");
-        where_sql.push_str(&filter_renderer.sql);
-        renderer.placeholders = filter_renderer.placeholders;
-        renderer.values = filter_renderer.values;
-    }
-
-    let mut source_sql = String::new();
-    push_source(meta, dialect, &mut source_sql)?;
-
-    let sql = if !is_many {
-        format!("SELECT {select_sql} FROM {source_sql}{where_sql}")
-    } else {
-        let mut order_sql = String::new();
-        push_order_by(
+    dispatch_dialect!(
+        dialect,
+        plan::render_child_batch_plan(
             meta,
             columns,
-            &child_query.order,
+            local_and_target_cols,
+            child_query,
+            is_many,
+            extra_select,
             limits,
-            dialect,
-            &mut order_sql,
-        )?;
-        let has_paging = child_query.limit.is_some() || child_query.offset.is_some();
-        if !has_paging {
-            format!("SELECT {select_sql} FROM {source_sql}{where_sql}{order_sql}")
-        } else {
-            let eff_limit = child_query.limit.unwrap_or(limits.default_limit);
-            if eff_limit == 0 || eff_limit > limits.max_limit {
-                return Err(Error::Limit);
-            }
-            let eff_offset = child_query.offset.unwrap_or(0);
-            let mut partition_cols = String::new();
-            for (idx, col) in target_join_cols.iter().enumerate() {
-                if idx > 0 {
-                    partition_cols.push_str(", ");
-                }
-                push_identifier(&mut partition_cols, col);
-            }
-            let over_order = if order_sql.is_empty() {
-                format!("ORDER BY {partition_cols}")
-            } else {
-                order_sql.trim().to_owned()
-            };
-
-            renderer.placeholders += 1;
-            let mut ph_off = String::new();
-            dispatch_dialect!(
-                dialect,
-                render::push_placeholder(&mut ph_off, renderer.placeholders)
-            );
-            renderer.values.push(Arc::new(i64::from(eff_offset)));
-
-            renderer.placeholders += 1;
-            let mut ph_end = String::new();
-            dispatch_dialect!(
-                dialect,
-                render::push_placeholder(&mut ph_end, renderer.placeholders)
-            );
-            renderer
-                .values
-                .push(Arc::new(i64::from(eff_offset + eff_limit)));
-
-            let inner_sql = format!(
-                "SELECT {select_sql}, ROW_NUMBER() OVER (PARTITION BY {partition_cols} \
-                 {over_order}) AS \"__dbkit_rn\" FROM {source_sql}{where_sql}"
-            );
-            format!(
-                "SELECT {select_sql} FROM ({inner_sql}) AS \"__dbkit_sub\" WHERE \"__dbkit_rn\" > \
-                 {ph_off} AND \"__dbkit_rn\" <= {ph_end} ORDER BY \"__dbkit_rn\""
-            )
-        }
-    };
-
-    let mut params: Vec<Option<Arc<dyn Bind>>> = vec![None; key_count];
-    params.extend(renderer.values.into_iter().map(Some));
-
-    Ok(PlannedChildSql {
-        sql,
-        params,
-        dialect,
-        join_col_names,
-        join_col_kinds,
-    })
-}
-
-fn render_parent_key_predicate(
-    columns: &[&'static dyn ErasedColumn],
-    target_join_cols: &[&str],
-    dialect: Dialect,
-) -> Result<(String, Vec<&'static str>, Vec<ValueKind>), Error> {
-    let mut join_cols = Vec::with_capacity(target_join_cols.len());
-    let mut col_names = Vec::with_capacity(target_join_cols.len());
-    let mut col_kinds = Vec::with_capacity(target_join_cols.len());
-
-    for &target_col in target_join_cols {
-        let Some(col) = find_col(columns, target_col) else {
-            return Err(Error::UnknownColumn {
-                name: target_col.to_owned(),
-                known: columns.iter().map(|c| c.name()).collect(),
-            });
-        };
-        join_cols.push(col);
-        col_names.push(col.name());
-        col_kinds.push(col.value_kind());
-    }
-
-    let pred = dispatch_dialect!(dialect, plan::parent_key_predicate(&join_cols));
-    Ok((pred, col_names, col_kinds))
+        )
+    )
 }
 
 /// Extracts join key tuples from `rows` for `join_cols` using column metadata `columns`.

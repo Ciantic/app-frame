@@ -1,4 +1,4 @@
-//! Derive of `<Model>Merge`, `Model::to_merge`, and `MergeRow` for PostgreSQL `MERGE` upserts.
+//! Derive of `<Model>Merge`, `Model::to_merge`, and `MergeRow` for atomic full-record upserts.
 
 use super::annotations;
 use super::annotations::Column;
@@ -27,7 +27,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
 
     let merge = format_ident!("{name}Merge");
-    let doc = format!("Full-record upsert input of [`{name}`] for PostgreSQL `MERGE`.");
+    let doc = format!("Full-record upsert input of [`{name}`].");
     let generics = &input.generics;
 
     let mut definitions = Vec::new();
@@ -44,7 +44,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
-        let (field_name, ty, nullable, sql_type, default_sql, generated, identity, triggers) =
+        let (field_name, ty, nullable, sql_type, default_sql, generated, auto_increment, triggers) =
             match column {
                 Column::Scalar {
                     name,
@@ -53,7 +53,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     sql_type,
                     default_sql,
                     generated,
-                    identity,
+                    auto_increment,
                     triggers,
                     ..
                 } => (
@@ -63,7 +63,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     sql_type,
                     default_sql,
                     generated,
-                    identity,
+                    auto_increment,
                     triggers,
                 ),
                 Column::Flattened { name, ty } => {
@@ -106,7 +106,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         if col_idx < offset + count {
                             let sub: ::std::vec::Vec<#nested> =
                                 entries.iter().map(|e| e.#name.clone()).collect();
-                            return <#nested as ::appframe::db::MergeRow>::bind_merge_column(
+                            return <#nested as ::appframe::db::postgres::PgMergeRow>::bind_merge_column(
                                 &sub,
                                 col_idx - offset,
                                 args,
@@ -166,7 +166,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
 
-        if matches!(identity, Some(annotations::Identity::Always)) {
+        if matches!(auto_increment, Some(annotations::AutoIncrement::Always)) {
             continue;
         }
 
@@ -590,14 +590,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
 
-                #[doc = "A transaction that upserts the given rows via PostgreSQL `MERGE`."]
+                #[doc = "A transaction that upserts the given rows."]
                 pub fn merge(
                     entries: impl ::core::iter::IntoIterator<Item = #merge #type_generics>,
                 ) -> ::appframe::db::MergeQuery<#merge #type_generics> {
                     ::appframe::db::MergeQuery::new(entries)
                 }
 
-                #[doc = "A transaction that upserts a single row via PostgreSQL `MERGE`."]
+                #[doc = "A transaction that upserts a single row."]
                 #[allow(dead_code)]
                 pub fn merge_one(entry: #merge #type_generics) -> ::appframe::db::MergeQuery<#merge #type_generics> {
                     ::appframe::db::MergeQuery::new(::core::iter::once(entry))
@@ -758,8 +758,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #(#single_id_binds)*
                 ::core::result::Result::Ok(())
             }
+        }
 
-            ::appframe::__appframe_postgres! {
+        ::appframe::__appframe_postgres! {
+            #[automatically_derived]
+            impl #impl_generics ::appframe::db::postgres::PgMergeRow for #merge #type_generics #where_clause {
                 #[allow(unused_variables)]
                 fn bind_identity_column(
                     entries: &[Self],
