@@ -1,24 +1,9 @@
 //! SQLite database handle backed by a `SqlitePool` or an active transaction connection.
 
 use crate::db::AnyDb;
-use crate::db::DeleteDialect;
-use crate::db::DeleteError;
-use crate::db::DeleteKey;
-use crate::db::DeleteLimits;
 use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
-use crate::db::MergeDialect;
-use crate::db::MergeError;
-use crate::db::MergeLimits;
-use crate::db::MergeRow;
-use crate::db::MergeStep;
-use crate::db::PatchDialect;
-use crate::db::PatchError;
-use crate::db::PatchLimits;
-use crate::db::PatchRow;
 use crate::db::PlannedChildSql;
-use crate::db::RenderedDelete;
-use crate::db::RenderedPatch;
 use crate::db::Sqlite;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
@@ -99,45 +84,6 @@ impl HasDialect for SqliteDb {
 
     fn dialect(&self) -> &Self::Dialect {
         &Sqlite
-    }
-}
-
-impl<P: PatchRow> PatchDialect<P> for SqliteDb {
-    type Output = Vec<RenderedPatch>;
-
-    fn render_patch(
-        &self,
-        entries: &[P],
-        returning: &[&str],
-        limits: PatchLimits,
-    ) -> Result<Self::Output, PatchError> {
-        Sqlite.render_patch(entries, returning, limits)
-    }
-}
-
-impl<P: MergeRow> MergeDialect<P> for SqliteDb {
-    type Output = Vec<MergeStep>;
-
-    fn render_merge(
-        &self,
-        entries: &[P],
-        returning: &[&str],
-        limits: MergeLimits,
-    ) -> Result<Self::Output, MergeError> {
-        Sqlite.render_merge(entries, returning, limits)
-    }
-}
-
-impl<K: DeleteKey> DeleteDialect<K> for SqliteDb {
-    type Output = Vec<RenderedDelete>;
-
-    fn render_delete(
-        &self,
-        entries: &[K],
-        returning: &[&str],
-        limits: DeleteLimits,
-    ) -> Result<Self::Output, DeleteError> {
-        Sqlite.render_delete(entries, returning, limits)
     }
 }
 

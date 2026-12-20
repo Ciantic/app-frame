@@ -377,10 +377,9 @@ async fn sqlite_batch_patch_conflict_savepoint_not_found_and_order() {
         updated_at: Patch::Absent,
         version: 99,
     };
-    let err = WidgetLive::patch([first, stale])
-        .execute(&db)
-        .await
-        .unwrap_err();
+    let batch = WidgetLive::patch([first, stale]);
+    assert_eq!(batch.render_returning(&db).unwrap().len(), 2);
+    let err = batch.execute(&db).await.unwrap_err();
     assert!(matches!(err, PatchError::VersionConflict { .. }), "{err}");
     assert_eq!(row(&db, id(1)).await.name, "one");
 

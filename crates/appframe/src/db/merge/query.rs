@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::db::DialectSql;
+use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -131,7 +132,7 @@ pub trait MergeExecutor<P: MergeRow>: Db {
         R: FromDbRow + Send;
 }
 
-/// Per-dialect merge rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+/// Renders a merge batch for a SQL dialect.
 pub trait MergeDialect<P: MergeRow> {
     type Output;
 
@@ -183,22 +184,33 @@ impl<P: MergeRow> MergeQuery<P> {
         self
     }
 
-    pub fn render<D: MergeDialect<P>>(&self, dialect: &D) -> Result<D::Output, MergeError> {
+    pub fn render<D: HasDialect>(
+        &self,
+        db: &D,
+    ) -> Result<<D::Dialect as MergeDialect<P>>::Output, MergeError>
+    where
+        D::Dialect: MergeDialect<P>,
+    {
         let meta = table_meta::<P>()?;
         let mut returning = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        dialect.render_merge(&self.entries, &returning, self.limits)
+        db.dialect()
+            .render_merge(&self.entries, &returning, self.limits)
     }
 
-    pub fn render_returning<D: MergeDialect<P>>(
+    pub fn render_returning<D: HasDialect>(
         &self,
-        dialect: &D,
-    ) -> Result<D::Output, MergeError> {
+        db: &D,
+    ) -> Result<<D::Dialect as MergeDialect<P>>::Output, MergeError>
+    where
+        D::Dialect: MergeDialect<P>,
+    {
         let meta = table_meta::<P>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        dialect.render_merge(&self.entries, &returning, self.limits)
+        db.dialect()
+            .render_merge(&self.entries, &returning, self.limits)
     }
 
     /// Executes the merge batch in one transaction and returns `MergeOutcome<P::Result>` in input order.

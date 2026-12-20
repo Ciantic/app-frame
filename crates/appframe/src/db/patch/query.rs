@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::db::DialectSql;
+use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -106,7 +107,7 @@ pub trait PatchExecutor<P: PatchRow>: Db {
         R: FromDbRow + Send;
 }
 
-/// Per-dialect patch rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+/// Renders a patch batch for a SQL dialect.
 pub trait PatchDialect<P: PatchRow> {
     type Output;
 
@@ -147,22 +148,33 @@ impl<P: PatchRow> PatchQuery<P> {
         self
     }
 
-    pub fn render<D: PatchDialect<P>>(&self, dialect: &D) -> Result<D::Output, PatchError> {
+    pub fn render<D: HasDialect>(
+        &self,
+        db: &D,
+    ) -> Result<<D::Dialect as PatchDialect<P>>::Output, PatchError>
+    where
+        D::Dialect: PatchDialect<P>,
+    {
         let meta = table_meta::<P>()?;
         let mut returning = meta.primary_key.to_vec();
         if let Some(version) = meta.version {
             returning.push(version);
         }
-        dialect.render_patch(&self.entries, &returning, self.limits)
+        db.dialect()
+            .render_patch(&self.entries, &returning, self.limits)
     }
 
-    pub fn render_returning<D: PatchDialect<P>>(
+    pub fn render_returning<D: HasDialect>(
         &self,
-        dialect: &D,
-    ) -> Result<D::Output, PatchError> {
+        db: &D,
+    ) -> Result<<D::Dialect as PatchDialect<P>>::Output, PatchError>
+    where
+        D::Dialect: PatchDialect<P>,
+    {
         let meta = table_meta::<P>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        dialect.render_patch(&self.entries, &returning, self.limits)
+        db.dialect()
+            .render_patch(&self.entries, &returning, self.limits)
     }
 
     /// Executes the patch batch in one transaction and returns `P::Result` in input order.

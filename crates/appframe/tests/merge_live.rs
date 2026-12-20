@@ -350,7 +350,7 @@ async fn sqlite_database() -> SqliteDb {
 async fn sqlite_merge_inserts_updates_conflicts_and_unversioned_upsert() {
     let db = sqlite_database().await;
 
-    let first = WidgetLive::merge([
+    let batch = WidgetLive::merge([
         WidgetLiveMerge {
             id: id(1),
             tenant_id: tenant(1),
@@ -371,10 +371,9 @@ async fn sqlite_merge_inserts_updates_conflicts_and_unversioned_upsert() {
             updated_at: Patch::Set(old_time()),
             version: None,
         },
-    ])
-    .execute(&db)
-    .await
-    .unwrap();
+    ]);
+    assert_eq!(batch.render_returning(&db).unwrap().len(), 2);
+    let first = batch.execute(&db).await.unwrap();
     assert_eq!(first[0].action, MergeAction::Inserted);
     assert_eq!(first[0].value.version, 0);
     assert_eq!(first[1].action, MergeAction::Inserted);

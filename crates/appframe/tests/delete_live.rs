@@ -428,7 +428,7 @@ async fn sqlite_seeded() -> SqliteDb {
 async fn sqlite_delete_conflict_not_found_rollback_and_order() {
     let db = sqlite_seeded().await;
 
-    let conflict = WidgetLive::delete([
+    let batch = WidgetLive::delete([
         WidgetLiveDelete {
             id: id(1),
             version: 0,
@@ -437,10 +437,9 @@ async fn sqlite_delete_conflict_not_found_rollback_and_order() {
             id: id(2),
             version: 99,
         },
-    ])
-    .execute(&db)
-    .await
-    .unwrap_err();
+    ]);
+    assert_eq!(batch.render_returning(&db).unwrap().len(), 2);
+    let conflict = batch.execute(&db).await.unwrap_err();
     assert!(
         matches!(conflict, DeleteError::VersionConflict { .. }),
         "{conflict}"

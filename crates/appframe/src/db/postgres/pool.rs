@@ -1,25 +1,10 @@
 //! PostgreSQL database handle backed by a `PgPool` or an active transaction connection.
 
-use super::delete::PgDeleteKey;
-use super::merge::PgMergeRow;
-use super::patch::PgPatchRow;
 use crate::db::AnyDb;
-use crate::db::DeleteDialect;
-use crate::db::DeleteError;
-use crate::db::DeleteLimits;
 use crate::db::HasDialect;
 use crate::db::JoinKeyVal;
-use crate::db::MergeDialect;
-use crate::db::MergeError;
-use crate::db::MergeLimits;
-use crate::db::PatchDialect;
-use crate::db::PatchError;
-use crate::db::PatchLimits;
 use crate::db::PlannedChildSql;
 use crate::db::Postgres;
-use crate::db::RenderedDelete;
-use crate::db::RenderedMerge;
-use crate::db::RenderedPatch;
 use crate::db::TableMeta;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbRow;
@@ -73,45 +58,6 @@ impl HasDialect for PgDb {
 
     fn dialect(&self) -> &Self::Dialect {
         &Postgres
-    }
-}
-
-impl<P: PgPatchRow> PatchDialect<P> for PgDb {
-    type Output = RenderedPatch;
-
-    fn render_patch(
-        &self,
-        entries: &[P],
-        returning: &[&str],
-        limits: PatchLimits,
-    ) -> Result<Self::Output, PatchError> {
-        Postgres.render_patch(entries, returning, limits)
-    }
-}
-
-impl<P: PgMergeRow> MergeDialect<P> for PgDb {
-    type Output = RenderedMerge;
-
-    fn render_merge(
-        &self,
-        entries: &[P],
-        returning: &[&str],
-        limits: MergeLimits,
-    ) -> Result<Self::Output, MergeError> {
-        Postgres.render_merge(entries, returning, limits)
-    }
-}
-
-impl<K: PgDeleteKey> DeleteDialect<K> for PgDb {
-    type Output = RenderedDelete;
-
-    fn render_delete(
-        &self,
-        entries: &[K],
-        returning: &[&str],
-        limits: DeleteLimits,
-    ) -> Result<Self::Output, DeleteError> {
-        Postgres.render_delete(entries, returning, limits)
     }
 }
 

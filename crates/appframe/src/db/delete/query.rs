@@ -1,6 +1,7 @@
 //! Hard-deleting rows by key: PG `DELETE ... USING unnest(...)` or SQLite per-entry `DELETE ... RETURNING`.
 
 use crate::db::Db;
+use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -77,7 +78,7 @@ pub trait DeleteExecutor<K: DeleteKey>: Db {
         R: FromDbRow + Send;
 }
 
-/// Per-dialect delete rendering contract implemented by [`crate::db::Postgres`], [`crate::db::Sqlite`], and DB handles.
+/// Renders a delete batch for a SQL dialect.
 pub trait DeleteDialect<K: DeleteKey> {
     type Output;
 
@@ -118,18 +119,29 @@ impl<K: DeleteKey> DeleteQuery<K> {
         self
     }
 
-    pub fn render<D: DeleteDialect<K>>(&self, dialect: &D) -> Result<D::Output, DeleteError> {
+    pub fn render<D: HasDialect>(
+        &self,
+        db: &D,
+    ) -> Result<<D::Dialect as DeleteDialect<K>>::Output, DeleteError>
+    where
+        D::Dialect: DeleteDialect<K>,
+    {
         let meta = table_meta::<K>()?;
-        dialect.render_delete(&self.entries, meta.primary_key, self.limits)
+        db.dialect()
+            .render_delete(&self.entries, meta.primary_key, self.limits)
     }
 
-    pub fn render_returning<D: DeleteDialect<K>>(
+    pub fn render_returning<D: HasDialect>(
         &self,
-        dialect: &D,
-    ) -> Result<D::Output, DeleteError> {
+        db: &D,
+    ) -> Result<<D::Dialect as DeleteDialect<K>>::Output, DeleteError>
+    where
+        D::Dialect: DeleteDialect<K>,
+    {
         let meta = table_meta::<K>()?;
         let returning: Vec<_> = meta.columns.iter().map(|c| c.name).collect();
-        dialect.render_delete(&self.entries, &returning, self.limits)
+        db.dialect()
+            .render_delete(&self.entries, &returning, self.limits)
     }
 
     /// Executes the delete batch in one transaction and returns `K::Key` (`PK`) in input order.
