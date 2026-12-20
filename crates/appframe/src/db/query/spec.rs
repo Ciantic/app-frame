@@ -386,7 +386,7 @@ fn graph_table_to_spec(graph: &QueryGraph, gt: &GraphTable) -> QueryEntitySpec {
         .iter()
         .map(|col| QueryFieldSpec {
             name: col.name().to_owned(),
-            pg_type: col.pg_type().to_owned(),
+            value_type: col.value_kind().as_str().to_owned(),
             nullable: col.nullable(),
             orderable: col.orderable(),
             allowed_ops: col.query_ops().to_vec(),

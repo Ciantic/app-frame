@@ -5,6 +5,7 @@ use crate::db::ErasedColumn;
 use crate::db::Meta;
 use crate::db::Queryable;
 use crate::db::codec::DbArguments;
+use crate::db::codec::ValueKind;
 use crate::db::query::Bind;
 use crate::db::query::BindList;
 use crate::db::query::Combinator;
@@ -16,8 +17,6 @@ use crate::db::query::RawFilter;
 use crate::db::query::RawLeaf;
 use crate::db::query::RawOrderTerm;
 use crate::db::query::RawQuery;
-use crate::db::query::value::is_array;
-use crate::db::query::value::is_text;
 use crate::schema::FilterOperator;
 use std::any::Any;
 use std::sync::Arc;
@@ -487,26 +486,26 @@ impl<'a> Renderer<'a> {
             });
         }
 
-        if needs_array_column(operator) && !is_array(col.pg_type()) {
+        let kind = col.value_kind();
+
+        if needs_array_column(operator) && !kind.is_array() {
             return Err(Error::ArrayRequired { column, operator });
         }
 
-        if needs_text_column(operator) && !is_text(col.pg_type()) {
+        if needs_text_column(operator) && !kind.is_text() {
             return Err(Error::TextRequired { column, operator });
         }
 
         if matches!(
             operator,
             FilterOperator::Contains | FilterOperator::NotContains
-        ) && !is_array(col.pg_type())
-            && !is_text(col.pg_type())
+        ) && !kind.is_array()
+            && !kind.is_text()
         {
             return Err(Error::ArrayRequired { column, operator });
         }
 
-        if matches!(operator, FilterOperator::Any | FilterOperator::NotAny)
-            && is_array(col.pg_type())
-        {
+        if matches!(operator, FilterOperator::Any | FilterOperator::NotAny) && kind.is_array() {
             return Err(Error::ArrayAny { column });
         }
 
@@ -569,7 +568,7 @@ impl<'a> Renderer<'a> {
 pub(crate) fn extract_text(
     value: &Arc<dyn Bind>,
     column: &'static str,
-    pg_type: &str,
+    kind: ValueKind,
 ) -> Result<String, Error> {
     if let Some(text) = value.as_any().downcast_ref::<String>() {
         return Ok(text.clone());
@@ -578,7 +577,7 @@ pub(crate) fn extract_text(
         Some(text) => Ok(text.to_owned()),
         None => Err(Error::WrongType {
             column,
-            pg_type: pg_type.to_owned(),
+            value_type: kind.as_str(),
             actual: "non-string".to_owned(),
         }),
     }

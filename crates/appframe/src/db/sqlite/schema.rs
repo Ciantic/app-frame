@@ -94,7 +94,7 @@ pub async fn check_live_schema_against_models(
                 ));
                 continue;
             };
-            let expected_type = column.sqlite_type;
+            let expected_type = column.sql_type.sqlite;
             if !live.col_type.eq_ignore_ascii_case(expected_type) {
                 problems.push(format!(
                     "{}: column \"{}\" is {}, the model expects {expected_type}",
@@ -127,7 +127,7 @@ pub async fn check_live_schema_against_models(
                 ));
             }
             if !model_generated {
-                let expected_default = column.sqlite_default;
+                let expected_default = column.default_sql.map(|d| d.sqlite);
                 let live_norm = live.default_value.as_deref().map(normalize_expr);
                 let expected_norm = expected_default.map(normalize_expr);
                 if live_norm != expected_norm {

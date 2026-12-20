@@ -26,15 +26,14 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     /// The column of that name, or `None` when the model has no such column.
     fn from_name(name: &str) -> Option<Self>;
 
-    /// The column type as DDL spells it: `uuid`, `text`, `varchar(255)`.
-    fn pg_type(self) -> &'static str;
+    /// Canonical semantic value shape of this column.
+    fn value_kind(self) -> crate::db::ValueKind;
 
-    /// The column default as DDL spells it, or `None` when the column has none.
-    fn pg_default(self) -> Option<&'static str>;
+    /// The column type as DDL spells it per backend.
+    fn sql_type(self) -> crate::db::DialectSql;
 
-    fn sqlite_type(self) -> &'static str;
-
-    fn sqlite_default(self) -> Option<&'static str>;
+    /// The column default as DDL spells it per backend, or `None` when the column has none.
+    fn default_sql(self) -> Option<crate::db::DialectSql>;
 
     /// Whether the column is nullable.
     fn nullable(self) -> bool;
@@ -65,7 +64,7 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     ) -> Result<std::sync::Arc<dyn crate::db::query::Bind>, crate::db::query::Error> {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 
@@ -78,7 +77,7 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 
@@ -89,7 +88,7 @@ pub trait Column: Copy + Ord + Hash + std::fmt::Debug + Send + Sync + 'static {
     ) -> Result<std::sync::Arc<dyn crate::db::query::Bind>, crate::db::query::Error> {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 }
@@ -103,20 +102,16 @@ impl<C: Column> ErasedColumn for C {
         Column::orderable(*self)
     }
 
-    fn pg_type(&self) -> &'static str {
-        Column::pg_type(*self)
+    fn value_kind(&self) -> crate::db::ValueKind {
+        Column::value_kind(*self)
     }
 
-    fn pg_default(&self) -> Option<&'static str> {
-        Column::pg_default(*self)
+    fn sql_type(&self) -> crate::db::DialectSql {
+        Column::sql_type(*self)
     }
 
-    fn sqlite_type(&self) -> &'static str {
-        Column::sqlite_type(*self)
-    }
-
-    fn sqlite_default(&self) -> Option<&'static str> {
-        Column::sqlite_default(*self)
+    fn default_sql(&self) -> Option<crate::db::DialectSql> {
+        Column::default_sql(*self)
     }
 
     fn nullable(&self) -> bool {
@@ -217,13 +212,14 @@ impl<C: Column> Columns<C> {
         self.0.iter().map(|column| Column::name(*column))
     }
 
-    /// The column types in insertion order, as DDL spells them.
-    pub fn pg_types(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.iter().map(|column| Column::pg_type(*column))
-    }
-
-    pub fn sqlite_types(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.iter().map(|column| Column::sqlite_type(*column))
+    /// The column types in insertion order, as DDL spells them for `dialect`.
+    pub fn sql_types(
+        &self,
+        dialect: crate::db::Dialect,
+    ) -> impl Iterator<Item = &'static str> + '_ {
+        self.0
+            .iter()
+            .map(move |column| Column::sql_type(*column).for_dialect(dialect))
     }
 }
 

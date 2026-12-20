@@ -8,15 +8,14 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     /// Whether the column may appear in `ORDER BY`, as declared by `#[db(orderable)]`.
     fn orderable(&self) -> bool;
 
-    /// The column type as DDL spells it: `uuid`, `text`, `varchar(255)`.
-    fn pg_type(&self) -> &'static str;
+    /// Canonical semantic value shape of this column.
+    fn value_kind(&self) -> crate::db::ValueKind;
 
-    /// The column default as DDL spells it, or `None` when the column has none.
-    fn pg_default(&self) -> Option<&'static str>;
+    /// The column type as DDL spells it per backend.
+    fn sql_type(&self) -> crate::db::DialectSql;
 
-    fn sqlite_type(&self) -> &'static str;
-
-    fn sqlite_default(&self) -> Option<&'static str>;
+    /// The column default as DDL spells it per backend, or `None` when the column has none.
+    fn default_sql(&self) -> Option<crate::db::DialectSql>;
 
     /// Whether the column is nullable.
     fn nullable(&self) -> bool;
@@ -47,7 +46,7 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     ) -> Result<std::sync::Arc<dyn crate::db::query::Bind>, crate::db::query::Error> {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 
@@ -60,7 +59,7 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 
@@ -71,7 +70,7 @@ pub trait ErasedColumn: std::fmt::Debug + Send + Sync + 'static {
     ) -> Result<std::sync::Arc<dyn crate::db::query::Bind>, crate::db::query::Error> {
         Err(crate::db::query::Error::UnsupportedType {
             column: self.name(),
-            pg_type: self.pg_type().to_owned(),
+            value_type: self.value_kind().as_str(),
         })
     }
 }
@@ -264,10 +263,9 @@ impl Identity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnMeta {
     pub name: &'static str,
-    pub pg_type: &'static str,
-    pub sqlite_type: &'static str,
-    pub pg_default: Option<&'static str>,
-    pub sqlite_default: Option<&'static str>,
+    pub value_kind: crate::db::ValueKind,
+    pub sql_type: crate::db::DialectSql,
+    pub default_sql: Option<crate::db::DialectSql>,
     pub nullable: bool,
     pub generated: Option<crate::db::DialectSql>,
     pub identity: Option<Identity>,
@@ -305,6 +303,13 @@ pub struct TableMeta {
     pub postgres_trigger_definitions: &'static [PostgresTrigger],
     /// Full SQLite trigger definitions from `#[db(sqlite_trigger(...))]`, in declaration order.
     pub sqlite_trigger_definitions: &'static [SqliteTrigger],
+}
+
+impl TableMeta {
+    /// The column of that name, or `None` when the table has no such column.
+    pub fn column(&self, name: &str) -> Option<&'static ColumnMeta> {
+        self.columns.iter().find(|column| column.name == name)
+    }
 }
 
 /// A fragment's description: a group of columns another model splices in with `#[db(flatten)]`.
@@ -409,15 +414,13 @@ impl Meta {
     }
 }
 
-/// The database column type of a value type; a field of that type may omit `pgtype` and `pgdefault`.
+/// The database column type of a value type; a field of that type may omit storage annotations.
 pub trait DbType {
-    /// Column type as DDL spells it: `uuid`, `text`, `varchar(255)`.
-    const PG_TYPE: &'static str;
-    const SQLITE_TYPE: &'static str;
+    /// Column type as DDL spells it per backend.
+    const SQL_TYPE: crate::db::DialectSql;
 
-    /// Column default as DDL spells it, or `None` when the type has none.
-    const PG_DEFAULT: Option<&'static str> = None;
-    const SQLITE_DEFAULT: Option<&'static str> = None;
+    /// Column default as DDL spells it per backend, or `None` when the type has none.
+    const DEFAULT_SQL: Option<crate::db::DialectSql> = None;
 }
 
 /// A row type of one table, the rows one query produces, or a group of columns embedded in a table or a subquery.

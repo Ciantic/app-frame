@@ -91,7 +91,7 @@ where
                     entry.bind_single_identity(&mut args, &mut dummy)?;
                     let mut where_sql = String::new();
                     let mut ph = 0usize;
-                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
                         if idx > 0 {
                             where_sql.push_str(" AND ");
                         }
@@ -100,7 +100,7 @@ where
                         push_identifier(&mut where_sql, col);
                         where_sql.push_str(&format!(" = ${ph}"));
                     }
-                    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                    for (idx, col) in wg_cols.iter().enumerate() {
                         if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
                             ph += 1;
                             where_sql.push_str(" AND _t.");
@@ -114,7 +114,12 @@ where
                     let mut values_cols = Vec::new();
                     let mut join_clauses = Vec::new();
                     let mut ph = 0usize;
-                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
+                        let pg_ty = meta
+                            .column(col)
+                            .expect("column in table metadata")
+                            .sql_type
+                            .postgres;
                         let alias = format!("k_{idx}");
                         K::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
                         ph += 1;
@@ -126,11 +131,16 @@ where
                         .iter()
                         .map(DeleteKey::write_guard_presences)
                         .collect();
-                    for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+                    for (idx, col) in wg_cols.iter().enumerate() {
                         let has_present = wg_presences.iter().any(|r| r[idx]);
                         if !has_present {
                             continue;
                         }
+                        let pg_ty = meta
+                            .column(col)
+                            .expect("column in table metadata")
+                            .sql_type
+                            .postgres;
                         let has_absent = wg_presences.iter().any(|r| !r[idx]);
                         let alias = format!("wg_{idx}");
                         K::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
@@ -232,7 +242,12 @@ fn render<K: DeleteKey>(
     let mut values_cols = Vec::new();
     let mut where_clauses = Vec::new();
 
-    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
+        let pg_ty = meta
+            .column(col)
+            .expect("column in table metadata")
+            .sql_type
+            .postgres;
         let alias = format!("k_{idx}");
         K::bind_identity_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
@@ -247,11 +262,16 @@ fn render<K: DeleteKey>(
             .iter()
             .map(DeleteKey::write_guard_presences)
             .collect();
-        for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+        for (idx, col) in wg_cols.iter().enumerate() {
             let has_present = wg_presences.iter().any(|r| r[idx]);
             if !has_present {
                 continue;
             }
+            let pg_ty = meta
+                .column(col)
+                .expect("column in table metadata")
+                .sql_type
+                .postgres;
             let has_absent = wg_presences.iter().any(|r| !r[idx]);
             let alias = format!("wg_{idx}");
             K::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
@@ -334,7 +354,7 @@ fn render_single_entry<K: DeleteKey>(
         });
     }
 
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
         if idx > 0 {
             sql.push_str(" AND ");
         }
@@ -345,7 +365,7 @@ fn render_single_entry<K: DeleteKey>(
     }
 
     let wg_cols = K::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+    for (idx, col) in wg_cols.iter().enumerate() {
         if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
             placeholders += 1;
             sql.push_str(" AND ");

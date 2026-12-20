@@ -104,7 +104,7 @@ async fn column_mismatches(
                 let expression = expression.postgres;
                 format!(
                     "\"{}\" {} GENERATED ALWAYS AS ({expression}) VIRTUAL",
-                    column.name, column.pg_type
+                    column.name, column.sql_type.postgres
                 )
             } else if let Some(identity) = column.identity {
                 let mode = match identity {
@@ -113,12 +113,15 @@ async fn column_mismatches(
                 };
                 format!(
                     "\"{}\" {} GENERATED {mode} AS IDENTITY",
-                    column.name, column.pg_type
+                    column.name, column.sql_type.postgres
                 )
-            } else if let Some(default) = column.pg_default {
-                format!("\"{}\" {} DEFAULT {default}", column.name, column.pg_type)
+            } else if let Some(default) = column.default_sql.map(|d| d.postgres) {
+                format!(
+                    "\"{}\" {} DEFAULT {default}",
+                    column.name, column.sql_type.postgres
+                )
             } else {
-                format!("\"{}\" {}", column.name, column.pg_type)
+                format!("\"{}\" {}", column.name, column.sql_type.postgres)
             }
         })
         .collect();
@@ -127,7 +130,7 @@ async fn column_mismatches(
     let type_definition: Vec<String> = meta
         .columns
         .iter()
-        .map(|column| format!("\"{}\" {}", column.name, column.pg_type))
+        .map(|column| format!("\"{}\" {}", column.name, column.sql_type.postgres))
         .collect();
 
     let drop = format!("DROP TABLE IF EXISTS pg_temp.\"{probe}\"");
@@ -210,7 +213,7 @@ async fn column_mismatches(
         if &probe_column.probe_type != real_type {
             problems.push(format!(
                 "{}: column \"{}\" is {real_type}, the model says {}",
-                meta.table, column.name, column.pg_type
+                meta.table, column.name, column.sql_type.postgres
             ));
         }
 

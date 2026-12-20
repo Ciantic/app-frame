@@ -132,7 +132,7 @@ assert_impl!(OrderStatusTag: HasOrder<OrderColumn>);
 fn column_handles_and_projections_enforce_capabilities_and_types() {
     let c = Order::columns();
     let _: ColumnRef<OrderTotalTag, OrderColumn, i64> = c.total;
-    assert_eq!(WidgetId::PG_DEFAULT, None);
+    assert_eq!(WidgetId::DEFAULT_SQL, None);
     assert_eq!(ORDER_ITEMS.cardinality, Cardinality::Many);
     assert_eq!(<OrderDto as QueryProjection<Order>>::select_cols(), &["id"]);
     assert_eq!(

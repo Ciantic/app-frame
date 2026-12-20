@@ -63,6 +63,10 @@ pub use codec::DbRow;
 pub use codec::FromDbRow;
 pub use codec::SQLITE_NOW_EXPR;
 pub use codec::SQLITE_TIMESTAMP_FORMAT;
+pub use codec::ScalarKind;
+pub use codec::ValueKind;
+#[doc(hidden)]
+pub use codec::assert_valid_query_ops;
 pub use columns::Column;
 pub use columns::Columns;
 pub use delete::DeleteError;

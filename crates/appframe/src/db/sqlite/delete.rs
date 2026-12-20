@@ -52,7 +52,7 @@ fn render_entry<K: DeleteKey>(
         });
     }
 
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
         if idx > 0 {
             sql.push_str(" AND ");
         }
@@ -61,7 +61,7 @@ fn render_entry<K: DeleteKey>(
     }
 
     let wg_cols = K::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+    for (idx, col) in wg_cols.iter().enumerate() {
         if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
             sql.push_str(" AND ");
             push_identifier(&mut sql, col);
@@ -136,14 +136,14 @@ where
                 let mut dummy = Vec::new();
                 entry.bind_single_identity(&mut args, &mut dummy)?;
                 let mut where_sql = String::new();
-                for (idx, (col, _)) in id_cols.iter().enumerate() {
+                for (idx, col) in id_cols.iter().enumerate() {
                     if idx > 0 {
                         where_sql.push_str(" AND ");
                     }
                     push_identifier(&mut where_sql, col);
                     where_sql.push_str(" = ?");
                 }
-                for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                for (idx, col) in wg_cols.iter().enumerate() {
                     if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
                         where_sql.push_str(" AND ");
                         push_identifier(&mut where_sql, col);

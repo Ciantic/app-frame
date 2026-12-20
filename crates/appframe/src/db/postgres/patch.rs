@@ -1,4 +1,3 @@
-use super::codec::is_array_pg_type;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::Dialect;
@@ -93,7 +92,7 @@ where
                     entry.bind_single_identity(&mut args, &mut dummy)?;
                     let mut where_sql = String::new();
                     let mut ph = 0usize;
-                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
                         if idx > 0 {
                             where_sql.push_str(" AND ");
                         }
@@ -102,7 +101,7 @@ where
                         push_identifier(&mut where_sql, col);
                         where_sql.push_str(&format!(" = ${ph}"));
                     }
-                    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                    for (idx, col) in wg_cols.iter().enumerate() {
                         if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
                             ph += 1;
                             where_sql.push_str(" AND _t.");
@@ -116,7 +115,12 @@ where
                     let mut values_cols = Vec::new();
                     let mut join_clauses = Vec::new();
                     let mut ph = 0usize;
-                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
+                        let pg_ty = meta
+                            .column(col)
+                            .expect("column in table metadata")
+                            .sql_type
+                            .postgres;
                         let alias = format!("k_{idx}");
                         P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
                         ph += 1;
@@ -128,11 +132,16 @@ where
                         .iter()
                         .map(PatchRow::write_guard_presences)
                         .collect();
-                    for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+                    for (idx, col) in wg_cols.iter().enumerate() {
                         let has_present = wg_presences.iter().any(|r| r[idx]);
                         if !has_present {
                             continue;
                         }
+                        let pg_ty = meta
+                            .column(col)
+                            .expect("column in table metadata")
+                            .sql_type
+                            .postgres;
                         let has_absent = wg_presences.iter().any(|r| !r[idx]);
                         let alias = format!("wg_{idx}");
                         P::bind_write_guard_column(entries, idx, &mut args, &mut dummy)?;
@@ -255,7 +264,12 @@ fn render<P: PatchRow>(
     let mut set_clauses = Vec::new();
     let mut where_clauses = Vec::new();
 
-    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
+        let pg_ty = meta
+            .column(col)
+            .expect("column in table metadata")
+            .sql_type
+            .postgres;
         let alias = format!("k_{idx}");
         P::bind_identity_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
@@ -270,11 +284,16 @@ fn render<P: PatchRow>(
             .iter()
             .map(PatchRow::write_guard_presences)
             .collect();
-        for (idx, (col, pg_ty)) in wg_cols.iter().enumerate() {
+        for (idx, col) in wg_cols.iter().enumerate() {
             let has_present = wg_presences.iter().any(|r| r[idx]);
             if !has_present {
                 continue;
             }
+            let pg_ty = meta
+                .column(col)
+                .expect("column in table metadata")
+                .sql_type
+                .postgres;
             let has_absent = wg_presences.iter().any(|r| !r[idx]);
             let alias = format!("wg_{idx}");
             P::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
@@ -308,10 +327,15 @@ fn render<P: PatchRow>(
     }
 
     for (col_idx, (spec, presence)) in patch_cols.iter().zip(col_presences).enumerate() {
+        let pg_ty = spec.sql_type.postgres;
+        let is_array = spec.value_kind.is_array();
         match presence {
             ColPresence::AllAbsent => {
                 if spec.is_updated_at {
-                    let def_sql = spec.updated_at_default_sql.unwrap_or("now()");
+                    let def_sql = spec
+                        .updated_at_default
+                        .map(|d| d.postgres)
+                        .unwrap_or("now()");
                     set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
                 }
             }
@@ -319,15 +343,11 @@ fn render<P: PatchRow>(
                 let v_alias = format!("v_{col_idx}");
                 P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
                 placeholders += 1;
-                let bind_ty = if is_array_pg_type(spec.pg_type) {
-                    "text"
-                } else {
-                    spec.pg_type
-                };
+                let bind_ty = if is_array { "text" } else { pg_ty };
                 unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
                 values_cols.push(quoted(&v_alias));
-                let val_expr = if is_array_pg_type(spec.pg_type) {
-                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                let val_expr = if is_array {
+                    format!("_v.{}::{pg_ty}", quoted(&v_alias))
                 } else {
                     format!("_v.{}", quoted(&v_alias))
                 };
@@ -345,21 +365,20 @@ fn render<P: PatchRow>(
 
                 P::bind_patch_column(entries, col_idx, &mut arguments, &mut values)?;
                 placeholders += 1;
-                let bind_ty = if is_array_pg_type(spec.pg_type) {
-                    "text"
-                } else {
-                    spec.pg_type
-                };
+                let bind_ty = if is_array { "text" } else { pg_ty };
                 unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
                 values_cols.push(quoted(&v_alias));
 
-                let val_expr = if is_array_pg_type(spec.pg_type) {
-                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                let val_expr = if is_array {
+                    format!("_v.{}::{pg_ty}", quoted(&v_alias))
                 } else {
                     format!("_v.{}", quoted(&v_alias))
                 };
                 let else_expr = if spec.is_updated_at {
-                    spec.updated_at_default_sql.unwrap_or("now()").to_owned()
+                    spec.updated_at_default
+                        .map(|d| d.postgres)
+                        .unwrap_or("now()")
+                        .to_owned()
                 } else {
                     format!("_t.{}", quoted(spec.name))
                 };
@@ -452,7 +471,11 @@ fn render_single_entry<P: PatchRow>(
             first_set = false;
             push_identifier(&mut sql, spec.name);
             sql.push_str(" = ");
-            sql.push_str(spec.updated_at_default_sql.unwrap_or("now()"));
+            sql.push_str(
+                spec.updated_at_default
+                    .map(|d| d.postgres)
+                    .unwrap_or("now()"),
+            );
         }
     }
 
@@ -476,7 +499,7 @@ fn render_single_entry<P: PatchRow>(
             actual: bound_ids,
         });
     }
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
         if idx > 0 {
             sql.push_str(" AND ");
         }
@@ -487,7 +510,7 @@ fn render_single_entry<P: PatchRow>(
     }
 
     let wg_cols = P::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+    for (idx, col) in wg_cols.iter().enumerate() {
         if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
             placeholders += 1;
             sql.push_str(" AND ");

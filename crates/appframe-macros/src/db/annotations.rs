@@ -281,9 +281,9 @@ pub enum Column {
         name: Ident,
         ty: Type,
         nullable: bool,
-        pg_type: ColumnType,
-        /// Column default as DDL spells it, e.g. `now()`, `0`, `'{}'::jsonb`.
-        pg_default: ColumnDefault,
+        sql_type: ColumnType,
+        /// Column default as DDL spells it per backend, e.g. `now()`, `0`.
+        default_sql: ColumnDefault,
         /// Operators the column may be filtered with, in declaration order.
         query_ops: Vec<FilterOperator>,
         /// Whether the column may be ordered by, from `#[db(orderable)]`.
@@ -690,7 +690,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             roles.push((role, name.clone(), field.ty.clone()));
         }
 
-        let pg_type = match (annotations.pg_type, annotations.sqlite_type) {
+        let sql_type = match (annotations.pg_type, annotations.sqlite_type) {
             (Some(pg), Some(sq)) => ColumnType::Declared(pg, sq),
             (None, None) => ColumnType::Inherited,
             _ => {
@@ -701,7 +701,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                 continue;
             }
         };
-        let pg_default = match (annotations.pg_default, annotations.sqlite_default) {
+        let default_sql = match (annotations.pg_default, annotations.sqlite_default) {
             (Some(FieldDefault::Inherit), None) => ColumnDefault::Inherited,
             (Some(FieldDefault::Declared(pg)), Some(sq)) => ColumnDefault::Declared(pg, sq),
             (None, None) => ColumnDefault::None,
@@ -716,7 +716,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         validate_query_ops(
             &name,
             &annotations.query_ops,
-            &pg_type,
+            &field.ty,
             nullable,
             &mut errors,
         );
@@ -725,8 +725,8 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             name,
             ty: field.ty.clone(),
             nullable,
-            pg_type,
-            pg_default,
+            sql_type,
+            default_sql,
             query_ops: annotations.query_ops.clone(),
             orderable: annotations.orderable,
             generated: annotations.generated.clone(),
@@ -2335,47 +2335,54 @@ pub fn underlying(ty: &Type) -> &Type {
 fn validate_query_ops(
     field: &Ident,
     query_ops: &[FilterOperator],
-    pg_type: &ColumnType,
+    ty: &Type,
     nullable: bool,
     errors: &mut Vec<syn::Error>,
 ) {
-    let ColumnType::Declared(pg, _) = pg_type else {
-        for &op in query_ops {
-            if matches!(op, FilterOperator::IsNull | FilterOperator::IsNotNull) && !nullable {
-                errors.push(syn::Error::new(
-                    field.span(),
-                    "nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column",
-                ));
+    let inner = underlying(ty);
+    let known = match inner {
+        Type::Path(path) => path.path.segments.last().and_then(|seg| {
+            let ident = seg.ident.to_string();
+            match ident.as_str() {
+                "String" => Some((false, true, true)),
+                "bool" | "Value" => Some((false, false, false)),
+                "i16" | "i32" | "i64" | "f32" | "f64" | "Uuid" | "Decimal" | "DateTime"
+                | "NaiveDate" => Some((false, false, true)),
+                "Vec" => {
+                    let is_bytes = match &seg.arguments {
+                        syn::PathArguments::AngleBracketed(args) => {
+                            matches!(
+                                args.args.first(),
+                                Some(syn::GenericArgument::Type(Type::Path(elem)))
+                                    if elem.path.is_ident("u8")
+                            )
+                        }
+                        _ => false,
+                    };
+                    if is_bytes {
+                        Some((false, false, false))
+                    } else {
+                        Some((true, false, false))
+                    }
+                }
+                _ => None,
             }
-        }
-        return;
+        }),
+        _ => None,
     };
 
-    let trimmed = pg.trim();
-    let is_array = trimmed.ends_with("[]");
-    let base = trimmed
-        .strip_suffix("[]")
-        .unwrap_or(trimmed)
-        .split_once('(')
-        .map_or(trimmed, |(b, _)| b)
-        .trim()
-        .to_ascii_lowercase();
-    let is_text = !is_array
-        && matches!(
-            base.as_str(),
-            "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext"
-        );
-    let is_unorderable = is_array
-        || matches!(
-            base.as_str(),
-            "bool" | "boolean" | "bytea" | "json" | "jsonb"
-        );
-
     for &op in query_ops {
+        if matches!(op, FilterOperator::IsNull | FilterOperator::IsNotNull) && !nullable {
+            errors.push(syn::Error::new(
+                field.span(),
+                "nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column",
+            ));
+            continue;
+        }
+        let Some((is_array, is_text, is_orderable)) = known else {
+            continue;
+        };
         let message = match op {
-            FilterOperator::IsNull | FilterOperator::IsNotNull if !nullable => {
-                Some("nullary `query_ops` (`is_null`/`is_not_null`) require a nullable column")
-            }
             FilterOperator::Like
             | FilterOperator::ILike
             | FilterOperator::NotLike
@@ -2408,7 +2415,7 @@ fn validate_query_ops(
             | FilterOperator::Lte
             | FilterOperator::Between
             | FilterOperator::NotBetween
-                if is_unorderable =>
+                if !is_orderable =>
             {
                 Some("range/comparison `query_ops` are not supported on this column type")
             }
@@ -2491,8 +2498,8 @@ mod tests {
     struct Scalar<'a> {
         name: &'a Ident,
         nullable: bool,
-        pg_type: &'a ColumnType,
-        pg_default: &'a ColumnDefault,
+        sql_type: &'a ColumnType,
+        default_sql: &'a ColumnDefault,
         query_ops: &'a [FilterOperator],
         orderable: bool,
     }
@@ -2522,8 +2529,8 @@ mod tests {
         let Column::Scalar {
             name,
             nullable,
-            pg_type,
-            pg_default,
+            sql_type,
+            default_sql,
             query_ops,
             orderable,
             ..
@@ -2535,8 +2542,8 @@ mod tests {
         Scalar {
             name,
             nullable: *nullable,
-            pg_type,
-            pg_default,
+            sql_type,
+            default_sql,
             query_ops,
             orderable: *orderable,
         }
@@ -2583,8 +2590,8 @@ mod tests {
             .map(|column| {
                 let column = scalar(column);
                 (
-                    column.pg_type.declared().unwrap(),
-                    column.pg_default.declared().unwrap(),
+                    column.sql_type.declared().unwrap(),
+                    column.default_sql.declared().unwrap(),
                 )
             })
             .collect();
@@ -2654,7 +2661,7 @@ mod tests {
                 (
                     column.name.to_string(),
                     column.nullable,
-                    column.pg_type.declared().unwrap(),
+                    column.sql_type.declared().unwrap(),
                 )
             })
             .collect();
@@ -3352,7 +3359,7 @@ mod tests {
             .iter()
             .map(|column| {
                 let column = scalar(column);
-                (column.pg_type.declared(), column.pg_default.declared())
+                (column.sql_type.declared(), column.default_sql.declared())
             })
             .collect();
 

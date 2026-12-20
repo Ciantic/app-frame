@@ -48,11 +48,6 @@ fn push_pg_array_quoted(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// Whether a PostgreSQL column type is an array type (e.g. `text[]`).
-pub(super) fn is_array_pg_type(pg_type: &str) -> bool {
-    pg_type.trim().ends_with("[]")
-}
-
 pub trait PgColumn: Sized {
     fn bind_column<'a>(
         values: impl Iterator<Item = Option<&'a Self>>,

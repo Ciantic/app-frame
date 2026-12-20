@@ -35,11 +35,11 @@ fn build_sqlite_insert<P: MergeRow>(
     let mut val_exprs = Vec::new();
 
     entry.bind_single_pk(&mut args, &mut dummy)?;
-    for (col, _) in &pk_cols {
+    for col in &pk_cols {
         col_names.push(quoted(col));
         val_exprs.push("?".to_owned());
     }
-    for (idx, (wg_col, _)) in wg_cols.iter().enumerate() {
+    for (idx, wg_col) in wg_cols.iter().enumerate() {
         entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
         col_names.push(quoted(wg_col));
         val_exprs.push("?".to_owned());
@@ -58,7 +58,7 @@ fn build_sqlite_insert<P: MergeRow>(
 
     let conflict_cols: String = pk_cols
         .iter()
-        .map(|(c, _)| quoted(c))
+        .map(|c| quoted(c))
         .collect::<Vec<_>>()
         .join(", ");
     let ret_cols: String = returning_cols
@@ -113,26 +113,24 @@ fn build_sqlite_update<P: MergeRow>(
                 set_clauses.push(format!("{} = NULL", quoted(spec.name)));
             }
         } else if spec.is_updated_at {
-            let def_sql = meta
-                .columns
-                .iter()
-                .find(|c| c.name == spec.name)
-                .and_then(|column| column.sqlite_default)
+            let def_sql = spec
+                .default_sql
+                .map(|d| d.sqlite)
                 .unwrap_or(SQLITE_NOW_EXPR);
             set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
         }
     }
     if set_clauses.is_empty() {
-        let (pk_col, _) = pk_cols[0];
+        let pk_col = pk_cols[0];
         set_clauses.push(format!("{} = {}", quoted(pk_col), quoted(pk_col)));
     }
 
     let mut where_clauses = Vec::new();
     entry.bind_single_pk(&mut args, &mut dummy)?;
-    for (col, _) in &pk_cols {
+    for col in &pk_cols {
         where_clauses.push(format!("{} = ?", quoted(col)));
     }
-    for (idx, (wg_col, _)) in wg_cols.iter().enumerate() {
+    for (idx, wg_col) in wg_cols.iter().enumerate() {
         entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
         where_clauses.push(format!("{} = ?", quoted(wg_col)));
     }
@@ -256,7 +254,7 @@ where
                 entry.bind_single_identity(&mut args, &mut Vec::new())?;
                 let predicate = id_cols
                     .iter()
-                    .map(|(name, _)| format!("{} = ?", quoted(name)))
+                    .map(|name| format!("{} = ?", quoted(name)))
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 let sql = format!("SELECT 1 FROM {} WHERE {predicate}", quoted(meta.table));

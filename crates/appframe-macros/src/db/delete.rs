@@ -37,23 +37,25 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let pkv_ident = format_ident!("{name}PKV");
     let delete_ident = format_ident!("{name}Delete");
 
-    let mut id_fields: Vec<(&Ident, TokenStream)> = Vec::new();
+    let mut id_fields: Vec<&Ident> = Vec::new();
     for pk_field in &annotations.primary_key {
-        id_fields.push((pk_field, column_pg_type(&annotations, pk_field)?));
+        let _ = column_type(&annotations, pk_field)?;
+        id_fields.push(pk_field);
     }
-    let mut separate_write_guards: Vec<(&Ident, TokenStream)> = Vec::new();
+    let mut separate_write_guards: Vec<&Ident> = Vec::new();
     for wg_field in &annotations.write_guards {
         if !annotations.primary_key.contains(wg_field) {
-            separate_write_guards.push((wg_field, column_pg_type(&annotations, wg_field)?));
+            let _ = column_type(&annotations, wg_field)?;
+            separate_write_guards.push(wg_field);
         }
     }
 
     let pk_fields = &annotations.primary_key;
     let mut to_delete_fields: Vec<TokenStream> = id_fields
         .iter()
-        .map(|(f, _)| quote!(#f: self.#f.clone()))
+        .map(|f| quote!(#f: self.#f.clone()))
         .collect();
-    for (wg, _) in &separate_write_guards {
+    for wg in &separate_write_guards {
         to_delete_fields.push(quote!(#wg: ::core::option::Option::Some(self.#wg.clone())));
     }
     if let Some(version_field) = &annotations.version {
@@ -62,16 +64,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let id_col_entries: Vec<TokenStream> = id_fields
         .iter()
-        .map(|(f, pg_ty)| {
+        .map(|f| {
             let col = f.to_string().trim_start_matches("r#").to_owned();
             let lit = syn::LitStr::new(&col, f.span());
-            quote!((#lit, #pg_ty))
+            quote!(#lit)
         })
         .collect();
 
     let single_id_binds: Vec<TokenStream> = id_fields
         .iter()
-        .map(|(f, _)| {
+        .map(|f| {
             quote! {
                 ::appframe::db::batch::bind_single_value(&self.#f, args, values)?;
             }
@@ -81,7 +83,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let batch_id_arms: Vec<TokenStream> = id_fields
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -97,22 +99,22 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|(f, pg_ty)| {
+        .map(|f| {
             let col = f.to_string().trim_start_matches("r#").to_owned();
             let lit = syn::LitStr::new(&col, f.span());
-            quote!((#lit, #pg_ty))
+            quote!(#lit)
         })
         .collect();
 
     let wg_presence_exprs: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|(f, _)| quote!(self.#f.is_some()))
+        .map(|f| quote!(self.#f.is_some()))
         .collect();
 
     let single_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => match &self.#f {
                     ::core::option::Option::Some(v) => {
@@ -128,7 +130,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let batch_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -196,7 +198,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ));
             });
         }
-        for (wg_field, _) in &separate_write_guards {
+        for wg_field in &separate_write_guards {
             let ty = column_type(&annotations, wg_field)?;
             let lit = syn::LitStr::new(
                 wg_field.to_string().trim_start_matches("r#"),
@@ -293,11 +295,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             type Model = #name;
             type Key = #pk_ident;
 
-            fn identity_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+            fn identity_columns() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#id_col_entries),*]
             }
 
-            fn write_guard_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+            fn write_guard_columns() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#wg_col_entries),*]
             }
 
@@ -413,35 +415,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     })
-}
-
-fn column_pg_type(
-    annotations: &annotations::Annotations,
-    field: &Ident,
-) -> syn::Result<TokenStream> {
-    annotations
-        .columns
-        .iter()
-        .find_map(|column| match column {
-            Column::Scalar {
-                name, ty, pg_type, ..
-            } if name == field => {
-                let underlying = annotations::underlying(ty);
-                Some(match pg_type {
-                    annotations::ColumnType::Declared(s, _) => quote!(#s),
-                    annotations::ColumnType::Inherited => {
-                        quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
-                    }
-                })
-            }
-            _ => None,
-        })
-        .ok_or_else(|| {
-            syn::Error::new_spanned(
-                field,
-                "a primary key or write_guard column must be a scalar field",
-            )
-        })
 }
 
 fn column_type<'a>(

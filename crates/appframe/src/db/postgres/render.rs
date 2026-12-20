@@ -9,7 +9,6 @@ use crate::db::query::Error;
 use crate::db::query::render::Renderer;
 use crate::db::query::render::extract_text;
 use crate::db::query::render::push_identifier;
-use crate::db::query::value::is_array;
 use std::sync::Arc;
 
 pub(crate) fn push_placeholder(sql: &mut String, index: usize) {
@@ -60,7 +59,7 @@ pub(crate) fn pattern(
         op,
         NotContains | NotStartsWith | NotEndsWith | NotLike | NotILike
     );
-    if is_array(col.pg_type()) {
+    if col.value_kind().is_array() {
         if negated {
             r.sql.push_str("NOT (");
         }
@@ -80,7 +79,7 @@ pub(crate) fn pattern(
         r.sql.push(' ');
         return r.push(Arc::clone(value));
     }
-    let text = escape_like_pattern(&extract_text(value, column, col.pg_type())?);
+    let text = escape_like_pattern(&extract_text(value, column, col.value_kind())?);
     let pattern = match op {
         StartsWith | NotStartsWith => format!("{text}%"),
         EndsWith | NotEndsWith => format!("%{text}"),

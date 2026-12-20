@@ -74,11 +74,9 @@ fn render_entry<P: PatchRow>(
             first_set = false;
             push_identifier(&mut sql, spec.name);
             sql.push_str(" = ");
-            let expression = meta
-                .columns
-                .iter()
-                .find(|c| c.name == spec.name)
-                .and_then(|column| column.sqlite_default)
+            let expression = spec
+                .updated_at_default
+                .map(|d| d.sqlite)
                 .unwrap_or(SQLITE_NOW_EXPR);
             sql.push_str(expression);
         }
@@ -104,7 +102,7 @@ fn render_entry<P: PatchRow>(
             actual: bound_ids,
         });
     }
-    for (idx, (col, _)) in id_cols.iter().enumerate() {
+    for (idx, col) in id_cols.iter().enumerate() {
         if idx > 0 {
             sql.push_str(" AND ");
         }
@@ -113,7 +111,7 @@ fn render_entry<P: PatchRow>(
     }
 
     let wg_cols = P::write_guard_columns();
-    for (idx, (col, _)) in wg_cols.iter().enumerate() {
+    for (idx, col) in wg_cols.iter().enumerate() {
         if entry.bind_single_write_guard(idx, &mut arguments, &mut values)? {
             sql.push_str(" AND ");
             push_identifier(&mut sql, col);
@@ -192,14 +190,14 @@ where
                 let mut dummy = Vec::new();
                 entry.bind_single_identity(&mut args, &mut dummy)?;
                 let mut where_sql = String::new();
-                for (idx, (col, _)) in id_cols.iter().enumerate() {
+                for (idx, col) in id_cols.iter().enumerate() {
                     if idx > 0 {
                         where_sql.push_str(" AND ");
                     }
                     push_identifier(&mut where_sql, col);
                     where_sql.push_str(" = ?");
                 }
-                for (idx, (col, _)) in wg_cols.iter().enumerate() {
+                for (idx, col) in wg_cols.iter().enumerate() {
                     if entry.bind_single_write_guard(idx, &mut args, &mut dummy)? {
                         where_sql.push_str(" AND ");
                         push_identifier(&mut where_sql, col);

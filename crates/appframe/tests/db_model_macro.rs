@@ -208,14 +208,17 @@ fn models_support_schema_and_equality_by_default() {
 
 #[test]
 fn id_newtypes_generate_db_type_and_copy_when_supported() {
-    assert_eq!(<ItemId as DbType>::PG_TYPE, "uuid");
-    assert_eq!(<ItemId as DbType>::PG_DEFAULT, Some("uuidv7()"));
+    assert_eq!(<ItemId as DbType>::SQL_TYPE.postgres, "uuid");
+    assert_eq!(
+        <ItemId as DbType>::DEFAULT_SQL.map(|d| d.postgres),
+        Some("uuidv7()")
+    );
     let copy_id = ItemId(Uuid::nil());
     let copied = copy_id;
     assert_eq!(copy_id, copied);
 
-    assert_eq!(<CodeId as DbType>::PG_TYPE, "text");
-    assert_eq!(<CodeId as DbType>::PG_DEFAULT, None);
+    assert_eq!(<CodeId as DbType>::SQL_TYPE.postgres, "text");
+    assert_eq!(<CodeId as DbType>::DEFAULT_SQL, None);
     let _code = CodeId("abc".to_owned());
 }
 
@@ -481,10 +484,10 @@ db_model! {
 fn explicit_storage_applies_to_columns_and_inherited_defaults() {
     let tables = [EngineRecord::meta().into_table()];
     let label = &tables[0].columns[1];
-    assert_eq!(label.pg_type, "varchar");
-    assert_eq!(label.sqlite_type, "varchar(20)");
-    assert_eq!(label.pg_default, Some("'pg'"));
-    assert_eq!(label.sqlite_default, Some("'sq'"));
+    assert_eq!(label.sql_type.postgres, "varchar");
+    assert_eq!(label.sql_type.sqlite, "varchar(20)");
+    assert_eq!(label.default_sql.map(|d| d.postgres), Some("'pg'"));
+    assert_eq!(label.default_sql.map(|d| d.sqlite), Some("'sq'"));
     #[cfg(feature = "postgres")]
     {
         let sql =

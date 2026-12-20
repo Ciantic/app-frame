@@ -210,24 +210,45 @@ fn insert_remove_and_contains() {
 
 #[test]
 fn a_column_carries_its_declared_type() {
-    assert_eq!(WidgetColumn::Name.pg_type(), "text");
-    assert_eq!(WidgetColumn::CreatedAt.pg_type(), "timestamptz");
+    assert_eq!(WidgetColumn::Name.sql_type().postgres, "text");
+    assert_eq!(WidgetColumn::CreatedAt.sql_type().postgres, "timestamptz");
 }
 
 #[test]
 fn a_column_carries_the_type_inherited_from_its_field_type() {
-    assert_eq!(WidgetColumn::Id.sqlite_type(), "text");
+    assert_eq!(WidgetColumn::Id.sql_type().sqlite, "text");
     assert_eq!(
-        WidgetColumn::Id.sqlite_default(),
+        WidgetColumn::Id.default_sql().map(|d| d.sqlite),
         Some(appframe::db::SQLITE_UUIDV7_EXPR)
     );
-    assert_eq!(WidgetColumn::Id.pg_type(), "uuid");
+    assert_eq!(WidgetColumn::Id.sql_type().postgres, "uuid");
 }
 
 #[test]
 fn a_column_carries_its_default() {
-    assert_eq!(WidgetColumn::Id.pg_default(), Some("uuidv7()"));
-    assert_eq!(WidgetColumn::Name.pg_default(), None);
+    assert_eq!(
+        WidgetColumn::Id.default_sql().map(|d| d.postgres),
+        Some("uuidv7()")
+    );
+    assert_eq!(WidgetColumn::Name.default_sql(), None);
+}
+
+#[test]
+fn a_column_carries_its_value_kind() {
+    use appframe::db::ScalarKind;
+    use appframe::db::ValueKind;
+    assert_eq!(
+        WidgetColumn::Id.value_kind(),
+        ValueKind::Scalar(ScalarKind::Uuid)
+    );
+    assert_eq!(
+        WidgetColumn::Name.value_kind(),
+        ValueKind::Scalar(ScalarKind::Text)
+    );
+    assert_eq!(
+        WidgetColumn::Version.value_kind(),
+        ValueKind::Scalar(ScalarKind::Int64)
+    );
 }
 
 #[test]
@@ -281,13 +302,19 @@ fn all_columns_are_in_declaration_order() {
     );
 }
 
+#[cfg(feature = "postgres")]
 #[test]
-fn pg_types_follow_the_selection_order() {
+fn sql_types_follow_the_selection_order() {
     let columns: Columns<WidgetColumn> = [WidgetColumn::Version, WidgetColumn::Id]
         .into_iter()
         .collect();
 
-    assert_eq!(columns.pg_types().collect::<Vec<_>>(), ["bigint", "uuid"]);
+    assert_eq!(
+        columns
+            .sql_types(appframe::db::Dialect::Postgres)
+            .collect::<Vec<_>>(),
+        ["bigint", "uuid"]
+    );
 }
 
 #[test]
@@ -297,8 +324,9 @@ fn metadata_columns_are_the_enum_variants() {
     assert_eq!(meta.columns().len(), WidgetColumn::all().len());
     for (column, variant) in meta.columns().iter().zip(WidgetColumn::all()) {
         assert_eq!(column.name, variant.name());
-        assert_eq!(column.pg_type, variant.pg_type());
-        assert_eq!(column.pg_default, variant.pg_default());
+        assert_eq!(column.value_kind, variant.value_kind());
+        assert_eq!(column.sql_type, variant.sql_type());
+        assert_eq!(column.default_sql, variant.default_sql());
         assert_eq!(column.nullable, variant.nullable());
         assert_eq!(column.query_ops, variant.query_ops());
         assert_eq!(column.orderable, variant.orderable());
@@ -345,7 +373,7 @@ fn a_flattened_table_matches_the_metadata_columns() {
     assert_eq!(meta.columns().len(), FrameColumn::all().len());
     for (column, variant) in meta.columns().iter().zip(FrameColumn::all()) {
         assert_eq!(column.name, variant.name());
-        assert_eq!(column.pg_type, variant.pg_type());
+        assert_eq!(column.sql_type, variant.sql_type());
         assert_eq!(column.nullable, variant.nullable());
     }
 }
@@ -376,8 +404,8 @@ fn a_flattened_column_resolves_by_name() {
 fn a_column_keeps_its_fragment_metadata() {
     let column = FrameColumn::Size(SizeColumn::Width);
 
-    assert_eq!(column.pg_type(), "int4");
-    assert_eq!(column.pg_default(), None);
+    assert_eq!(column.sql_type().postgres, "int4");
+    assert_eq!(column.default_sql(), None);
     assert!(!column.nullable());
     assert!(column.query_ops().is_empty());
 }

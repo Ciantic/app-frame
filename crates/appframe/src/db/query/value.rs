@@ -3,6 +3,8 @@
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
 use crate::db::codec::DbRow;
+use crate::db::codec::ScalarKind;
+use crate::db::codec::ValueKind;
 use crate::db::query::Error;
 use crate::schema::FilterOperator;
 use chrono::DateTime;
@@ -99,39 +101,6 @@ where
     }
 }
 
-/// Whether the column holds an array.
-pub(crate) fn is_array(pg_type: &str) -> bool {
-    pg_type.trim().ends_with("[]")
-}
-
-/// The element type of an array column type, or the type itself.
-pub(crate) fn element_pg_type(pg_type: &'static str) -> &'static str {
-    match pg_type.trim().strip_suffix("[]") {
-        Some(element) => element.trim(),
-        None => pg_type.trim(),
-    }
-}
-
-/// The type name without its array suffix and its length modifier, so `varchar(20)[]` becomes `varchar`.
-pub(crate) fn base_name(pg_type: &str) -> &str {
-    let trimmed = pg_type.trim();
-    let elem = trimmed.strip_suffix("[]").map_or(trimmed, str::trim);
-
-    match elem.split_once('(') {
-        Some((base, _)) => base.trim(),
-        None => elem,
-    }
-}
-
-/// Whether a column type is a text type (for `contains`/`starts_with`/`ends_with` rendering).
-pub(crate) fn is_text(pg_type: &str) -> bool {
-    !is_array(pg_type)
-        && matches!(
-            base_name(pg_type).to_ascii_lowercase().as_str(),
-            "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext"
-        )
-}
-
 /// The JSON kind of a value, for an error that says what arrived.
 pub(crate) fn describe(value: &Value) -> &'static str {
     match value {
@@ -154,23 +123,18 @@ enum Shape {
 }
 
 impl Shape {
-    fn for_pg_type(pg_type: &str) -> Self {
-        match base_name(pg_type).to_ascii_lowercase().as_str() {
-            "bool" | "boolean" => Shape::Bool,
-            "int2" | "smallint" | "int4" | "int" | "integer" | "int8" | "bigint" | "float4"
-            | "real" | "float8" | "double precision" => Shape::Number,
-            "text"
-            | "varchar"
-            | "character varying"
-            | "bpchar"
-            | "char"
-            | "name"
-            | "citext"
-            | "uuid"
-            | "date"
-            | "timestamptz"
-            | "timestamp with time zone" => Shape::Text,
-            _ => Shape::Any,
+    fn for_scalar(kind: ScalarKind) -> Self {
+        match kind {
+            ScalarKind::Bool => Shape::Bool,
+            ScalarKind::Int16
+            | ScalarKind::Int32
+            | ScalarKind::Int64
+            | ScalarKind::Float32
+            | ScalarKind::Float64 => Shape::Number,
+            ScalarKind::Text | ScalarKind::Uuid | ScalarKind::Date | ScalarKind::DateTime => {
+                Shape::Text
+            }
+            ScalarKind::Decimal | ScalarKind::Json | ScalarKind::Bytes => Shape::Any,
         }
     }
 
@@ -189,16 +153,16 @@ impl Shape {
 }
 
 /// Parses one JSON value into `T`, blaming the column for a wrong shape or malformed value.
-pub fn decode_json_scalar<T: DeserializeOwned + Bind>(
+pub fn decode_json_scalar<T: DeserializeOwned + Bind + DbCodec>(
     column: &'static str,
-    pg_type: &'static str,
     value: &Value,
 ) -> Result<Arc<dyn Bind>, Error> {
-    let shape = Shape::for_pg_type(pg_type);
-    if !shape.accepts(value, is_array(pg_type)) {
+    let kind = T::VALUE_KIND;
+    let shape = Shape::for_scalar(kind.element());
+    if !shape.accepts(value, kind.is_array()) {
         return Err(Error::WrongType {
             column,
-            pg_type: pg_type.to_owned(),
+            value_type: kind.as_str(),
             actual: describe(value).to_owned(),
         });
     }
@@ -207,16 +171,15 @@ pub fn decode_json_scalar<T: DeserializeOwned + Bind>(
         Ok(parsed) => Ok(Arc::new(parsed)),
         Err(error) => Err(Error::InvalidValue {
             column,
-            pg_type: pg_type.to_owned(),
+            value_type: kind.as_str(),
             reason: without_position(&error),
         }),
     }
 }
 
 /// Parses a JSON array into `Vec<E>` as a [`BindList`], returning its element count.
-pub fn decode_json_list<E: DeserializeOwned + Bind>(
+pub fn decode_json_list<E: DeserializeOwned + Bind + DbCodec>(
     column: &'static str,
-    pg_type: &'static str,
     operator: FilterOperator,
     value: &Value,
 ) -> Result<(Arc<dyn BindList>, usize), Error>
@@ -231,12 +194,13 @@ where
         });
     };
 
-    let elem_shape = Shape::for_pg_type(element_pg_type(pg_type));
+    let elem_kind = E::VALUE_KIND.element();
+    let elem_shape = Shape::for_scalar(elem_kind);
     for item in items {
         if !elem_shape.accepts(item, false) {
             return Err(Error::WrongType {
                 column,
-                pg_type: pg_type.to_owned(),
+                value_type: E::VALUE_KIND.as_str(),
                 actual: describe(item).to_owned(),
             });
         }
@@ -249,7 +213,7 @@ where
         }
         Err(error) => Err(Error::InvalidValue {
             column,
-            pg_type: pg_type.to_owned(),
+            value_type: E::VALUE_KIND.as_str(),
             reason: without_position(&error),
         }),
     }
@@ -279,30 +243,28 @@ pub enum JoinKeyVal {
 
 /// Extracts a join-key column from `row`, returning `None` if the value is SQL `NULL`.
 pub(crate) fn extract_join_key(
-    pg_type: &str,
+    kind: ValueKind,
     row: &DbRow,
     column: &str,
 ) -> Result<Option<JoinKeyVal>, Error> {
     if row.is_null(column)? {
         return Ok(None);
     }
-    let val = match base_name(pg_type).to_ascii_lowercase().as_str() {
-        "uuid" => JoinKeyVal::Uuid(Uuid::decode_db(row, column)?),
-        "int2" | "smallint" => JoinKeyVal::I16(i16::decode_db(row, column)?),
-        "int4" | "int" | "integer" => JoinKeyVal::I32(i32::decode_db(row, column)?),
-        "int8" | "bigint" => JoinKeyVal::I64(i64::decode_db(row, column)?),
-        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => {
-            JoinKeyVal::String(String::decode_db(row, column)?)
-        }
-        "bool" | "boolean" => JoinKeyVal::Bool(bool::decode_db(row, column)?),
-        "date" => JoinKeyVal::Date(NaiveDate::decode_db(row, column)?),
-        "timestamptz" | "timestamp with time zone" => {
+    let val = match kind {
+        ValueKind::Scalar(ScalarKind::Uuid) => JoinKeyVal::Uuid(Uuid::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Int16) => JoinKeyVal::I16(i16::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Int32) => JoinKeyVal::I32(i32::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Int64) => JoinKeyVal::I64(i64::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Text) => JoinKeyVal::String(String::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Bool) => JoinKeyVal::Bool(bool::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::Date) => JoinKeyVal::Date(NaiveDate::decode_db(row, column)?),
+        ValueKind::Scalar(ScalarKind::DateTime) => {
             JoinKeyVal::DateTime(DateTime::<Utc>::decode_db(row, column)?)
         }
         other => {
             return Err(Error::UnsupportedType {
                 column: Box::leak(column.to_owned().into_boxed_str()),
-                pg_type: other.to_owned(),
+                value_type: other.as_str(),
             });
         }
     };

@@ -88,7 +88,7 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
     let mut definition = format!(
         "    {} {}",
         identifier(column.name, problems),
-        column.pg_type,
+        column.sql_type.postgres,
     );
     if let Some(expression) = column.generated {
         let expression = expression.postgres;
@@ -102,7 +102,7 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
     }
     if column.generated.is_none()
         && column.identity.is_none()
-        && let Some(default) = column.pg_default
+        && let Some(default) = column.default_sql.map(|d| d.postgres)
     {
         definition.push_str(&format!(" default {default}"));
     }

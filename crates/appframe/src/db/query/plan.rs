@@ -11,6 +11,7 @@ use crate::db::Queryable;
 use crate::db::SelectRow;
 use crate::db::codec::DbRow;
 use crate::db::codec::FromDbRow;
+use crate::db::codec::ValueKind;
 use crate::db::query::Bind;
 use crate::db::query::Combinator;
 use crate::db::query::Error;
@@ -45,8 +46,8 @@ pub struct PlannedChildSql {
     pub params: Vec<Option<Arc<dyn Bind>>>,
     dialect: Dialect,
     pub(crate) join_col_names: Vec<&'static str>,
-    #[cfg(feature = "postgres")]
-    pub(crate) join_col_types: Vec<&'static str>,
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(crate) join_col_kinds: Vec<ValueKind>,
 }
 
 impl PlannedChildSql {
@@ -216,9 +217,9 @@ pub fn render_child_batch_plan(
         &all_extra,
     )?;
 
-    let (parent_pred, join_col_names, join_col_types) =
+    let (parent_pred, join_col_names, join_col_kinds) =
         render_parent_key_predicate(columns, target_join_cols, dialect)?;
-    let key_count = join_col_types.len();
+    let key_count = join_col_kinds.len();
 
     let mut renderer = Renderer::new(limits, dialect);
     renderer.placeholders = key_count;
@@ -308,8 +309,7 @@ pub fn render_child_batch_plan(
         params,
         dialect,
         join_col_names,
-        #[cfg(feature = "postgres")]
-        join_col_types,
+        join_col_kinds,
     })
 }
 
@@ -317,9 +317,10 @@ fn render_parent_key_predicate(
     columns: &[&'static dyn ErasedColumn],
     target_join_cols: &[&str],
     dialect: Dialect,
-) -> Result<(String, Vec<&'static str>, Vec<&'static str>), Error> {
+) -> Result<(String, Vec<&'static str>, Vec<ValueKind>), Error> {
+    let mut join_cols = Vec::with_capacity(target_join_cols.len());
     let mut col_names = Vec::with_capacity(target_join_cols.len());
-    let mut col_types = Vec::with_capacity(target_join_cols.len());
+    let mut col_kinds = Vec::with_capacity(target_join_cols.len());
 
     for &target_col in target_join_cols {
         let Some(col) = find_col(columns, target_col) else {
@@ -328,12 +329,13 @@ fn render_parent_key_predicate(
                 known: columns.iter().map(|c| c.name()).collect(),
             });
         };
+        join_cols.push(col);
         col_names.push(col.name());
-        col_types.push(col.pg_type());
+        col_kinds.push(col.value_kind());
     }
 
-    let pred = dispatch_dialect!(dialect, plan::parent_key_predicate(&col_names, &col_types));
-    Ok((pred, col_names, col_types))
+    let pred = dispatch_dialect!(dialect, plan::parent_key_predicate(&join_cols));
+    Ok((pred, col_names, col_kinds))
 }
 
 /// Extracts join key tuples from `rows` for `join_cols` using column metadata `columns`.
@@ -342,7 +344,7 @@ pub(crate) fn extract_row_join_keys(
     join_cols: &[&str],
     rows: &[DbRow],
 ) -> Result<Vec<Option<Vec<JoinKeyVal>>>, Error> {
-    let mut pg_types = Vec::with_capacity(join_cols.len());
+    let mut col_kinds = Vec::with_capacity(join_cols.len());
     for &col_name in join_cols {
         let Some(col) = find_col(columns, col_name) else {
             return Err(Error::UnknownColumn {
@@ -350,15 +352,15 @@ pub(crate) fn extract_row_join_keys(
                 known: columns.iter().map(|c| c.name()).collect(),
             });
         };
-        pg_types.push(col.pg_type());
+        col_kinds.push(col.value_kind());
     }
 
     let mut keys = Vec::with_capacity(rows.len());
     for row in rows {
         let mut tuple = Vec::with_capacity(join_cols.len());
         let mut all_present = true;
-        for (&col_name, &pg_type) in join_cols.iter().zip(&pg_types) {
-            match extract_join_key(pg_type, row, col_name)? {
+        for (&col_name, &kind) in join_cols.iter().zip(&col_kinds) {
+            match extract_join_key(kind, row, col_name)? {
                 Some(val) => tuple.push(val),
                 None => {
                     all_present = false;

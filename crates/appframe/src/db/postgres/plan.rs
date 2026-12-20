@@ -1,37 +1,36 @@
 use crate::db::Db;
 use crate::db::Dialect;
+use crate::db::ErasedColumn;
 use crate::db::PgDb;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
 use crate::db::codec::DbRow;
+use crate::db::codec::ScalarKind;
+use crate::db::codec::ValueKind;
 use crate::db::query::Error;
 use crate::db::query::JoinKeyVal;
 use crate::db::query::plan::PlannedChildSql;
 use crate::db::query::render::push_identifier;
-use crate::db::query::value::base_name;
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;
 use uuid::Uuid;
 
-pub(crate) fn parent_key_predicate(
-    col_names: &[&'static str],
-    col_types: &[&'static str],
-) -> String {
-    if col_names.len() == 1 {
+pub(crate) fn parent_key_predicate(cols: &[&'static dyn ErasedColumn]) -> String {
+    if cols.len() == 1 {
         let mut pred = String::new();
-        push_identifier(&mut pred, col_names[0]);
+        push_identifier(&mut pred, cols[0].name());
         pred.push_str(" = ANY($1)");
         return pred;
     }
 
-    let mut target_idents = Vec::with_capacity(col_names.len());
-    let mut unnest_exprs = Vec::with_capacity(col_names.len());
-    for (idx, (&name, &pg_type)) in col_names.iter().zip(col_types).enumerate() {
+    let mut target_idents = Vec::with_capacity(cols.len());
+    let mut unnest_exprs = Vec::with_capacity(cols.len());
+    for (idx, col) in cols.iter().enumerate() {
         let mut ident = String::new();
-        push_identifier(&mut ident, name);
+        push_identifier(&mut ident, col.name());
         target_idents.push(ident);
-        unnest_exprs.push(format!("${}::{pg_type}[]", idx + 1));
+        unnest_exprs.push(format!("${}::{}[]", idx + 1, col.sql_type().postgres));
     }
 
     format!(
@@ -51,14 +50,14 @@ pub(crate) async fn execute_batches(
     key_batches: &[Vec<JoinKeyVal>],
 ) -> Result<Vec<DbRow>, Error> {
     let mut arguments = DbArguments::for_dialect(Dialect::Postgres);
-    for (idx, pg_type) in plan.join_col_types.iter().enumerate() {
+    for (idx, &kind) in plan.join_col_kinds.iter().enumerate() {
         let col_keys: Vec<JoinKeyVal> = key_batches
             .iter()
             .filter_map(|tuple| tuple.get(idx).cloned())
             .collect();
-        bind_join_key_array(pg_type, &col_keys, &mut arguments)?;
+        bind_join_key_array(kind, &col_keys, &mut arguments)?;
     }
-    for param in plan.params.iter().skip(plan.join_col_types.len()) {
+    for param in plan.params.iter().skip(plan.join_col_kinds.len()) {
         if let Some(value) = param {
             value.bind(&mut arguments)?;
         }
@@ -67,12 +66,12 @@ pub(crate) async fn execute_batches(
 }
 
 fn bind_join_key_array(
-    pg_type: &str,
+    kind: ValueKind,
     keys: &[JoinKeyVal],
     arguments: &mut DbArguments,
 ) -> Result<(), Error> {
-    match base_name(pg_type).to_ascii_lowercase().as_str() {
-        "uuid" => {
+    match kind {
+        ValueKind::Scalar(ScalarKind::Uuid) => {
             let vals: Vec<Uuid> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -82,7 +81,7 @@ fn bind_join_key_array(
                 .collect();
             Uuid::bind_list_refs(vals.iter(), arguments)?;
         }
-        "int2" | "smallint" => {
+        ValueKind::Scalar(ScalarKind::Int16) => {
             let vals: Vec<i16> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -92,7 +91,7 @@ fn bind_join_key_array(
                 .collect();
             i16::bind_list_refs(vals.iter(), arguments)?;
         }
-        "int4" | "int" | "integer" => {
+        ValueKind::Scalar(ScalarKind::Int32) => {
             let vals: Vec<i32> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -102,7 +101,7 @@ fn bind_join_key_array(
                 .collect();
             i32::bind_list_refs(vals.iter(), arguments)?;
         }
-        "int8" | "bigint" => {
+        ValueKind::Scalar(ScalarKind::Int64) => {
             let vals: Vec<i64> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -112,7 +111,7 @@ fn bind_join_key_array(
                 .collect();
             i64::bind_list_refs(vals.iter(), arguments)?;
         }
-        "text" | "varchar" | "character varying" | "bpchar" | "char" | "name" | "citext" => {
+        ValueKind::Scalar(ScalarKind::Text) => {
             let vals: Vec<String> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -122,7 +121,7 @@ fn bind_join_key_array(
                 .collect();
             String::bind_list_refs(vals.iter(), arguments)?;
         }
-        "bool" | "boolean" => {
+        ValueKind::Scalar(ScalarKind::Bool) => {
             let vals: Vec<bool> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -132,7 +131,7 @@ fn bind_join_key_array(
                 .collect();
             bool::bind_list_refs(vals.iter(), arguments)?;
         }
-        "date" => {
+        ValueKind::Scalar(ScalarKind::Date) => {
             let vals: Vec<NaiveDate> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -142,7 +141,7 @@ fn bind_join_key_array(
                 .collect();
             NaiveDate::bind_list_refs(vals.iter(), arguments)?;
         }
-        "timestamptz" | "timestamp with time zone" => {
+        ValueKind::Scalar(ScalarKind::DateTime) => {
             let vals: Vec<DateTime<Utc>> = keys
                 .iter()
                 .filter_map(|k| match k {
@@ -155,7 +154,7 @@ fn bind_join_key_array(
         other => {
             return Err(Error::UnsupportedType {
                 column: "join_key",
-                pg_type: other.to_owned(),
+                value_type: other.as_str(),
             });
         }
     }

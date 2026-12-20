@@ -26,10 +26,9 @@ pub(crate) fn expand(
 
     let mut variants = Vec::new();
     let mut names = Vec::new();
-    let mut types = Vec::new();
-    let mut sqlite_types = Vec::new();
-    let mut sqlite_defaults = Vec::new();
-    let mut defaults = Vec::new();
+    let mut value_kinds = Vec::new();
+    let mut sql_types = Vec::new();
+    let mut default_sqls = Vec::new();
     let mut nullability = Vec::new();
     let mut generated = Vec::new();
     let mut operators = Vec::new();
@@ -44,6 +43,7 @@ pub(crate) fn expand(
     let mut flattened = Vec::new();
     let mut tags = Vec::new();
     let mut handles = Vec::new();
+    let mut query_op_checks = Vec::new();
 
     for column in &annotations.columns {
         match column {
@@ -51,8 +51,8 @@ pub(crate) fn expand(
                 name: field,
                 ty,
                 nullable,
-                pg_type,
-                pg_default,
+                sql_type,
+                default_sql,
                 query_ops,
                 orderable,
                 generated: generated_expression,
@@ -63,8 +63,7 @@ pub(crate) fn expand(
                 let literal = column_name(field);
                 let ty = annotations::underlying(ty);
                 let declared = query_ops;
-                let [pg_type, sqlite_type, pg_default, sqlite_default] =
-                    super::storage_tokens(ty, pg_type, pg_default);
+                let [sql_type, default_sql] = super::storage_tokens(ty, sql_type, default_sql);
                 let query_ops: Vec<TokenStream> = query_ops
                     .iter()
                     .map(|operator| {
@@ -73,6 +72,15 @@ pub(crate) fn expand(
                         quote!(::appframe::schema::FilterOperator::#operator)
                     })
                     .collect();
+                if !query_ops.is_empty() {
+                    query_op_checks.push(quote! {
+                        ::appframe::db::assert_valid_query_ops(
+                            <#ty as ::appframe::db::DbCodec>::VALUE_KIND,
+                            #nullable,
+                            &[#(#query_ops),*],
+                        );
+                    });
+                }
 
                 let tag = tag(name, &variant);
                 let capabilities: Vec<Ident> = declared
@@ -104,10 +112,10 @@ pub(crate) fn expand(
                 variants.push(quote!(#variant));
                 names.push(quote!(Self::#variant => #literal));
                 literals.push(quote!(#literal => ::core::option::Option::Some(Self::#variant)));
-                sqlite_types.push(quote!(Self::#variant => #sqlite_type));
-                sqlite_defaults.push(quote!(Self::#variant => #sqlite_default));
-                types.push(quote!(Self::#variant => #pg_type));
-                defaults.push(quote!(Self::#variant => #pg_default));
+                value_kinds
+                    .push(quote!(Self::#variant => <#ty as ::appframe::db::DbCodec>::VALUE_KIND));
+                sql_types.push(quote!(Self::#variant => #sql_type));
+                default_sqls.push(quote!(Self::#variant => #default_sql));
                 nullability.push(quote!(Self::#variant => #nullable));
                 let generated_expression = match generated_expression {
                     Some([pg, sq]) => {
@@ -192,7 +200,6 @@ pub(crate) fn expand(
                     json_scalar_decoders.push(quote! {
                         Self::#variant => ::appframe::db::query::decode_json_scalar::<#ty>(
                             ::appframe::db::Column::name(self),
-                            ::appframe::db::Column::pg_type(self),
                             value,
                         )
                     });
@@ -202,7 +209,6 @@ pub(crate) fn expand(
                     json_list_decoders.push(quote! {
                         Self::#variant => ::appframe::db::query::decode_json_list::<#list_elem>(
                             ::appframe::db::Column::name(self),
-                            ::appframe::db::Column::pg_type(self),
                             operator,
                             value,
                         )
@@ -210,18 +216,10 @@ pub(crate) fn expand(
                 }
                 if has_elem && let Some(elem) = vec_elem {
                     json_elem_decoders.push(quote! {
-                        Self::#variant => {
-                            let elem_pg = ::appframe::db::Column::pg_type(self)
-                                .trim()
-                                .strip_suffix("[]")
-                                .unwrap_or(::appframe::db::Column::pg_type(self))
-                                .trim();
-                            ::appframe::db::query::decode_json_scalar::<#elem>(
-                                ::appframe::db::Column::name(self),
-                                elem_pg,
-                                value,
-                            )
-                        }
+                        Self::#variant => ::appframe::db::query::decode_json_scalar::<#elem>(
+                            ::appframe::db::Column::name(self),
+                            value,
+                        )
                     });
                 }
             }
@@ -238,15 +236,13 @@ pub(crate) fn expand(
 
                 variants.push(quote!(#variant(#ty)));
                 names.push(quote!(Self::#variant(inner) => ::appframe::db::Column::name(inner)));
-                sqlite_types.push(
-                    quote!(Self::#variant(inner) => ::appframe::db::Column::sqlite_type(inner)),
+                value_kinds.push(
+                    quote!(Self::#variant(inner) => ::appframe::db::Column::value_kind(inner)),
                 );
-                sqlite_defaults.push(
-                    quote!(Self::#variant(inner) => ::appframe::db::Column::sqlite_default(inner)),
-                );
-                types.push(quote!(Self::#variant(inner) => ::appframe::db::Column::pg_type(inner)));
-                defaults.push(
-                    quote!(Self::#variant(inner) => ::appframe::db::Column::pg_default(inner)),
+                sql_types
+                    .push(quote!(Self::#variant(inner) => ::appframe::db::Column::sql_type(inner)));
+                default_sqls.push(
+                    quote!(Self::#variant(inner) => ::appframe::db::Column::default_sql(inner)),
                 );
                 nullability
                     .push(quote!(Self::#variant(inner) => ::appframe::db::Column::nullable(inner)));
@@ -301,8 +297,9 @@ pub(crate) fn expand(
                    field's position.";
     let name_doc = "The column name as the database spells it.";
     let from_name_doc = "The column of that name, or `None` when the model has no such column.";
-    let type_doc = "The column type as DDL spells it.";
-    let default_doc = "The column default as DDL spells it, or `None` when the column has none.";
+    let value_kind_doc = "Canonical semantic value shape of this column.";
+    let type_doc = "The column type as DDL spells it per backend.";
+    let default_doc = "The column default as DDL spells it per backend, or `None` when none.";
     let nullable_doc = "Whether the column is nullable.";
     let generated_doc = "The generated-column expression, or `None` when the column is ordinary.";
     let ops_doc = "The comparisons the column may be queried with, in declaration order.";
@@ -376,31 +373,24 @@ pub(crate) fn expand(
                 }
             }
 
-            #[doc = #type_doc]
-            pub fn pg_type(self) -> &'static str {
+            #[doc = #value_kind_doc]
+            pub fn value_kind(self) -> ::appframe::db::ValueKind {
                 match self {
-                    #(#types),*
+                    #(#value_kinds),*
+                }
+            }
+
+            #[doc = #type_doc]
+            pub fn sql_type(self) -> ::appframe::db::DialectSql {
+                match self {
+                    #(#sql_types),*
                 }
             }
 
             #[doc = #default_doc]
-            pub fn pg_default(self) -> ::core::option::Option<&'static str> {
+            pub fn default_sql(self) -> ::core::option::Option<::appframe::db::DialectSql> {
                 match self {
-                    #(#defaults),*
-                }
-            }
-
-
-            pub fn sqlite_type(self) -> &'static str {
-                match self {
-                    #(#sqlite_types),*
-                }
-            }
-
-
-            pub fn sqlite_default(self) -> ::core::option::Option<&'static str> {
-                match self {
-                    #(#sqlite_defaults),*
+                    #(#default_sqls),*
                 }
             }
 
@@ -467,20 +457,16 @@ pub(crate) fn expand(
                 #columns::from_name(name)
             }
 
-            fn pg_type(self) -> &'static str {
-                #columns::pg_type(self)
+            fn value_kind(self) -> ::appframe::db::ValueKind {
+                #columns::value_kind(self)
             }
 
-            fn pg_default(self) -> ::core::option::Option<&'static str> {
-                #columns::pg_default(self)
+            fn sql_type(self) -> ::appframe::db::DialectSql {
+                #columns::sql_type(self)
             }
 
-            fn sqlite_type(self) -> &'static str {
-                #columns::sqlite_type(self)
-            }
-
-            fn sqlite_default(self) -> ::core::option::Option<&'static str> {
-                #columns::sqlite_default(self)
+            fn default_sql(self) -> ::core::option::Option<::appframe::db::DialectSql> {
+                #columns::default_sql(self)
             }
 
             fn nullable(self) -> bool {
@@ -522,7 +508,7 @@ pub(crate) fn expand(
                     #(#json_scalar_decoders,)*
                     _ => ::core::result::Result::Err(::appframe::db::query::Error::UnsupportedType {
                         column: ::appframe::db::Column::name(self),
-                        pg_type: ::appframe::db::Column::pg_type(self).into(),
+                        value_type: ::appframe::db::Column::value_kind(self).as_str(),
                     }),
                 }
             }
@@ -539,7 +525,7 @@ pub(crate) fn expand(
                     #(#json_list_decoders,)*
                     _ => ::core::result::Result::Err(::appframe::db::query::Error::UnsupportedType {
                         column: ::appframe::db::Column::name(self),
-                        pg_type: ::appframe::db::Column::pg_type(self).into(),
+                        value_type: ::appframe::db::Column::value_kind(self).as_str(),
                     }),
                 }
             }
@@ -555,7 +541,7 @@ pub(crate) fn expand(
                     #(#json_elem_decoders,)*
                     _ => ::core::result::Result::Err(::appframe::db::query::Error::UnsupportedType {
                         column: ::appframe::db::Column::name(self),
-                        pg_type: ::appframe::db::Column::pg_type(self).into(),
+                        value_type: ::appframe::db::Column::value_kind(self).as_str(),
                     }),
                 }
             }
@@ -607,6 +593,10 @@ pub(crate) fn expand(
                 deserializer.deserialize_str(ColumnVisitor)
             }
         }
+
+        const _: () = {
+            #(#query_op_checks)*
+        };
     })
 }
 
@@ -709,7 +699,7 @@ fn capability(operator: annotations::FilterOperator) -> Option<&'static str> {
     })
 }
 
-/// The element type `E` when `ty` is `Vec<E>`, or `None` otherwise.
+/// The element type `E` when `ty` is `Vec<E>` (excluding `Vec<u8>`), or `None` otherwise.
 fn vec_element_type(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::Type::Path(path) = ty else {
         return None;
@@ -721,10 +711,16 @@ fn vec_element_type(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
         return None;
     };
-    args.args.iter().find_map(|arg| match arg {
+    let elem = args.args.iter().find_map(|arg| match arg {
         syn::GenericArgument::Type(inner) => Some(inner),
         _ => None,
-    })
+    })?;
+    if let syn::Type::Path(elem_path) = elem
+        && elem_path.path.is_ident("u8")
+    {
+        return None;
+    }
+    Some(elem)
 }
 
 /// The column enum of a flattened field's type: its last path segment plus `Column`.

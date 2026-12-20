@@ -574,19 +574,19 @@ pub enum Error {
     /// The value has the wrong type for the column.
     WrongType {
         column: &'static str,
-        pg_type: String,
+        value_type: &'static str,
         actual: String,
     },
     /// The value has the right shape but does not parse, such as a bad uuid.
     InvalidValue {
         column: &'static str,
-        pg_type: String,
+        value_type: &'static str,
         reason: String,
     },
     /// The column type has no JSON spelling.
     UnsupportedType {
         column: &'static str,
-        pg_type: String,
+        value_type: &'static str,
     },
     /// A list operator was given an empty list.
     EmptyList {
@@ -745,20 +745,20 @@ impl fmt::Display for Error {
             ),
             Error::WrongType {
                 column,
-                pg_type,
+                value_type,
                 actual,
             } => write!(
                 formatter,
-                "column `{column}` is {pg_type}, the value is {actual}"
+                "column `{column}` is {value_type}, the value is {actual}"
             ),
             Error::InvalidValue {
                 column,
-                pg_type,
+                value_type,
                 reason,
-            } => write!(formatter, "column `{column}` is {pg_type}, {reason}"),
-            Error::UnsupportedType { column, pg_type } => write!(
+            } => write!(formatter, "column `{column}` is {value_type}, {reason}"),
+            Error::UnsupportedType { column, value_type } => write!(
                 formatter,
-                "column `{column}` is {pg_type}, which has no JSON filter value"
+                "column `{column}` is {value_type}, which has no JSON filter value"
             ),
             Error::EmptyList { operator } => {
                 write!(

@@ -98,7 +98,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 name: field,
                 ty,
                 nullable,
-                pg_default,
+                default_sql,
                 generated,
                 identity,
                 triggers,
@@ -117,7 +117,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     || annotations.created_at.as_ref() == Some(field)
                     || annotations.updated_at.as_ref() == Some(field)
                     || annotations.write_guards.contains(field);
-                let optional = match pg_default {
+                let optional = match default_sql {
                     ColumnDefault::Declared(_, _) | ColumnDefault::Inherited => true,
                     ColumnDefault::None => *nullable || identity.is_some(),
                 };
@@ -182,7 +182,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         }
                     });
 
-                    if matches!(pg_default, ColumnDefault::Inherited)
+                    if matches!(default_sql, ColumnDefault::Inherited)
                         && !*nullable
                         && input.generics.params.is_empty()
                     {
@@ -194,7 +194,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         let message = syn::LitStr::new(&message, field.span());
                         assertions.push(quote! {
                             const _: () = assert!(
-                                <#inner as ::appframe::db::DbType>::PG_DEFAULT.is_some() && <#inner as ::appframe::db::DbType>::SQLITE_DEFAULT.is_some(),
+                                <#inner as ::appframe::db::DbType>::DEFAULT_SQL.is_some(),
                                 #message
                             );
                         });

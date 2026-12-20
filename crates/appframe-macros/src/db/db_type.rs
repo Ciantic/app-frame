@@ -1,5 +1,4 @@
 use super::annotations;
-use super::optional;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::DeriveInput;
@@ -9,11 +8,12 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     let pg_type = &annotations.pg_type;
-    let pg_default = optional(annotations.pg_default.as_deref());
     let sqlite_type = &annotations.sqlite_type;
-    let sqlite_default = match &annotations.sqlite_default {
-        Some(sql) => quote!(::core::option::Option::Some(#sql)),
-        None => quote!(::core::option::Option::None),
+    let default_sql = match (&annotations.pg_default, &annotations.sqlite_default) {
+        (Some(pg), Some(sq)) => quote!(
+            ::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })
+        ),
+        _ => quote!(::core::option::Option::None),
     };
     let schema_impl = expand_type_schema(input, &annotations);
     let codec_impl = super::codec::expand(input).unwrap_or_else(|_| quote!());
@@ -21,15 +21,28 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(syn::parse_quote! {
         #[automatically_derived]
         impl #impl_generics ::appframe::db::DbType for #name #type_generics #where_clause {
-            const PG_TYPE: &'static str = #pg_type;
-            const SQLITE_TYPE: &'static str = #sqlite_type;
-            const PG_DEFAULT: ::core::option::Option<&'static str> = #pg_default;
-            const SQLITE_DEFAULT: ::core::option::Option<&'static str> = #sqlite_default;
+            const SQL_TYPE: ::appframe::db::DialectSql = ::appframe::db::DialectSql {
+                postgres: #pg_type,
+                sqlite: #sqlite_type,
+            };
+            const DEFAULT_SQL: ::core::option::Option<::appframe::db::DialectSql> = #default_sql;
         }
 
         #codec_impl
         #schema_impl
     })
+}
+
+fn sqlite_default_is_uuidv7(expr: Option<&syn::Expr>) -> bool {
+    matches!(
+        expr,
+        Some(syn::Expr::Path(path))
+            if path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "SQLITE_UUIDV7_EXPR")
+    )
 }
 
 fn expand_type_schema(
@@ -48,7 +61,8 @@ fn expand_type_schema(
     let field = &fields.unnamed[0];
     let inner_ty = &field.ty;
     let name = &input.ident;
-    let is_uuidv7 = annotations.pg_default.as_deref() == Some("uuidv7()")
+    let is_uuidv7 = (annotations.pg_default.as_deref() == Some("uuidv7()")
+        || sqlite_default_is_uuidv7(annotations.sqlite_default.as_ref()))
         && matches!(
             inner_ty,
             syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Uuid")

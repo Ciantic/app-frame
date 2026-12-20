@@ -74,7 +74,7 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
             .iter()
             .find(|c| c.name == pk_name)
             .and_then(|c| {
-                if c.identity.is_some() && c.sqlite_type.eq_ignore_ascii_case("integer") {
+                if c.identity.is_some() && c.sql_type.sqlite.eq_ignore_ascii_case("integer") {
                     Some(pk_name)
                 } else {
                     None
@@ -139,13 +139,13 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
 }
 
 fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
-    let sqlite_type = column.sqlite_type;
+    let sqlite_type = column.sql_type.sqlite;
     if is_rowid_pk {
         return format!("    {} integer primary key", identifier(column.name));
     }
 
     let mut definition = format!("    {} {sqlite_type}", identifier(column.name));
-    if super::is_sqlite_decimal(column.sqlite_type) {
+    if super::is_sqlite_decimal(sqlite_type) {
         definition.push_str(" collate appframe_decimal");
     }
     if let Some(expression) = column.generated {
@@ -156,7 +156,7 @@ fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
         definition.push_str(" not null");
     }
     if column.generated.is_none()
-        && let Some(default) = column.sqlite_default
+        && let Some(default) = column.default_sql.map(|d| d.sqlite)
     {
         definition.push_str(&format!(" default {default}"));
     }

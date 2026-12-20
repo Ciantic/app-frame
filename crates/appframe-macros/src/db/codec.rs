@@ -33,6 +33,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::appframe::db::DbCodec for #name #type_generics #where_clause {
+            const VALUE_KIND: ::appframe::db::ValueKind =
+                <#inner_ty as ::appframe::db::DbCodec>::VALUE_KIND;
+
             fn bind_db(
                 &self,
                 args: &mut ::appframe::db::DbArguments,

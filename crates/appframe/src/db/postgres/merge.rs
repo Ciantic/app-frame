@@ -1,4 +1,3 @@
-use super::codec::is_array_pg_type;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbCodec;
@@ -97,7 +96,7 @@ where
                 let diag_sql = if missing_indices.len() == 1 {
                     entries[missing_indices[0]].bind_single_identity(&mut args, &mut dummy)?;
                     let mut where_sql = String::new();
-                    for (idx, (col, _)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
                         if idx > 0 {
                             where_sql.push_str(" AND ");
                         }
@@ -106,17 +105,26 @@ where
                     }
                     format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
                 } else if id_cols.len() == 1 {
+                    let pg_ty = meta
+                        .column(id_cols[0])
+                        .expect("column in table metadata")
+                        .sql_type
+                        .postgres;
                     P::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
                     let mut col_sql = String::new();
-                    push_identifier(&mut col_sql, id_cols[0].0);
+                    push_identifier(&mut col_sql, id_cols[0]);
                     format!(
-                        "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{}[])",
-                        id_cols[0].1
+                        "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = ANY($1::{pg_ty}[])"
                     )
                 } else {
                     let mut col_list = String::new();
                     let mut unnest_args = String::new();
-                    for (idx, (col, pg_ty)) in id_cols.iter().enumerate() {
+                    for (idx, col) in id_cols.iter().enumerate() {
+                        let pg_ty = meta
+                            .column(col)
+                            .expect("column in table metadata")
+                            .sql_type
+                            .postgres;
                         if idx > 0 {
                             col_list.push_str(", ");
                             unnest_args.push_str(", ");
@@ -220,7 +228,12 @@ fn render<P: MergeRow>(
     let mut insert_col_names = Vec::new();
     let mut insert_val_exprs = Vec::new();
 
-    for (idx, (col, pg_ty)) in pk_cols.iter().enumerate() {
+    for (idx, col) in pk_cols.iter().enumerate() {
+        let pg_ty = meta
+            .column(col)
+            .expect("column in table metadata")
+            .sql_type
+            .postgres;
         let alias = format!("k_{idx}");
         P::bind_pk_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
@@ -231,7 +244,12 @@ fn render<P: MergeRow>(
         insert_val_exprs.push(format!("_v.{}", quoted(&alias)));
     }
 
-    for (idx, (wg_col, wg_pg_ty)) in separate_write_guards.iter().enumerate() {
+    for (idx, wg_col) in separate_write_guards.iter().enumerate() {
+        let wg_pg_ty = meta
+            .column(wg_col)
+            .expect("column in table metadata")
+            .sql_type
+            .postgres;
         let alias = format!("wg_{idx}");
         P::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
@@ -258,10 +276,12 @@ fn render<P: MergeRow>(
     }
 
     for (col_idx, (spec, presence)) in merge_cols.iter().zip(col_presences).enumerate() {
+        let pg_ty = spec.sql_type.postgres;
+        let is_array = spec.value_kind.is_array();
         match presence {
             ColPresence::AllAbsent => {
                 if spec.is_updated_at {
-                    let def_sql = spec.default_sql.unwrap_or("now()");
+                    let def_sql = spec.default_sql.map(|d| d.postgres).unwrap_or("now()");
                     set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
                 }
             }
@@ -269,15 +289,11 @@ fn render<P: MergeRow>(
                 let v_alias = format!("v_{col_idx}");
                 P::bind_merge_column(entries, col_idx, &mut arguments, &mut values)?;
                 placeholders += 1;
-                let bind_ty = if is_array_pg_type(spec.pg_type) {
-                    "text"
-                } else {
-                    spec.pg_type
-                };
+                let bind_ty = if is_array { "text" } else { pg_ty };
                 unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
                 values_cols.push(quoted(&v_alias));
-                let val_expr = if is_array_pg_type(spec.pg_type) {
-                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                let val_expr = if is_array {
+                    format!("_v.{}::{pg_ty}", quoted(&v_alias))
                 } else {
                     format!("_v.{}", quoted(&v_alias))
                 };
@@ -299,23 +315,19 @@ fn render<P: MergeRow>(
 
                 P::bind_merge_column(entries, col_idx, &mut arguments, &mut values)?;
                 placeholders += 1;
-                let bind_ty = if is_array_pg_type(spec.pg_type) {
-                    "text"
-                } else {
-                    spec.pg_type
-                };
+                let bind_ty = if is_array { "text" } else { pg_ty };
                 unnest_args.push(format!("${placeholders}::{bind_ty}[]"));
                 values_cols.push(quoted(&v_alias));
 
-                let val_expr = if is_array_pg_type(spec.pg_type) {
-                    format!("_v.{}::{}", quoted(&v_alias), spec.pg_type)
+                let val_expr = if is_array {
+                    format!("_v.{}::{pg_ty}", quoted(&v_alias))
                 } else {
                     format!("_v.{}", quoted(&v_alias))
                 };
                 let insert_else = spec
                     .default_sql
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("NULL::{}", spec.pg_type));
+                    .map(|d| d.postgres.to_owned())
+                    .unwrap_or_else(|| format!("NULL::{pg_ty}"));
                 insert_col_names.push(quoted(spec.name));
                 insert_val_exprs.push(format!(
                     "CASE WHEN _v.{} THEN {val_expr} ELSE {insert_else} END",
@@ -323,7 +335,10 @@ fn render<P: MergeRow>(
                 ));
                 if !spec.is_created_at {
                     let update_else = if spec.is_updated_at {
-                        spec.default_sql.unwrap_or("now()").to_owned()
+                        spec.default_sql
+                            .map(|d| d.postgres)
+                            .unwrap_or("now()")
+                            .to_owned()
                     } else {
                         format!("_t.{}", quoted(spec.name))
                     };
@@ -344,7 +359,7 @@ fn render<P: MergeRow>(
     }
 
     if set_clauses.is_empty() {
-        let (pk_col, _) = pk_cols[0];
+        let pk_col = pk_cols[0];
         set_clauses.push(format!("{} = _t.{}", quoted(pk_col), quoted(pk_col)));
     }
 

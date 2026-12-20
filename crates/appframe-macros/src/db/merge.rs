@@ -38,26 +38,33 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut single_cell_arms = Vec::new();
     let mut batch_cell_arms = Vec::new();
 
-    let mut pk_fields: Vec<(&Ident, TokenStream)> = Vec::new();
-    let mut separate_write_guards: Vec<(&Ident, TokenStream)> = Vec::new();
+    let mut pk_fields: Vec<&Ident> = Vec::new();
+    let mut separate_write_guards: Vec<&Ident> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
-        let (field_name, ty, nullable, pg_type, pg_default, generated, identity, triggers) =
+        let (field_name, ty, nullable, sql_type, default_sql, generated, identity, triggers) =
             match column {
                 Column::Scalar {
                     name,
                     ty,
                     nullable,
-                    pg_type,
-                    pg_default,
+                    sql_type,
+                    default_sql,
                     generated,
                     identity,
                     triggers,
                     ..
                 } => (
-                    name, ty, *nullable, pg_type, pg_default, generated, identity, triggers,
+                    name,
+                    ty,
+                    *nullable,
+                    sql_type,
+                    default_sql,
+                    generated,
+                    identity,
+                    triggers,
                 ),
                 Column::Flattened { name, ty } => {
                     let nested = merge_type(ty);
@@ -132,12 +139,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let inner = non_optional(ty);
         let underlying = annotations::underlying(ty);
-        let pg_type_expr = match pg_type {
-            annotations::ColumnType::Declared(s, _) => quote!(#s),
-            annotations::ColumnType::Inherited => {
-                quote!(<#underlying as ::appframe::db::DbType>::PG_TYPE)
-            }
-        };
+        let [sql_type_expr, default_sql_expr] =
+            super::storage_tokens(underlying, sql_type, default_sql);
 
         if annotations.primary_key.contains(field_name) {
             let col = field_text(field_name);
@@ -146,7 +149,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
-            pk_fields.push((field_name, pg_type_expr));
+            pk_fields.push(field_name);
             schema_pushes.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #col,
@@ -174,7 +177,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
-            separate_write_guards.push((field_name, pg_type_expr));
+            separate_write_guards.push(field_name);
             schema_pushes.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #col,
@@ -223,15 +226,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let has_db_default = is_created_at
             || is_updated_at
             || matches!(
-                pg_default,
+                default_sql,
                 ColumnDefault::Declared(_, _) | ColumnDefault::Inherited
             );
 
-        let default_sql = match pg_default {
-            ColumnDefault::Declared(s, _) => quote!(::core::option::Option::Some(#s)),
-            ColumnDefault::Inherited => quote!(<#underlying as ::appframe::db::DbType>::PG_DEFAULT),
-            ColumnDefault::None => quote!(::core::option::Option::None),
-        };
+        let default_sql = default_sql_expr;
 
         let field = field_text(field_name);
         let col_lit = syn::LitStr::new(&field, field_name.span());
@@ -259,7 +258,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         merge_col_pushes.push(quote! {
             cols.push(::appframe::db::MergeColumnSpec {
                 name: #col_lit,
-                pg_type: #pg_type_expr,
+                value_kind: <#underlying as ::appframe::db::DbCodec>::VALUE_KIND,
+                sql_type: #sql_type_expr,
                 nullable: #nullable,
                 is_created_at: #is_created_at,
                 is_updated_at: #is_updated_at,
@@ -428,7 +428,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         if is_table {
             let pk_ident = format_ident!("{name}PK");
             let pkv_ident = format_ident!("{name}PKV");
-            let pk_id_fields: Vec<&Ident> = pk_fields.iter().map(|(f, _)| *f).collect();
+            let pk_id_fields: Vec<&Ident> = pk_fields.clone();
             (
                 quote!(#pk_ident),
                 quote!(#pkv_ident),
@@ -442,16 +442,16 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let pk_col_entries: Vec<TokenStream> = pk_fields
         .iter()
-        .map(|(f, pg_ty)| {
+        .map(|f| {
             let col = field_text(f);
             let lit = syn::LitStr::new(&col, f.span());
-            quote!((#lit, #pg_ty))
+            quote!(#lit)
         })
         .collect();
 
     let single_pk_binds: Vec<TokenStream> = pk_fields
         .iter()
-        .map(|(f, _)| {
+        .map(|f| {
             quote! {
                 ::appframe::db::batch::bind_single_value(&self.#f, args, values)?;
             }
@@ -461,7 +461,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let batch_pk_arms: Vec<TokenStream> = pk_fields
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -475,23 +475,23 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         })
         .collect();
 
-    let mut all_identity: Vec<(&Ident, TokenStream)> = pk_fields;
-    for (f, pg_ty) in &separate_write_guards {
-        all_identity.push((*f, pg_ty.clone()));
+    let mut all_identity: Vec<&Ident> = pk_fields;
+    for f in &separate_write_guards {
+        all_identity.push(*f);
     }
 
     let id_col_entries: Vec<TokenStream> = all_identity
         .iter()
-        .map(|(f, pg_ty)| {
+        .map(|f| {
             let col = field_text(f);
             let lit = syn::LitStr::new(&col, f.span());
-            quote!((#lit, #pg_ty))
+            quote!(#lit)
         })
         .collect();
 
     let single_id_binds: Vec<TokenStream> = all_identity
         .iter()
-        .map(|(f, _)| {
+        .map(|f| {
             quote! {
                 ::appframe::db::batch::bind_single_value(&self.#f, args, values)?;
             }
@@ -501,7 +501,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let batch_id_arms: Vec<TokenStream> = all_identity
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -517,17 +517,17 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|(f, pg_ty)| {
+        .map(|f| {
             let col = field_text(f);
             let lit = syn::LitStr::new(&col, f.span());
-            quote!((#lit, #pg_ty))
+            quote!(#lit)
         })
         .collect();
 
     let single_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => ::appframe::db::batch::bind_single_value(&self.#f, args, values),
             }
@@ -537,7 +537,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let batch_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, (f, _))| {
+        .map(|(idx, f)| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -664,15 +664,15 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 cols
             }
 
-            fn pk_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+            fn pk_columns() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#pk_col_entries),*]
             }
 
-            fn separate_write_guard_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+            fn separate_write_guard_columns() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#wg_col_entries),*]
             }
 
-            fn identity_columns() -> ::std::vec::Vec<(&'static str, &'static str)> {
+            fn identity_columns() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#id_col_entries),*]
             }
 

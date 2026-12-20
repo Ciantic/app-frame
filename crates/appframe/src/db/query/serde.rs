@@ -835,7 +835,7 @@ fn leaf(
     limits: &QueryLimits,
 ) -> Result<RawFilter, Error> {
     let name = column.name();
-    let pg_type = column.pg_type();
+    let kind = column.value_kind();
 
     if !operator.is_nullary() && !column.query_ops().contains(&operator) {
         return Err(Error::OperatorNotAllowed {
@@ -894,7 +894,7 @@ fn leaf(
             Operand::Two(low, high)
         }
         FilterOperator::Any | FilterOperator::NotAny => {
-            if value::is_array(pg_type) {
+            if kind.is_array() {
                 return Err(Error::ArrayAny { column: name });
             }
 
@@ -904,7 +904,7 @@ fn leaf(
         | FilterOperator::NotOverlaps
         | FilterOperator::ContainsAll
         | FilterOperator::NotContainsAll => {
-            if !value::is_array(pg_type) {
+            if !kind.is_array() {
                 return Err(Error::ArrayRequired {
                     column: name,
                     operator,
@@ -914,9 +914,9 @@ fn leaf(
             list(column, operator, value, limits)?
         }
         FilterOperator::Contains | FilterOperator::NotContains => {
-            if value::is_array(pg_type) {
+            if kind.is_array() {
                 Operand::One(column.decode_json_elem(value)?)
-            } else if value::is_text(pg_type) {
+            } else if kind.is_text() {
                 Operand::One(column.decode_json_scalar(value)?)
             } else {
                 return Err(Error::ArrayRequired {
@@ -933,7 +933,7 @@ fn leaf(
         | FilterOperator::EndsWith
         | FilterOperator::NotStartsWith
         | FilterOperator::NotEndsWith => {
-            if !value::is_text(pg_type) {
+            if !kind.is_text() {
                 return Err(Error::TextRequired {
                     column: name,
                     operator,

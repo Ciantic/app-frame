@@ -121,6 +121,18 @@ async fn merge_batches_distinguish_binary_values_from_arrays() {
     use appframe::db::Model;
 
     let tables = [Payload::meta().into_table()];
+    assert_eq!(
+        tables[0].column("id").unwrap().value_kind,
+        appframe::db::ValueKind::Scalar(appframe::db::ScalarKind::Int64)
+    );
+    assert_eq!(
+        tables[0].column("bytes").unwrap().value_kind,
+        appframe::db::ValueKind::Scalar(appframe::db::ScalarKind::Bytes)
+    );
+    assert_eq!(
+        tables[0].column("tags").unwrap().value_kind,
+        appframe::db::ValueKind::Array(appframe::db::ScalarKind::Text)
+    );
     for db in [
         #[cfg(feature = "postgres")]
         AnyDb::from(pgtest_server::PgtestServer::start().await.database().await),

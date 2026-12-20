@@ -975,7 +975,7 @@ fn a_scalar_operator_with_a_list_is_rejected() {
     let message = parse_error(r#"{"status": ["open"]}"#);
 
     assert!(
-        message.starts_with("column `status` is varchar(20), the value is a list"),
+        message.starts_with("column `status` is text, the value is a list"),
         "{message}"
     );
 }
@@ -985,7 +985,7 @@ fn a_wrong_value_type_names_the_column() {
     let message = parse_error(r#"{"total": "500"}"#);
 
     assert!(
-        message.starts_with("column `total` is int8, the value is a string"),
+        message.starts_with("column `total` is int64, the value is a string"),
         "{message}"
     );
 }
@@ -996,7 +996,7 @@ fn a_fractional_integer_is_rejected() {
 
     assert!(
         message.starts_with(
-            "column `total` is int8, invalid type: floating point `1.5`, expected i64"
+            "column `total` is int64, invalid type: floating point `1.5`, expected i64"
         ),
         "{message}"
     );

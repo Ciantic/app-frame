@@ -269,8 +269,8 @@ fn derive_generates_table_metadata() {
             (
                 column.name,
                 column.nullable,
-                column.pg_type,
-                column.pg_default,
+                column.sql_type.postgres,
+                column.default_sql.map(|d| d.postgres),
             )
         })
         .collect();
@@ -309,8 +309,8 @@ fn derive_inherits_pgtype_and_pgdefault_from_the_field_type() {
             (
                 column.name,
                 column.nullable,
-                column.pg_type,
-                column.pg_default,
+                column.sql_type.postgres,
+                column.default_sql.map(|d| d.postgres),
             )
         })
         .collect();

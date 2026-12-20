@@ -33,9 +33,9 @@ pub trait DeleteKey: crate::db::WriteGuardRow + Sized + Send + Sync {
     type Model: Model;
     type Key: Serialize + FromDbRow + Send + Unpin;
 
-    fn identity_columns() -> Vec<(&'static str, &'static str)>;
+    fn identity_columns() -> Vec<&'static str>;
 
-    fn write_guard_columns() -> Vec<(&'static str, &'static str)>;
+    fn write_guard_columns() -> Vec<&'static str>;
 
     fn write_guard_presences(&self) -> Vec<bool>;
 

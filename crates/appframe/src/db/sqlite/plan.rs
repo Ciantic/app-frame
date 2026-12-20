@@ -1,5 +1,6 @@
 use crate::db::Db;
 use crate::db::Dialect;
+use crate::db::ErasedColumn;
 use crate::db::SqliteDb;
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
@@ -11,10 +12,7 @@ use crate::db::query::render::push_identifier;
 
 const SQLITE_PARENT_KEY_SENTINEL: &str = "__DBKIT_PARENT_KEYS__";
 
-pub(crate) fn parent_key_predicate(
-    _col_names: &[&'static str],
-    _col_types: &[&'static str],
-) -> String {
+pub(crate) fn parent_key_predicate(_cols: &[&'static dyn ErasedColumn]) -> String {
     SQLITE_PARENT_KEY_SENTINEL.to_owned()
 }
 

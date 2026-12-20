@@ -41,7 +41,7 @@ pub(crate) fn is_sqlite_decimal(sqlite_type: &str) -> bool {
 async fn after_triggers(
     tx: &SqliteDb,
     meta: &TableMeta,
-    identity: &[(&str, &str)],
+    identity: &[&str],
     returning: &[&str],
     row: DbRow,
     bind: impl FnOnce(&mut DbArguments) -> sqlx::Result<()>,
@@ -56,7 +56,7 @@ async fn after_triggers(
         .join(", ");
     let predicate = identity
         .iter()
-        .map(|(name, _)| format!("{} = ?", quoted(name)))
+        .map(|name| format!("{} = ?", quoted(name)))
         .collect::<Vec<_>>()
         .join(" AND ");
     let sql = format!(

@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::db::Dialect;
+use crate::db::DialectSql;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -10,6 +11,7 @@ use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
+use crate::db::codec::ValueKind;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fmt;
@@ -32,10 +34,11 @@ impl Default for PatchLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatchColumnSpec {
     pub name: &'static str,
-    pub pg_type: &'static str,
+    pub value_kind: ValueKind,
+    pub sql_type: DialectSql,
     pub nullable: bool,
     pub is_updated_at: bool,
-    pub updated_at_default_sql: Option<&'static str>,
+    pub updated_at_default: Option<DialectSql>,
 }
 
 /// The update contract of a patch from `#[derive(DbPatch)]`.
@@ -46,9 +49,9 @@ pub trait PatchRow: crate::db::WriteGuardRow + Sized + Send + Sync {
 
     fn patch_columns() -> Vec<PatchColumnSpec>;
 
-    fn identity_columns() -> Vec<(&'static str, &'static str)>;
+    fn identity_columns() -> Vec<&'static str>;
 
-    fn write_guard_columns() -> Vec<(&'static str, &'static str)>;
+    fn write_guard_columns() -> Vec<&'static str>;
 
     fn write_guard_presences(&self) -> Vec<bool>;
 

@@ -16,7 +16,7 @@ pub(crate) fn push_placeholder(sql: &mut String, _index: usize) {
 }
 
 pub(crate) fn push_comparison_column(sql: &mut String, col: &dyn ErasedColumn) {
-    if super::is_sqlite_decimal(col.sqlite_type()) {
+    if super::is_sqlite_decimal(col.sql_type().sqlite) {
         sql.push_str("CAST(");
         push_identifier(sql, col.name());
         sql.push_str(" AS TEXT) COLLATE appframe_decimal");
@@ -31,7 +31,7 @@ pub(crate) fn push_order_term(
     column_name: &str,
     direction: OrderDirection,
 ) {
-    if col.is_some_and(|c| super::is_sqlite_decimal(c.sqlite_type())) {
+    if col.is_some_and(|c| super::is_sqlite_decimal(c.sql_type().sqlite)) {
         sql.push_str("CAST(");
         push_identifier(sql, column_name);
         sql.push_str(" AS TEXT) COLLATE appframe_decimal");
@@ -109,7 +109,7 @@ pub(crate) fn pattern(
         op,
         NotContains | NotStartsWith | NotEndsWith | NotLike | NotILike
     );
-    if col.elem_schema().is_some() {
+    if col.value_kind().is_array() {
         if negated {
             r.sql.push_str("NOT ");
         }
@@ -132,7 +132,7 @@ pub(crate) fn pattern(
         r.sql.push_str(") ESCAPE '\\'");
         return Ok(());
     }
-    let text = extract_text(value, column, col.pg_type())?;
+    let text = extract_text(value, column, col.value_kind())?;
     let pattern = match op {
         Like | NotLike => like_to_glob(&text),
         StartsWith | NotStartsWith => format!("{}*", escape_glob_pattern(&text)),

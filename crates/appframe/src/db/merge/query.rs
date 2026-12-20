@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::db::Dialect;
+use crate::db::DialectSql;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
@@ -10,6 +11,7 @@ use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
+use crate::db::codec::ValueKind;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -63,11 +65,12 @@ impl Default for MergeLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergeColumnSpec {
     pub name: &'static str,
-    pub pg_type: &'static str,
+    pub value_kind: ValueKind,
+    pub sql_type: DialectSql,
     pub nullable: bool,
     pub is_created_at: bool,
     pub is_updated_at: bool,
-    pub default_sql: Option<&'static str>,
+    pub default_sql: Option<DialectSql>,
 }
 
 /// The upsert contract of a merge input from `#[derive(DbMerge)]`.
@@ -78,11 +81,11 @@ pub trait MergeRow: crate::db::WriteGuardRow + Sized + Send + Sync {
 
     fn merge_columns() -> Vec<MergeColumnSpec>;
 
-    fn pk_columns() -> Vec<(&'static str, &'static str)>;
+    fn pk_columns() -> Vec<&'static str>;
 
-    fn separate_write_guard_columns() -> Vec<(&'static str, &'static str)>;
+    fn separate_write_guard_columns() -> Vec<&'static str>;
 
-    fn identity_columns() -> Vec<(&'static str, &'static str)>;
+    fn identity_columns() -> Vec<&'static str>;
 
     fn extract_key(&self) -> Self::Key;
 

@@ -174,7 +174,7 @@ pub enum QueryRelationCardinality {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryFieldSpec {
     pub name: String,
-    pub pg_type: String,
+    pub value_type: String,
     pub nullable: bool,
     pub orderable: bool,
     pub allowed_ops: Vec<FilterOperator>,

@@ -20,8 +20,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 name,
                 ty,
                 nullable,
-                pg_type,
-                pg_default,
+                sql_type,
+                default_sql,
                 query_ops,
                 orderable,
                 generated,
@@ -31,7 +31,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let literal = name.to_string();
                 let literal = literal.trim_start_matches("r#");
                 let ty = annotations::underlying(ty);
-                let [pg_type, sqlite_type, pg_default, sqlite_default] = super::storage_tokens(ty, pg_type, pg_default);
+                let [sql_type, default_sql] = super::storage_tokens(ty, sql_type, default_sql);
                 let generated = match generated {
                     Some([pg, sq]) => quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })),
                     None => quote!(::core::option::Option::None),
@@ -73,10 +73,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 syn::parse_quote! {
                     columns.push(::appframe::db::ColumnMeta {
                         name: #literal,
-                        pg_type: #pg_type,
-                        sqlite_type: #sqlite_type,
-                        pg_default: #pg_default,
-                        sqlite_default: #sqlite_default,
+                        value_kind: <#ty as ::appframe::db::DbCodec>::VALUE_KIND,
+                        sql_type: #sql_type,
+                        default_sql: #default_sql,
                         nullable: #nullable,
                         generated: #generated,
                         identity: #identity,
