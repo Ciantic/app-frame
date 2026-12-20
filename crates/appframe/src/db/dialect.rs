@@ -63,6 +63,12 @@ impl DialectSql {
     }
 }
 
+/// Canonical UTC RFC3339 format used for SQLite `TEXT` timestamps so lexical order matches time.
+pub const SQLITE_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
+
+/// SQLite default expression producing the exact format of [`SQLITE_TIMESTAMP_FORMAT`].
+pub const SQLITE_NOW_EXPR: &str = "(strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))";
+
 /// Built-in SQLite RFC 9562 lowercase hyphenated UUIDv7 expression.
 pub const SQLITE_UUIDV7_EXPR: &str =
     "(lower(printf('%08x-%04x-7%s-%s%s-%s', CAST(unixepoch('subsec') * 1000 AS INTEGER) >> 16, \

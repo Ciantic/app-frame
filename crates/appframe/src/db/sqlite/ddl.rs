@@ -46,14 +46,7 @@ pub(crate) fn generate_body(
         statements.push(create_table(meta, &known_tables, &mut problems));
     }
     for meta in owned {
-        for index in meta.indexes {
-            statements.push(format!(
-                "create index {} on {} ({});",
-                identifier(index.name),
-                identifier(meta.table),
-                quoted_columns(index.columns),
-            ));
-        }
+        statements.extend(indexes(meta));
     }
     statements.extend(trigger_statements(owned, &owned_tables, &mut problems));
 
@@ -106,30 +99,7 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
     for key in meta.unique_keys {
         definitions.push(format!("    unique ({})", quoted_columns(key.columns)));
     }
-
-    for foreign_key in meta.foreign_keys {
-        if !known.contains(foreign_key.table) {
-            problems.push(format!(
-                "{}: foreign key ({}) references table \"{}\", which is not in the composition",
-                meta.table,
-                foreign_key.columns.join(", "),
-                foreign_key.table,
-            ));
-        }
-        let mut clause = format!(
-            "    foreign key ({}) references {} ({})",
-            quoted_columns(foreign_key.columns),
-            identifier(foreign_key.table),
-            quoted_columns(foreign_key.referenced_columns),
-        );
-        if foreign_key.on_delete != ForeignKeyAction::NoAction {
-            clause.push_str(&format!(" on delete {}", foreign_key.on_delete.as_str()));
-        }
-        if foreign_key.on_update != ForeignKeyAction::NoAction {
-            clause.push_str(&format!(" on update {}", foreign_key.on_update.as_str()));
-        }
-        definitions.push(clause);
-    }
+    definitions.extend(foreign_keys(meta, known, problems));
 
     format!(
         "create table {} (\n{}\n);",
@@ -161,6 +131,52 @@ fn column_definition(column: &ColumnMeta, is_rowid_pk: bool) -> String {
         definition.push_str(&format!(" default {default}"));
     }
     definition
+}
+
+fn foreign_keys(
+    meta: &TableMeta,
+    known: &BTreeSet<&str>,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
+    let mut clauses = Vec::new();
+    for foreign_key in meta.foreign_keys {
+        if !known.contains(foreign_key.table) {
+            problems.push(format!(
+                "{}: foreign key ({}) references table \"{}\", which is not in the composition",
+                meta.table,
+                foreign_key.columns.join(", "),
+                foreign_key.table,
+            ));
+        }
+        let mut clause = format!(
+            "    foreign key ({}) references {} ({})",
+            quoted_columns(foreign_key.columns),
+            identifier(foreign_key.table),
+            quoted_columns(foreign_key.referenced_columns),
+        );
+        if foreign_key.on_delete != ForeignKeyAction::NoAction {
+            clause.push_str(&format!(" on delete {}", foreign_key.on_delete.as_str()));
+        }
+        if foreign_key.on_update != ForeignKeyAction::NoAction {
+            clause.push_str(&format!(" on update {}", foreign_key.on_update.as_str()));
+        }
+        clauses.push(clause);
+    }
+    clauses
+}
+
+fn indexes(meta: &TableMeta) -> Vec<String> {
+    meta.indexes
+        .iter()
+        .map(|index| {
+            format!(
+                "create index {} on {} ({});",
+                identifier(index.name),
+                identifier(meta.table),
+                quoted_columns(index.columns),
+            )
+        })
+        .collect()
 }
 
 fn trigger_statements(

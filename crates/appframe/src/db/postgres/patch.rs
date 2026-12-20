@@ -18,7 +18,7 @@ use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-/// PostgreSQL columnar batch-binding hooks used for `UPDATE ... FROM unnest(...)`.
+/// Macro-generated columnar batch-binding hooks for PostgreSQL `UPDATE ... FROM unnest(...)`.
 pub trait PgPatchRow: Sized {
     fn bind_identity_column(
         entries: &[Self],
@@ -268,7 +268,7 @@ fn render<P: PatchRow>(
 
     let dialect = Dialect::Postgres;
     if entries.len() == 1 {
-        return render_single_entry(meta, &entries[0], returning_cols);
+        return render_entry(meta, &entries[0], returning_cols);
     }
 
     let mut sql = String::new();
@@ -453,7 +453,7 @@ fn render<P: PatchRow>(
     })
 }
 
-fn render_single_entry<P: PatchRow>(
+fn render_entry<P: PatchRow>(
     meta: &TableMeta,
     entry: &P,
     returning_cols: &[&str],

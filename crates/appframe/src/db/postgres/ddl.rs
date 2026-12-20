@@ -1,3 +1,4 @@
+use crate::db::AutoIncrement;
 use crate::db::ColumnMeta;
 use crate::db::ForeignKeyAction;
 use crate::db::PostgresTrigger;
@@ -95,10 +96,11 @@ fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String 
         definition.push_str(&format!(" generated always as ({expression}) virtual"));
     }
     if let Some(auto_increment) = column.auto_increment {
-        definition.push_str(&format!(
-            " generated {} as identity",
-            auto_increment.as_str()
-        ));
+        let mode = match auto_increment {
+            AutoIncrement::ByDefault => "by default",
+            AutoIncrement::Always => "always",
+        };
+        definition.push_str(&format!(" generated {mode} as identity"));
     }
     if !column.nullable {
         definition.push_str(" not null");

@@ -17,7 +17,7 @@ use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-/// PostgreSQL columnar batch-binding hooks used for `DELETE ... USING unnest(...)`.
+/// Macro-generated columnar batch-binding hooks for PostgreSQL `DELETE ... USING unnest(...)`.
 pub trait PgDeleteKey: Sized {
     fn bind_identity_column(
         entries: &[Self],
@@ -253,7 +253,7 @@ fn render<K: DeleteKey>(
 
     let dialect = Dialect::Postgres;
     if entries.len() == 1 {
-        return render_single_entry(meta, &entries[0], returning_cols);
+        return render_entry(meta, &entries[0], returning_cols);
     }
 
     let mut sql = String::new();
@@ -352,7 +352,7 @@ fn render<K: DeleteKey>(
     })
 }
 
-fn render_single_entry<K: DeleteKey>(
+fn render_entry<K: DeleteKey>(
     meta: &TableMeta,
     entry: &K,
     returning_cols: &[&str],

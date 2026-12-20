@@ -18,184 +18,6 @@ use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
 use crate::db::query::render::quoted;
 
-fn build_sqlite_insert<P: MergeRow>(
-    meta: &TableMeta,
-    entry: &P,
-    returning_cols: &[&str],
-    dialect: Dialect,
-) -> Result<RenderedMerge, MergeError> {
-    let pk_cols = P::pk_columns();
-    let wg_cols = P::separate_write_guard_columns();
-    let merge_cols = P::merge_columns();
-    let presences = entry.cell_presences();
-
-    let mut args = DbArguments::for_dialect(dialect);
-    let mut dummy = Vec::new();
-    let mut col_names = Vec::new();
-    let mut val_exprs = Vec::new();
-
-    entry.bind_single_pk(&mut args, &mut dummy)?;
-    for col in &pk_cols {
-        col_names.push(quoted(col));
-        val_exprs.push("?".to_owned());
-    }
-    for (idx, wg_col) in wg_cols.iter().enumerate() {
-        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
-        col_names.push(quoted(wg_col));
-        val_exprs.push("?".to_owned());
-    }
-    for (col_idx, spec) in merge_cols.iter().enumerate() {
-        if !presences[col_idx] {
-            continue;
-        }
-        col_names.push(quoted(spec.name));
-        if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
-            val_exprs.push("?".to_owned());
-        } else {
-            val_exprs.push("NULL".to_owned());
-        }
-    }
-
-    let conflict_cols: String = pk_cols
-        .iter()
-        .map(|c| quoted(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let ret_cols: String = returning_cols
-        .iter()
-        .map(|c| quoted(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT({}) DO NOTHING RETURNING {ret_cols}",
-        quoted(meta.table),
-        col_names.join(", "),
-        val_exprs.join(", "),
-        conflict_cols
-    );
-    Ok(RenderedMerge {
-        sql,
-        arguments: args,
-        values: dummy,
-    })
-}
-
-fn build_sqlite_update<P: MergeRow>(
-    meta: &TableMeta,
-    entry: &P,
-    returning_cols: &[&str],
-    dialect: Dialect,
-) -> Result<RenderedMerge, MergeError> {
-    let pk_cols = P::pk_columns();
-    let wg_cols = P::separate_write_guard_columns();
-    let merge_cols = P::merge_columns();
-    let presences = entry.cell_presences();
-
-    let mut args = DbArguments::for_dialect(dialect);
-    let mut dummy = Vec::new();
-    let mut set_clauses = Vec::new();
-
-    if let Some(version_col) = meta.version {
-        set_clauses.push(format!(
-            "{} = {} + 1",
-            quoted(version_col),
-            quoted(version_col)
-        ));
-    }
-    for (col_idx, spec) in merge_cols.iter().enumerate() {
-        if spec.is_created_at {
-            continue;
-        }
-        if presences[col_idx] {
-            if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
-                set_clauses.push(format!("{} = ?", quoted(spec.name)));
-            } else {
-                set_clauses.push(format!("{} = NULL", quoted(spec.name)));
-            }
-        } else if spec.is_updated_at {
-            let def_sql = spec
-                .default_sql
-                .map(|d| d.sqlite)
-                .unwrap_or(SQLITE_NOW_EXPR);
-            set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
-        }
-    }
-    if set_clauses.is_empty() {
-        let pk_col = pk_cols[0];
-        set_clauses.push(format!("{} = {}", quoted(pk_col), quoted(pk_col)));
-    }
-
-    let mut where_clauses = Vec::new();
-    entry.bind_single_pk(&mut args, &mut dummy)?;
-    for col in &pk_cols {
-        where_clauses.push(format!("{} = ?", quoted(col)));
-    }
-    for (idx, wg_col) in wg_cols.iter().enumerate() {
-        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
-        where_clauses.push(format!("{} = ?", quoted(wg_col)));
-    }
-    if let Some(version_col) = meta.version {
-        if !entry.bind_single_version(&mut args, &mut dummy)? {
-            return Err(MergeError::SqlError(
-                "missing expected version for SQLite update".to_owned(),
-            ));
-        }
-        where_clauses.push(format!("{} = ?", quoted(version_col)));
-    }
-
-    let ret_cols: String = returning_cols
-        .iter()
-        .map(|c| quoted(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "UPDATE {} SET {} WHERE {} RETURNING {ret_cols}",
-        quoted(meta.table),
-        set_clauses.join(", "),
-        where_clauses.join(" AND ")
-    );
-    Ok(RenderedMerge {
-        sql,
-        arguments: args,
-        values: dummy,
-    })
-}
-
-pub(crate) fn plan<P: MergeRow>(
-    entries: &[P],
-    returning_cols: &[&str],
-    limits: MergeLimits,
-) -> Result<Vec<MergeStep>, MergeError> {
-    let meta = table_meta::<P>()?;
-    check_batch_preconditions(entries, limits)?;
-    entries
-        .iter()
-        .map(|entry| plan_entry(meta, entry, returning_cols))
-        .collect()
-}
-
-fn plan_entry<P: MergeRow>(
-    meta: &TableMeta,
-    entry: &P,
-    returning: &[&str],
-) -> Result<MergeStep, MergeError> {
-    let dialect = Dialect::Sqlite;
-    if meta.version.is_none() {
-        Ok(MergeStep::UpdateOrInsert {
-            update: build_sqlite_update(meta, entry, returning, dialect)?,
-            insert: build_sqlite_insert(meta, entry, returning, dialect)?,
-        })
-    } else if entry.has_version() {
-        Ok(MergeStep::Update(build_sqlite_update(
-            meta, entry, returning, dialect,
-        )?))
-    } else {
-        Ok(MergeStep::Insert(build_sqlite_insert(
-            meta, entry, returning, dialect,
-        )?))
-    }
-}
-
 pub(crate) async fn execute<P, R>(
     db: &SqliteDb,
     meta: &'static TableMeta,
@@ -266,4 +88,175 @@ where
         Ok(out)
     })
     .await
+}
+
+pub(crate) fn plan<P: MergeRow>(
+    entries: &[P],
+    returning_cols: &[&str],
+    limits: MergeLimits,
+) -> Result<Vec<MergeStep>, MergeError> {
+    let meta = table_meta::<P>()?;
+    check_batch_preconditions(entries, limits)?;
+    entries
+        .iter()
+        .map(|entry| plan_entry(meta, entry, returning_cols))
+        .collect()
+}
+
+fn plan_entry<P: MergeRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning: &[&str],
+) -> Result<MergeStep, MergeError> {
+    if meta.version.is_none() {
+        Ok(MergeStep::UpdateOrInsert {
+            update: render_update(meta, entry, returning)?,
+            insert: render_insert(meta, entry, returning)?,
+        })
+    } else if entry.has_version() {
+        Ok(MergeStep::Update(render_update(meta, entry, returning)?))
+    } else {
+        Ok(MergeStep::Insert(render_insert(meta, entry, returning)?))
+    }
+}
+
+fn render_update<P: MergeRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning_cols: &[&str],
+) -> Result<RenderedMerge, MergeError> {
+    let pk_cols = P::pk_columns();
+    let wg_cols = P::separate_write_guard_columns();
+    let merge_cols = P::merge_columns();
+    let presences = entry.cell_presences();
+
+    let mut args = DbArguments::for_dialect(Dialect::Sqlite);
+    let mut dummy = Vec::new();
+    let mut set_clauses = Vec::new();
+
+    if let Some(version_col) = meta.version {
+        set_clauses.push(format!(
+            "{} = {} + 1",
+            quoted(version_col),
+            quoted(version_col)
+        ));
+    }
+    for (col_idx, spec) in merge_cols.iter().enumerate() {
+        if spec.is_created_at {
+            continue;
+        }
+        if presences[col_idx] {
+            if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
+                set_clauses.push(format!("{} = ?", quoted(spec.name)));
+            } else {
+                set_clauses.push(format!("{} = NULL", quoted(spec.name)));
+            }
+        } else if spec.is_updated_at {
+            let def_sql = spec
+                .default_sql
+                .map(|d| d.sqlite)
+                .unwrap_or(SQLITE_NOW_EXPR);
+            set_clauses.push(format!("{} = {def_sql}", quoted(spec.name)));
+        }
+    }
+    if set_clauses.is_empty() {
+        let pk_col = pk_cols[0];
+        set_clauses.push(format!("{} = {}", quoted(pk_col), quoted(pk_col)));
+    }
+
+    let mut where_clauses = Vec::new();
+    entry.bind_single_pk(&mut args, &mut dummy)?;
+    for col in &pk_cols {
+        where_clauses.push(format!("{} = ?", quoted(col)));
+    }
+    for (idx, wg_col) in wg_cols.iter().enumerate() {
+        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
+        where_clauses.push(format!("{} = ?", quoted(wg_col)));
+    }
+    if let Some(version_col) = meta.version {
+        if !entry.bind_single_version(&mut args, &mut dummy)? {
+            return Err(MergeError::SqlError(
+                "missing expected version for SQLite update".to_owned(),
+            ));
+        }
+        where_clauses.push(format!("{} = ?", quoted(version_col)));
+    }
+
+    let ret_cols: String = returning_cols
+        .iter()
+        .map(|c| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "UPDATE {} SET {} WHERE {} RETURNING {ret_cols}",
+        quoted(meta.table),
+        set_clauses.join(", "),
+        where_clauses.join(" AND ")
+    );
+    Ok(RenderedMerge {
+        sql,
+        arguments: args,
+        values: dummy,
+    })
+}
+
+fn render_insert<P: MergeRow>(
+    meta: &TableMeta,
+    entry: &P,
+    returning_cols: &[&str],
+) -> Result<RenderedMerge, MergeError> {
+    let pk_cols = P::pk_columns();
+    let wg_cols = P::separate_write_guard_columns();
+    let merge_cols = P::merge_columns();
+    let presences = entry.cell_presences();
+
+    let mut args = DbArguments::for_dialect(Dialect::Sqlite);
+    let mut dummy = Vec::new();
+    let mut col_names = Vec::new();
+    let mut val_exprs = Vec::new();
+
+    entry.bind_single_pk(&mut args, &mut dummy)?;
+    for col in &pk_cols {
+        col_names.push(quoted(col));
+        val_exprs.push("?".to_owned());
+    }
+    for (idx, wg_col) in wg_cols.iter().enumerate() {
+        entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
+        col_names.push(quoted(wg_col));
+        val_exprs.push("?".to_owned());
+    }
+    for (col_idx, spec) in merge_cols.iter().enumerate() {
+        if !presences[col_idx] {
+            continue;
+        }
+        col_names.push(quoted(spec.name));
+        if entry.bind_single_merge_cell(col_idx, &mut args, &mut dummy)? {
+            val_exprs.push("?".to_owned());
+        } else {
+            val_exprs.push("NULL".to_owned());
+        }
+    }
+
+    let conflict_cols: String = pk_cols
+        .iter()
+        .map(|c| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret_cols: String = returning_cols
+        .iter()
+        .map(|c| quoted(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT({}) DO NOTHING RETURNING {ret_cols}",
+        quoted(meta.table),
+        col_names.join(", "),
+        val_exprs.join(", "),
+        conflict_cols
+    );
+    Ok(RenderedMerge {
+        sql,
+        arguments: args,
+        values: dummy,
+    })
 }

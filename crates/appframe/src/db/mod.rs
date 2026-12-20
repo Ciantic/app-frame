@@ -61,8 +61,6 @@ pub use codec::DbArguments;
 pub use codec::DbCodec;
 pub use codec::DbRow;
 pub use codec::FromDbRow;
-pub use codec::SQLITE_NOW_EXPR;
-pub use codec::SQLITE_TIMESTAMP_FORMAT;
 pub use codec::ScalarKind;
 pub use codec::ValueKind;
 #[doc(hidden)]
@@ -77,6 +75,8 @@ pub use delete::RenderedDelete;
 pub use delete::check_batch_preconditions as check_delete_preconditions;
 pub use dialect::Dialect;
 pub use dialect::DialectSql;
+pub use dialect::SQLITE_NOW_EXPR;
+pub use dialect::SQLITE_TIMESTAMP_FORMAT;
 pub use dialect::SQLITE_UUIDV7_EXPR;
 pub use indexmap;
 pub use insert::Assignment;

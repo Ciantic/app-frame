@@ -249,16 +249,6 @@ pub enum AutoIncrement {
     Always,
 }
 
-impl AutoIncrement {
-    /// The keywords as DDL spells them.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AutoIncrement::ByDefault => "by default",
-            AutoIncrement::Always => "always",
-        }
-    }
-}
-
 /// One column's schema metadata as declared on a `#[derive(DbModel)]` struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnMeta {

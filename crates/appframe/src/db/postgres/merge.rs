@@ -23,7 +23,7 @@ use crate::db::query::render::quoted;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-/// PostgreSQL columnar batch-binding hooks used for `MERGE ... USING unnest(...)`.
+/// Macro-generated columnar batch-binding hooks for PostgreSQL `MERGE ... USING unnest(...)`.
 pub trait PgMergeRow: Sized {
     fn bind_identity_column(
         entries: &[Self],
