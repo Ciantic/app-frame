@@ -72,7 +72,10 @@ pub trait PgMergeRow: MergeRow {
     ) -> Result<(), sqlx::Error>;
 }
 
-impl<P: PgMergeRow> MergeExecutor<P> for PgDb {
+impl<P: PgMergeRow> MergeExecutor<P> for PgDb
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     async fn execute_merge<R>(
         &self,
         meta: &'static TableMeta,

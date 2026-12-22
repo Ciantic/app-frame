@@ -9,6 +9,7 @@ use syn::spanned::Spanned;
 struct FieldAttr {
     skip: bool,
     db: bool,
+    services: Vec<syn::Type>,
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -29,10 +30,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         ));
     };
 
+    let mut slots = Vec::new();
     let mut impls = Vec::new();
     let mut db_field: Option<(&syn::Ident, &syn::Type)> = None;
     for field in &fields.named {
         let attr = parse_state_attr(field)?;
+        if !attr.services.is_empty() && (attr.skip || attr.db) {
+            return Err(syn::Error::new(
+                field.span(),
+                "services require a dedicated database field",
+            ));
+        }
         if attr.skip && attr.db {
             return Err(syn::Error::new(
                 field.span(),
@@ -44,6 +52,35 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         let field_ident = field.ident.as_ref().expect("named field");
         let ty = &field.ty;
+        if !attr.services.is_empty() {
+            for service in attr.services {
+                impls.push(quote! {
+                    impl #impl_generics ::appframe::state::HasDb<#service> for #ident #type_generics #where_clause {
+                        type Db = <#ty as ::appframe::state::HasDb<#service>>::Db;
+                        const SLOT: &'static str = stringify!(#field_ident);
+
+                        fn db(&self) -> &Self::Db {
+                            <#ty as ::appframe::state::HasDb<#service>>::db(&self.#field_ident)
+                        }
+                        fn set_db(&mut self, db: Self::Db) {
+                            <#ty as ::appframe::state::HasDb<#service>>::set_db(&mut self.#field_ident, db);
+                        }
+                        fn schema() -> Option<::appframe::db::SchemaDefinition> {
+                            <#ty as ::appframe::state::HasDb<#service>>::schema()
+                        }
+                    }
+                });
+            }
+            slots.push(quote! {
+                stringify!(#field_ident) => {
+                    let database = self.#field_ident.clone();
+                    database.transaction(move |tx| {
+                        self.#field_ident = tx;
+                        f(self)
+                    }).await
+                }
+            });
+        }
         if attr.db {
             if db_field.is_some() {
                 return Err(syn::Error::new(
@@ -87,6 +124,22 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         });
     }
 
+    if !slots.is_empty() {
+        impls.push(quote! {
+            impl #impl_generics ::appframe::state::DatabaseState for #ident #type_generics #where_clause {
+                async fn transaction<Output, Callback, Task>(mut self, slot: &str, f: Callback)
+                    -> ::appframe::api::ApiResult<Output>
+                where Output: Send, Callback: FnOnce(Self) -> Task + Send,
+                    Task: ::core::future::Future<Output = ::appframe::api::ApiResult<Output>> + Send {
+                    match slot {
+                        #(#slots,)*
+                        _ => Err(::appframe::api::ApiError::bad_request("unknown database slot")),
+                    }
+                }
+            }
+        });
+    }
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::appframe::state::FromState<#ident #type_generics, ::appframe::state::SelfIdx> for #ident #type_generics #where_clause {
@@ -103,13 +156,25 @@ fn parse_state_attr(field: &syn::Field) -> syn::Result<FieldAttr> {
     let mut parsed = FieldAttr {
         skip: false,
         db: false,
+        services: Vec::new(),
     };
     for attr in &field.attrs {
         if !attr.path().is_ident("state") {
             continue;
         }
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("skip") {
+            if meta.path.is_ident("services") {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                parsed.services = content
+                    .parse_terminated(|input| input.parse(), syn::Token![,])?
+                    .into_iter()
+                    .collect();
+                if parsed.services.is_empty() {
+                    return Err(meta.error("expected a service schema"));
+                }
+                Ok(())
+            } else if meta.path.is_ident("skip") {
                 parsed.skip = true;
                 Ok(())
             } else if meta.path.is_ident("db") {

@@ -94,6 +94,7 @@ pub enum Shape {
 
 #[derive(Debug)]
 pub struct Annotations {
+    pub backend: Option<Ident>,
     pub shape: Shape,
     /// Primary key columns in declaration order; never empty for a table.
     pub primary_key: Vec<Ident>,
@@ -402,6 +403,22 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     };
 
     let mut errors = Vec::new();
+    let mut backend = None;
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("db_backend"))
+    {
+        let ident = attr.parse_args::<Ident>()?;
+        if ident != "Postgres" && ident != "Sqlite" {
+            return Err(syn::Error::new(ident.span(), "expected Postgres or Sqlite"));
+        }
+        if backend.replace(ident).is_some() {
+            return Err(syn::Error::new(attr.span(), "duplicate db_backend"));
+        }
+    }
+    let engine = backend.as_ref().map(Ident::to_string);
+    let engine = engine.as_deref();
     let mut trigger_inputs = Vec::new();
     let mut sqlite_trigger_inputs = Vec::new();
     let mut struct_unique_keys = Vec::new();
@@ -410,6 +427,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let mut query_permissions = Vec::new();
     let mut relations = Vec::new();
     let shape = shape(
+        engine,
         &input.attrs,
         input.span(),
         &mut trigger_inputs,
@@ -464,7 +482,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let mut field_unique_keys = Vec::new();
     for field in &fields.named {
         let name = field.ident.clone().expect("named field");
-        let mut annotations = field_annotations(field, &mut errors);
+        let mut annotations = field_annotations(field, engine, &mut errors);
 
         if annotations.flatten {
             if fragment {
@@ -692,6 +710,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
 
         let sql_type = match (annotations.pg_type, annotations.sqlite_type) {
             (Some(pg), Some(sq)) => ColumnType::Declared(pg, sq),
+            (Some(pg), None) if engine == Some("Postgres") => {
+                ColumnType::Declared(pg, String::new())
+            }
+            (None, Some(sq)) if engine == Some("Sqlite") => ColumnType::Declared(String::new(), sq),
             (None, None) => ColumnType::Inherited,
             _ => {
                 errors.push(syn::Error::new(
@@ -704,6 +726,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         let default_sql = match (annotations.pg_default, annotations.sqlite_default) {
             (Some(FieldDefault::Inherit), None) => ColumnDefault::Inherited,
             (Some(FieldDefault::Declared(pg)), Some(sq)) => ColumnDefault::Declared(pg, sq),
+            (Some(FieldDefault::Declared(pg)), None) if engine == Some("Postgres") => {
+                ColumnDefault::Declared(pg, syn::parse_quote!(""))
+            }
+            (None, Some(sq)) if engine == Some("Sqlite") => {
+                ColumnDefault::Declared(String::new(), sq)
+            }
             (None, None) => ColumnDefault::None,
             _ => {
                 errors.push(syn::Error::new(
@@ -929,9 +957,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     }
 
     for trigger in &postgres_trigger_definitions {
-        if !sqlite_trigger_definitions
-            .iter()
-            .any(|other| other.table == trigger.table)
+        if engine != Some("Postgres")
+            && !sqlite_trigger_definitions
+                .iter()
+                .any(|other| other.table == trigger.table)
         {
             errors.push(syn::Error::new(
                 input.span(),
@@ -940,9 +969,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         }
     }
     for trigger in &sqlite_trigger_definitions {
-        if !postgres_trigger_definitions
-            .iter()
-            .any(|other| other.table == trigger.table)
+        if engine != Some("Sqlite")
+            && !postgres_trigger_definitions
+                .iter()
+                .any(|other| other.table == trigger.table)
         {
             errors.push(syn::Error::new(
                 input.span(),
@@ -961,6 +991,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     };
 
     Ok(Annotations {
+        backend,
         shape,
         primary_key,
         version,
@@ -1098,6 +1129,7 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
 }
 
 fn shape(
+    engine: Option<&str>,
     attrs: &[Attribute],
     span: proc_macro2::Span,
     triggers: &mut Vec<TriggerInput>,
@@ -1123,7 +1155,7 @@ fn shape(
                 }
                 shape = Some(Shape::Table(value.value()));
             } else if meta.path.is_ident("subquery") {
-                let sql = parse_dialect_sql(&meta, "subquery")?;
+                let sql = parse_dialect_sql(&meta, engine, "subquery")?;
                 if sql.iter().any(|q| q.trim_end().ends_with(';')) {
                     return Err(meta.error("`subquery` must not end with a semicolon"));
                 }
@@ -1242,7 +1274,11 @@ fn shape_conflict(shape: &Option<Shape>, attribute: &str) -> String {
     }
 }
 
-fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnotations {
+fn field_annotations(
+    field: &Field,
+    engine: Option<&str>,
+    errors: &mut Vec<syn::Error>,
+) -> FieldAnnotations {
     let mut annotations = FieldAnnotations::default();
 
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
@@ -1354,7 +1390,7 @@ fn field_annotations(field: &Field, errors: &mut Vec<syn::Error>) -> FieldAnnota
             } else if meta.path.is_ident("generated") {
                 if annotations
                     .generated
-                    .replace(parse_dialect_sql(&meta, "generated")?)
+                    .replace(parse_dialect_sql(&meta, engine, "generated")?)
                     .is_some()
                 {
                     return Err(meta.error("duplicate `generated`"));
@@ -1530,6 +1566,7 @@ fn parse_default_sql(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<(Stri
 
 fn parse_dialect_sql(
     meta: &syn::meta::ParseNestedMeta<'_>,
+    engine: Option<&str>,
     kind: &str,
 ) -> syn::Result<[String; 2]> {
     let mut postgres = None;
@@ -1553,6 +1590,8 @@ fn parse_dialect_sql(
     })?;
     match (postgres, sqlite) {
         (Some(pg), Some(sq)) => Ok([pg, sq]),
+        (Some(pg), None) if engine == Some("Postgres") => Ok([pg, String::new()]),
+        (None, Some(sq)) if engine == Some("Sqlite") => Ok([String::new(), sq]),
         _ => Err(meta.error(format!("`{kind}` requires both `postgres` and `sqlite`"))),
     }
 }

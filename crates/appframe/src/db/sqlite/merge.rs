@@ -19,7 +19,10 @@ use crate::db::merge::query::check_batch_preconditions;
 use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
 
-impl<P: MergeRow> MergeExecutor<P> for SqliteDb {
+impl<P: MergeRow> MergeExecutor<P> for SqliteDb
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     async fn execute_merge<R>(
         &self,
         meta: &'static TableMeta,

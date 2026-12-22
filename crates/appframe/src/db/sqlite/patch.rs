@@ -17,7 +17,10 @@ use crate::db::patch::query::check_batch_preconditions;
 use crate::db::patch::query::map_constraint_error;
 use crate::db::patch::query::table_meta;
 
-impl<P: PatchRow> PatchExecutor<P> for SqliteDb {
+impl<P: PatchRow> PatchExecutor<P> for SqliteDb
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     async fn execute_patch<R>(
         &self,
         meta: &'static TableMeta,

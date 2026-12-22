@@ -14,6 +14,7 @@ use serde_json::Value;
 /// Type-erased metadata for a `Queryable` model registered in a [`QueryGraph`].
 #[derive(Clone, Copy)]
 pub struct GraphTable {
+    model_id: std::any::TypeId,
     pub entity_name: &'static str,
     pub source_name: &'static str,
     pub meta: Meta,
@@ -65,6 +66,7 @@ impl QueryGraph {
         let meta = M::meta();
         let source_name = source_name_of::<M>(meta);
         graph.tables.push(GraphTable {
+            model_id: std::any::TypeId::of::<M>(),
             entity_name: M::ENTITY_NAME,
             source_name,
             meta,
@@ -73,6 +75,31 @@ impl QueryGraph {
             decode_projection_json: |_, _, _| Err(Error::MissingSelection),
         });
         graph
+    }
+
+    pub(crate) fn validate_schema<M: Queryable>(&self, schema: &crate::db::SchemaDefinition) {
+        assert!(
+            schema.contains::<M>(),
+            "{} is absent from database",
+            M::ENTITY_NAME
+        );
+        let mut pending = vec![source_name_of::<M>(M::meta())];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = pending.pop() {
+            if seen.insert(name) {
+                let table = self.find_table(name).expect("missing query source");
+                assert!(
+                    schema.models.contains(&table.model_id),
+                    "{} is absent from database",
+                    name
+                );
+                pending.extend(
+                    self.relations_from(name)
+                        .into_iter()
+                        .map(|rel| rel.dst_table),
+                );
+            }
+        }
     }
 
     pub fn find_table(&self, source_name: &str) -> Option<&GraphTable> {
@@ -114,6 +141,7 @@ impl QueryGraph {
             return;
         }
         self.tables.push(GraphTable {
+            model_id: std::any::TypeId::of::<M>(),
             entity_name: M::ENTITY_NAME,
             source_name,
             meta,

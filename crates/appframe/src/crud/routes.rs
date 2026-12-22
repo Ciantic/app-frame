@@ -123,7 +123,7 @@ pub trait DeleteAuthorizer<S, M: Deletable>: Send + Sync {
 }
 
 /// Builder for a `GET` query route on a `Queryable` model `M`.
-pub struct QueryRoute<M, A = ModelAuthorizer> {
+pub struct QueryRoute<M, A = ModelAuthorizer, K = ()> {
     path: String,
     limits: QueryLimits,
     graph: Option<QueryGraph>,
@@ -131,7 +131,7 @@ pub struct QueryRoute<M, A = ModelAuthorizer> {
     ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
-    _marker: PhantomData<fn() -> M>,
+    _marker: PhantomData<fn() -> (M, K)>,
 }
 
 /// Creates an authorized `GET` query route builder for `M`.
@@ -168,7 +168,20 @@ pub fn public_query_route<M: Queryable>(path: impl Into<String>) -> QueryRoute<M
     }
 }
 
-impl<M, A> QueryRoute<M, A> {
+impl<M, A, K> QueryRoute<M, A, K> {
+    pub fn service<T>(self) -> QueryRoute<M, A, T> {
+        QueryRoute {
+            path: self.path,
+            batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
+            operation_id: self.operation_id,
+            authorizer: self.authorizer,
+            limits: self.limits,
+            graph: self.graph,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn default_limit(mut self, limit: u32) -> Self {
         self.limits.default_limit = limit;
         self
@@ -200,7 +213,7 @@ impl<M, A> QueryRoute<M, A> {
     }
 
     /// Replaces the route's authorizer with a closure over the parsed query input.
-    pub fn authorize<S, F, Fut>(self, authorize: F) -> QueryRoute<M, FnAuthorizer<F>>
+    pub fn authorize<S, F, Fut>(self, authorize: F) -> QueryRoute<M, FnAuthorizer<F>, K>
     where
         M: Queryable,
         F: Fn(&S, &mut Query<M>) -> Fut + Send + Sync + 'static,
@@ -228,13 +241,16 @@ impl<M, A> QueryRoute<M, A> {
     where
         M: Queryable,
         M::Select: Serialize + Send + Sync + Unpin,
-        S: HasDb + Clone + Send + Sync + 'static,
-        S::Db: QueryExecutor,
+        S: HasDb<K> + Clone + Send + Sync + 'static,
+        S::Db: QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
     {
         let limits = self.limits;
         let effective_graph = self
             .graph
             .unwrap_or_else(|| QueryGraph::new().add_model::<M>());
+        if let Some(schema) = S::schema() {
+            effective_graph.validate_schema::<M>(&schema);
+        }
         let spec = QueryRouteSpec::build::<M>(&effective_graph);
 
         let parse_graph = effective_graph.clone();
@@ -272,6 +288,7 @@ impl<M, A> QueryRoute<M, A> {
                     .unwrap_or_else(|| format!("query{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
+                meta.database_slots.push(S::SLOT);
                 meta.extra_schemas.extend(spec.all_schema_exprs());
                 meta.query_route = Some(spec);
                 meta
@@ -281,12 +298,12 @@ impl<M, A> QueryRoute<M, A> {
     }
 }
 
-impl<M, S> IntoRoute<S> for QueryRoute<M, Public>
+impl<M, S, K> IntoRoute<S> for QueryRoute<M, Public, K>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: HasDb + Clone + Send + Sync + 'static,
-    S::Db: QueryExecutor,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
 {
     fn into_route(self) -> Route<S, S> {
         let (route, _, _) = self.build_base();
@@ -294,12 +311,12 @@ where
     }
 }
 
-impl<M, S> IntoRoute<S> for QueryRoute<M, ModelAuthorizer>
+impl<M, S, K> IntoRoute<S> for QueryRoute<M, ModelAuthorizer, K>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
-    S::Db: QueryExecutor,
+    S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
     S::Auth: QueryAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -334,18 +351,18 @@ where
     }
 }
 
-impl<M, S, F, Fut> IntoRoute<S> for QueryRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut, K> IntoRoute<S> for QueryRoute<M, FnAuthorizer<F>, K>
 where
     M: Queryable,
     M::Select: Serialize + Send + Sync + Unpin,
-    S: HasDb + Clone + Send + Sync + 'static,
-    S::Db: QueryExecutor,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
+    S::Db: QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
     F: Fn(&S, &mut Query<M>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let authorize = Arc::new(self.authorizer.0);
-        let route = QueryRoute::<M, Public> {
+        let route = QueryRoute::<M, Public, K> {
             path: self.path,
             limits: self.limits,
             graph: self.graph,
@@ -375,13 +392,13 @@ where
 }
 
 /// Builder for a `POST` insert route on an `Insertable` model `M`.
-pub struct InsertRoute<M, A = ModelAuthorizer> {
+pub struct InsertRoute<M, A = ModelAuthorizer, K = ()> {
     path: String,
     batchable: bool,
     ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
-    _marker: PhantomData<fn() -> M>,
+    _marker: PhantomData<fn() -> (M, K)>,
 }
 
 /// Creates an authorized `POST` insert route builder for `M`.
@@ -408,7 +425,18 @@ pub fn public_insert_route<M: Insertable>(path: impl Into<String>) -> InsertRout
     }
 }
 
-impl<M, A> InsertRoute<M, A> {
+impl<M, A, K> InsertRoute<M, A, K> {
+    pub fn service<T>(self) -> InsertRoute<M, A, T> {
+        InsertRoute {
+            path: self.path,
+            batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
+            operation_id: self.operation_id,
+            authorizer: self.authorizer,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn not_batchable(mut self) -> Self {
         self.batchable = false;
         self
@@ -425,9 +453,9 @@ impl<M, A> InsertRoute<M, A> {
     }
 
     /// Replaces the route's authorizer with a closure over the parsed insert inputs.
-    pub fn authorize<S, F, Fut>(self, authorize: F) -> InsertRoute<M, FnAuthorizer<F>>
+    pub fn authorize<S, F, Fut>(self, authorize: F) -> InsertRoute<M, FnAuthorizer<F>, K>
     where
-        M: Insertable,
+        M: Insertable + 'static,
         F: Fn(&S, &[M::Insert]) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
@@ -443,13 +471,21 @@ impl<M, A> InsertRoute<M, A> {
 
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Insert>>, S>>
     where
-        M: Insertable,
+        M: Insertable + 'static,
         M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Insert as InsertRow>::Key: Schema + Serialize,
         <M::Insert as Validate>::Context: Default,
-        S: HasDb + Clone + Send + Sync + 'static,
+        S: HasDb<K> + Clone + Send + Sync + 'static,
         S::Db: InsertExecutor<M::Insert>,
     {
+        if let Some(schema) = S::schema() {
+            assert!(
+                schema.contains::<M>(),
+                "{} is absent from database {}",
+                M::ENTITY_NAME,
+                S::SLOT
+            );
+        }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Insert>>(&req.body)?;
             Ok(Validated(entries))
@@ -472,6 +508,7 @@ impl<M, A> InsertRoute<M, A> {
                     .unwrap_or_else(|| format!("insert{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
+                meta.database_slots.push(S::SLOT);
                 meta.body_schema = Some(SchemaExpr::array(<M::Insert as Schema>::schema()));
                 meta.output_schema = Some(SchemaExpr::array(
                     <<M::Insert as InsertRow>::Key as Schema>::schema(),
@@ -481,13 +518,13 @@ impl<M, A> InsertRoute<M, A> {
     }
 }
 
-impl<M, S> IntoRoute<S> for InsertRoute<M, Public>
+impl<M, S, K> IntoRoute<S> for InsertRoute<M, Public, K>
 where
-    M: Insertable,
+    M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -495,13 +532,13 @@ where
     }
 }
 
-impl<M, S> IntoRoute<S> for InsertRoute<M, ModelAuthorizer>
+impl<M, S, K> IntoRoute<S> for InsertRoute<M, ModelAuthorizer, K>
 where
-    M: Insertable,
+    M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
     S::Auth: InsertAuthorizer<S, M>,
 {
@@ -526,20 +563,20 @@ where
     }
 }
 
-impl<M, S, F, Fut> IntoRoute<S> for InsertRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut, K> IntoRoute<S> for InsertRoute<M, FnAuthorizer<F>, K>
 where
-    M: Insertable,
+    M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
     <M::Insert as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
     F: Fn(&S, &[M::Insert]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let authorize = Arc::new(self.authorizer.0);
-        let route = InsertRoute::<M, Public> {
+        let route = InsertRoute::<M, Public, K> {
             path: self.path,
             batchable: self.batchable,
             ws_rpc: self.ws_rpc,
@@ -568,14 +605,14 @@ where
 }
 
 /// Builder for a `PATCH` route on a `Patchable` model `M`.
-pub struct PatchRoute<M, A = ModelAuthorizer> {
+pub struct PatchRoute<M, A = ModelAuthorizer, K = ()> {
     path: String,
     limits: PatchLimits,
     batchable: bool,
     ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
-    _marker: PhantomData<fn() -> M>,
+    _marker: PhantomData<fn() -> (M, K)>,
 }
 
 /// Creates an authorized `PATCH` route builder for `M`.
@@ -604,7 +641,19 @@ pub fn public_patch_route<M: Patchable>(path: impl Into<String>) -> PatchRoute<M
     }
 }
 
-impl<M, A> PatchRoute<M, A> {
+impl<M, A, K> PatchRoute<M, A, K> {
+    pub fn service<T>(self) -> PatchRoute<M, A, T> {
+        PatchRoute {
+            path: self.path,
+            batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
+            operation_id: self.operation_id,
+            authorizer: self.authorizer,
+            limits: self.limits,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.limits.max_batch_size = max_batch_size;
         self
@@ -631,9 +680,9 @@ impl<M, A> PatchRoute<M, A> {
     }
 
     /// Replaces the route's authorizer with a closure over the parsed patch inputs.
-    pub fn authorize<S, F, Fut>(self, authorize: F) -> PatchRoute<M, FnAuthorizer<F>>
+    pub fn authorize<S, F, Fut>(self, authorize: F) -> PatchRoute<M, FnAuthorizer<F>, K>
     where
-        M: Patchable,
+        M: Patchable + 'static,
         F: Fn(&S, &[M::Patch]) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
@@ -650,15 +699,23 @@ impl<M, A> PatchRoute<M, A> {
 
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Patch>>, S>>
     where
-        M: Patchable,
+        M: Patchable + 'static,
         S::Db: PatchExecutor<M::Patch>,
         M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Patch as PatchRow>::Result: Schema,
         <M::Patch as Validate>::Context: Default,
-        S: HasDb + Clone + Send + Sync + 'static,
+        S: HasDb<K> + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
+        if let Some(schema) = S::schema() {
+            assert!(
+                schema.contains::<M>(),
+                "{} is absent from database {}",
+                M::ENTITY_NAME,
+                S::SLOT
+            );
+        }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Patch>>(&req.body)?;
             for entry in &entries {
@@ -685,6 +742,7 @@ impl<M, A> PatchRoute<M, A> {
                     .unwrap_or_else(|| format!("patch{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
+                meta.database_slots.push(S::SLOT);
                 meta.body_schema = Some(SchemaExpr::array(<M::Patch as Schema>::schema()));
                 meta.output_schema = Some(SchemaExpr::array(
                     <<M::Patch as PatchRow>::Result as Schema>::schema(),
@@ -694,28 +752,28 @@ impl<M, A> PatchRoute<M, A> {
     }
 }
 
-impl<M, S> IntoRoute<S> for PatchRoute<M, Public>
+impl<M, S, K> IntoRoute<S> for PatchRoute<M, Public, K>
 where
-    M: Patchable,
+    M: Patchable + 'static,
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S> IntoRoute<S> for PatchRoute<M, ModelAuthorizer>
+impl<M, S, K> IntoRoute<S> for PatchRoute<M, ModelAuthorizer, K>
 where
-    M: Patchable,
+    M: Patchable + 'static,
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Auth: PatchAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -739,20 +797,20 @@ where
     }
 }
 
-impl<M, S, F, Fut> IntoRoute<S> for PatchRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut, K> IntoRoute<S> for PatchRoute<M, FnAuthorizer<F>, K>
 where
-    M: Patchable,
+    M: Patchable + 'static,
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
     <M::Patch as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Patch]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let authorize = Arc::new(self.authorizer.0);
-        let route = PatchRoute::<M, Public> {
+        let route = PatchRoute::<M, Public, K> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
@@ -782,14 +840,14 @@ where
 }
 
 /// Builder for a `PUT` merge route on a `Mergeable` model `M`.
-pub struct MergeRoute<M, A = ModelAuthorizer> {
+pub struct MergeRoute<M, A = ModelAuthorizer, K = ()> {
     path: String,
     limits: MergeLimits,
     batchable: bool,
     ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
-    _marker: PhantomData<fn() -> M>,
+    _marker: PhantomData<fn() -> (M, K)>,
 }
 
 /// Creates an authorized `PUT` merge route builder for `M`.
@@ -818,7 +876,19 @@ pub fn public_merge_route<M: Mergeable>(path: impl Into<String>) -> MergeRoute<M
     }
 }
 
-impl<M, A> MergeRoute<M, A> {
+impl<M, A, K> MergeRoute<M, A, K> {
+    pub fn service<T>(self) -> MergeRoute<M, A, T> {
+        MergeRoute {
+            path: self.path,
+            batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
+            operation_id: self.operation_id,
+            authorizer: self.authorizer,
+            limits: self.limits,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.limits.max_batch_size = max_batch_size;
         self
@@ -845,9 +915,9 @@ impl<M, A> MergeRoute<M, A> {
     }
 
     /// Replaces the route's authorizer with a closure over the parsed merge inputs.
-    pub fn authorize<S, F, Fut>(self, authorize: F) -> MergeRoute<M, FnAuthorizer<F>>
+    pub fn authorize<S, F, Fut>(self, authorize: F) -> MergeRoute<M, FnAuthorizer<F>, K>
     where
-        M: Mergeable,
+        M: Mergeable + 'static,
         F: Fn(&S, &[M::Merge]) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
@@ -864,15 +934,23 @@ impl<M, A> MergeRoute<M, A> {
 
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::Merge>>, S>>
     where
-        M: Mergeable,
+        M: Mergeable + 'static,
         S::Db: MergeExecutor<M::Merge>,
         M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Merge as MergeRow>::Result: Schema,
         <M::Merge as Validate>::Context: Default,
-        S: HasDb + Clone + Send + Sync + 'static,
+        S: HasDb<K> + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
+        if let Some(schema) = S::schema() {
+            assert!(
+                schema.contains::<M>(),
+                "{} is absent from database {}",
+                M::ENTITY_NAME,
+                S::SLOT
+            );
+        }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Merge>>(&req.body)?;
             for entry in &entries {
@@ -899,6 +977,7 @@ impl<M, A> MergeRoute<M, A> {
                     .unwrap_or_else(|| format!("merge{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
+                meta.database_slots.push(S::SLOT);
                 meta.body_schema = Some(SchemaExpr::array(<M::Merge as Schema>::schema()));
                 meta.output_schema = Some(SchemaExpr::array(<crate::db::MergeOutcome<
                     <M::Merge as MergeRow>::Result,
@@ -909,28 +988,28 @@ impl<M, A> MergeRoute<M, A> {
     }
 }
 
-impl<M, S> IntoRoute<S> for MergeRoute<M, Public>
+impl<M, S, K> IntoRoute<S> for MergeRoute<M, Public, K>
 where
-    M: Mergeable,
+    M: Mergeable + 'static,
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S> IntoRoute<S> for MergeRoute<M, ModelAuthorizer>
+impl<M, S, K> IntoRoute<S> for MergeRoute<M, ModelAuthorizer, K>
 where
-    M: Mergeable,
+    M: Mergeable + 'static,
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Auth: MergeAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -954,20 +1033,20 @@ where
     }
 }
 
-impl<M, S, F, Fut> IntoRoute<S> for MergeRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut, K> IntoRoute<S> for MergeRoute<M, FnAuthorizer<F>, K>
 where
-    M: Mergeable,
+    M: Mergeable + 'static,
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
     <M::Merge as Validate>::Context: Default,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Merge]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let authorize = Arc::new(self.authorizer.0);
-        let route = MergeRoute::<M, Public> {
+        let route = MergeRoute::<M, Public, K> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,
@@ -997,14 +1076,14 @@ where
 }
 
 /// Builder for a `DELETE` route on a `Deletable` model `M`.
-pub struct DeleteRoute<M, A = ModelAuthorizer> {
+pub struct DeleteRoute<M, A = ModelAuthorizer, K = ()> {
     path: String,
     limits: DeleteLimits,
     batchable: bool,
     ws_rpc: bool,
     operation_id: Option<String>,
     authorizer: A,
-    _marker: PhantomData<fn() -> M>,
+    _marker: PhantomData<fn() -> (M, K)>,
 }
 
 /// Creates an authorized `DELETE` route builder for `M`.
@@ -1033,7 +1112,19 @@ pub fn public_delete_route<M: Deletable>(path: impl Into<String>) -> DeleteRoute
     }
 }
 
-impl<M, A> DeleteRoute<M, A> {
+impl<M, A, K> DeleteRoute<M, A, K> {
+    pub fn service<T>(self) -> DeleteRoute<M, A, T> {
+        DeleteRoute {
+            path: self.path,
+            batchable: self.batchable,
+            ws_rpc: self.ws_rpc,
+            operation_id: self.operation_id,
+            authorizer: self.authorizer,
+            limits: self.limits,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.limits.max_batch_size = max_batch_size;
         self
@@ -1060,9 +1151,9 @@ impl<M, A> DeleteRoute<M, A> {
     }
 
     /// Replaces the route's authorizer with a closure over the parsed delete inputs.
-    pub fn authorize<S, F, Fut>(self, authorize: F) -> DeleteRoute<M, FnAuthorizer<F>>
+    pub fn authorize<S, F, Fut>(self, authorize: F) -> DeleteRoute<M, FnAuthorizer<F>, K>
     where
-        M: Deletable,
+        M: Deletable + 'static,
         F: Fn(&S, &[M::DeleteKey]) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ApiResult<()>> + Send + 'static,
     {
@@ -1079,14 +1170,22 @@ impl<M, A> DeleteRoute<M, A> {
 
     fn build_base<S>(self) -> Route<S, WithCtx<Validated<Vec<M::DeleteKey>>, S>>
     where
-        M: Deletable,
+        M: Deletable + 'static,
         S::Db: DeleteExecutor<M::DeleteKey>,
         M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
         <M::DeleteKey as DeleteKey>::Key: Schema,
-        S: HasDb + Clone + Send + Sync + 'static,
+        S: HasDb<K> + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
 
+        if let Some(schema) = S::schema() {
+            assert!(
+                schema.contains::<M>(),
+                "{} is absent from database {}",
+                M::ENTITY_NAME,
+                S::SLOT
+            );
+        }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let keys = respond::parse_json_body::<Vec<M::DeleteKey>>(&req.body)?;
             crate::db::check_delete_preconditions(&keys, limits)?;
@@ -1110,6 +1209,7 @@ impl<M, A> DeleteRoute<M, A> {
                     .unwrap_or_else(|| format!("delete{}", M::ENTITY_NAME)),
             )
             .with_meta(move |mut meta| {
+                meta.database_slots.push(S::SLOT);
                 meta.body_schema = Some(SchemaExpr::array(<M::DeleteKey as Schema>::schema()));
                 meta.output_schema = Some(SchemaExpr::array(
                     <<M::DeleteKey as DeleteKey>::Key as Schema>::schema(),
@@ -1119,26 +1219,26 @@ impl<M, A> DeleteRoute<M, A> {
     }
 }
 
-impl<M, S> IntoRoute<S> for DeleteRoute<M, Public>
+impl<M, S, K> IntoRoute<S> for DeleteRoute<M, Public, K>
 where
-    M: Deletable,
+    M: Deletable + 'static,
     S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         self.build_base().seal()
     }
 }
 
-impl<M, S> IntoRoute<S> for DeleteRoute<M, ModelAuthorizer>
+impl<M, S, K> IntoRoute<S> for DeleteRoute<M, ModelAuthorizer, K>
 where
-    M: Deletable,
+    M: Deletable + 'static,
     S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: HasAuth + HasDb + Clone + Send + Sync + 'static,
+    S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Auth: DeleteAuthorizer<S, M>,
 {
     fn into_route(self) -> Route<S, S> {
@@ -1162,19 +1262,19 @@ where
     }
 }
 
-impl<M, S, F, Fut> IntoRoute<S> for DeleteRoute<M, FnAuthorizer<F>>
+impl<M, S, F, Fut, K> IntoRoute<S> for DeleteRoute<M, FnAuthorizer<F>, K>
 where
-    M: Deletable,
+    M: Deletable + 'static,
     S::Db: DeleteExecutor<M::DeleteKey>,
     M::DeleteKey: Schema + DeserializeOwned + Serialize + Send + Sync + 'static,
     <M::DeleteKey as DeleteKey>::Key: Schema,
-    S: HasDb + Clone + Send + Sync + 'static,
+    S: HasDb<K> + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::DeleteKey]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
 {
     fn into_route(self) -> Route<S, S> {
         let authorize = Arc::new(self.authorizer.0);
-        let route = DeleteRoute::<M, Public> {
+        let route = DeleteRoute::<M, Public, K> {
             path: self.path,
             limits: self.limits,
             batchable: self.batchable,

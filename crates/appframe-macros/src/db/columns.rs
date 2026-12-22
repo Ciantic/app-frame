@@ -63,7 +63,8 @@ pub(crate) fn expand(
                 let literal = column_name(field);
                 let ty = annotations::underlying(ty);
                 let declared = query_ops;
-                let [sql_type, default_sql] = super::storage_tokens(ty, sql_type, default_sql);
+                let [sql_type, default_sql] =
+                    super::storage_tokens(ty, annotations.backend.as_ref(), sql_type, default_sql);
                 let query_ops: Vec<TokenStream> = query_ops
                     .iter()
                     .map(|operator| {

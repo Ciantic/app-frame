@@ -139,8 +139,12 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let inner = non_optional(ty);
         let underlying = annotations::underlying(ty);
-        let [sql_type_expr, default_sql_expr] =
-            super::storage_tokens(underlying, sql_type, default_sql);
+        let [sql_type_expr, default_sql_expr] = super::storage_tokens(
+            underlying,
+            annotations.backend.as_ref(),
+            sql_type,
+            default_sql,
+        );
 
         if annotations.primary_key.contains(field_name) {
             let col = field_text(field_name);

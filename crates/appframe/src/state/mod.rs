@@ -96,7 +96,13 @@ impl<Sess, S> HasAuth for WithCtx<Auth<Sess>, S> {
 }
 
 /// Proof that state `S` carries a database handle `Self::Db`.
-pub trait HasDb {
+pub trait HasDb<K = ()> {
+    const SLOT: &'static str = "db";
+
+    fn schema() -> Option<crate::db::SchemaDefinition> {
+        None
+    }
+
     type Db: crate::db::Db;
 
     fn db(&self) -> &Self::Db;
@@ -104,8 +110,14 @@ pub trait HasDb {
     fn set_db(&mut self, db: Self::Db);
 }
 
-impl<E, S: HasDb> HasDb for WithCtx<E, S> {
+impl<E, K, S: HasDb<K>> HasDb<K> for WithCtx<E, S> {
     type Db = S::Db;
+
+    const SLOT: &'static str = S::SLOT;
+
+    fn schema() -> Option<crate::db::SchemaDefinition> {
+        S::schema()
+    }
 
     fn db(&self) -> &Self::Db {
         self.inner.db()
@@ -117,3 +129,28 @@ impl<E, S: HasDb> HasDb for WithCtx<E, S> {
 }
 
 pub use appframe_macros::Stateful;
+
+pub trait DatabaseState: Sized + Send {
+    fn transaction<T, F, Fut>(
+        self,
+        slot: &str,
+        f: F,
+    ) -> impl Future<Output = crate::api::ApiResult<T>> + Send
+    where
+        T: Send,
+        F: FnOnce(Self) -> Fut + Send,
+        Fut: Future<Output = crate::api::ApiResult<T>> + Send;
+}
+
+impl<E: Send, S: DatabaseState> DatabaseState for WithCtx<E, S> {
+    async fn transaction<T, F, Fut>(self, slot: &str, f: F) -> crate::api::ApiResult<T>
+    where
+        T: Send,
+        F: FnOnce(Self) -> Fut + Send,
+        Fut: Future<Output = crate::api::ApiResult<T>> + Send,
+    {
+        self.inner
+            .transaction(slot, |inner| f(Self::new(self.ctx, inner)))
+            .await
+    }
+}

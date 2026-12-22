@@ -20,12 +20,15 @@ mod pool;
 pub mod postgres;
 pub mod query;
 mod select;
+mod service;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 #[path = "sqlite/defaults.rs"]
 mod sqlite_defaults;
 
+pub use crate::database;
 pub use crate::schema::FilterOperator;
+pub use crate::service_schema;
 pub use any::AnyDb;
 pub use any::AnyDialect;
 pub use appframe_macros::DbCodec;
@@ -161,6 +164,7 @@ pub use select::Selected;
 pub use select::selected;
 pub use select::selected_if;
 pub use serde_json;
+pub use service::*;
 #[cfg(feature = "sqlite")]
 pub use sqlite::Sqlite;
 #[cfg(feature = "sqlite")]

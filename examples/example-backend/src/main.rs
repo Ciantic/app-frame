@@ -94,7 +94,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         None => AnyDb::from(appframe::db::SqliteDb::connect_memory().await?),
     };
 
-    let ids = mockdata::setup_db(&db).await?;
+    let business = appframe::db::Database::<example_backend::schema::BusinessDb>::new(db)?;
+    let ids = mockdata::setup_db(business.db()).await?;
     let auth = dev_authenticator(ids.tenant_id);
     let router = build_router(auth);
 
@@ -128,9 +129,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         println!("  > {{\"kind\":\"subscribe\",\"id\":\"s1\",\"operationId\":\"clock\"}}");
         println!("  > {{\"kind\":\"unsubscribe\",\"id\":\"s1\"}}");
-        appframe::ws::serve(&router, AppState { db }, listener, "/ws", config).await?;
+        appframe::ws::serve(&router, AppState { business }, listener, "/ws", config).await?;
     } else {
-        appframe::http::serve(&router, AppState { db }, listener).await?;
+        appframe::http::serve(&router, AppState { business }, listener).await?;
     }
     Ok(())
 }

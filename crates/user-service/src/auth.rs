@@ -1,5 +1,6 @@
 use crate::db::models::user_session::UserSession;
 use crate::db::primitives::session_token::SessionToken;
+use crate::db::schema::UserSchema;
 use crate::permissions::TenantUserAuth;
 use appframe::api::ApiError;
 use appframe::api::Authenticator;
@@ -23,10 +24,12 @@ pub struct SessionAuthenticator;
 
 impl<S> Authenticator<S> for SessionAuthenticator
 where
-    S: HasDb + Sync,
+    S: HasDb<UserSchema> + Sync,
     S::Db: QueryExecutor,
 {
     type Session = CurrentSession;
+
+    const DATABASE_SLOT: Option<&'static str> = Some(S::SLOT);
 
     fn authenticate<'a>(
         &'a self,

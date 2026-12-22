@@ -328,7 +328,7 @@ impl<M: Queryable> Query<M> {
     /// The SQL and its parameters rendered for `source`.
     pub fn render(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
     ) -> Result<Rendered, Error> {
         render::render_model::<M>(
             &self.raw,
@@ -342,7 +342,7 @@ impl<M: Queryable> Query<M> {
     /// Renders SQL for `source` with explicit limits, extra join columns, and optional default limit.
     pub fn render_with(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
         limits: &QueryLimits,
         extra_select: &[&str],
         apply_default_limit: bool,
@@ -359,7 +359,7 @@ impl<M: Queryable> Query<M> {
     /// Plans full `M` row decoding for `source`, rejecting partial `select` or `include`.
     pub fn plan_models(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M>, Error>
     where
@@ -371,7 +371,7 @@ impl<M: Queryable> Query<M> {
     /// Plans projected `M::Select` row decoding for `source`, requiring an explicit `select` and no `include`.
     pub fn plan_selected(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
     where
@@ -383,7 +383,7 @@ impl<M: Queryable> Query<M> {
     /// Plans dynamic `M::Select` projection decoding for `source` with split-query `include`s.
     pub fn plan_projections(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
         graph: &QueryGraph,
         limits: &QueryLimits,
     ) -> Result<QueryPlan<M::Select>, Error>
@@ -396,14 +396,17 @@ impl<M: Queryable> Query<M> {
     /// Plans static DTO projection (`#[derive(DbProjection)]`) for `source`.
     pub fn plan_into<Dto: QueryProjection<M>>(
         &self,
-        source: &(impl HasDialect<Dialect: QueryDialect> + ?Sized),
+        source: &(impl HasDialect<Dialect: QueryDialect + crate::db::SupportsQuery<M>> + ?Sized),
         limits: &QueryLimits,
     ) -> Result<QueryPlan<Dto>, Error> {
         projection::plan_into::<M, Dto>(self, limits, source.dialect())
     }
 
     /// Executes the query on `db` and decodes all matching rows into `M`.
-    pub async fn fetch_all(&self, db: &impl QueryExecutor) -> Result<Vec<M>, Error>
+    pub async fn fetch_all(
+        &self,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    ) -> Result<Vec<M>, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -431,7 +434,10 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes the query on `db` and decodes exactly one matching row into `M`.
-    pub async fn fetch_one(&self, db: &impl QueryExecutor) -> Result<M, Error>
+    pub async fn fetch_one(
+        &self,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    ) -> Result<M, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -441,7 +447,10 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes the query on `db` and decodes at most one matching row into `M`.
-    pub async fn fetch_optional(&self, db: &impl QueryExecutor) -> Result<Option<M>, Error>
+    pub async fn fetch_optional(
+        &self,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    ) -> Result<Option<M>, Error>
     where
         M: FromDbRow + Send + Unpin,
     {
@@ -468,7 +477,10 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes a projected query on `db` and decodes rows into `{Model}Select`.
-    pub async fn fetch_selected(&self, db: &impl QueryExecutor) -> Result<Vec<M::Select>, Error> {
+    pub async fn fetch_selected(
+        &self,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    ) -> Result<Vec<M::Select>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);
         }
@@ -488,7 +500,10 @@ impl<M: Queryable> Query<M> {
     }
 
     /// Executes a projected query on `db` and decodes exactly one row into `{Model}Select`.
-    pub async fn fetch_one_selected(&self, db: &impl QueryExecutor) -> Result<M::Select, Error> {
+    pub async fn fetch_one_selected(
+        &self,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    ) -> Result<M::Select, Error> {
         self.fetch_optional_selected(db)
             .await?
             .ok_or_else(|| Error::Encode(sqlx::Error::RowNotFound))
@@ -497,7 +512,7 @@ impl<M: Queryable> Query<M> {
     /// Executes a projected query on `db` and decodes at most one row into `{Model}Select`.
     pub async fn fetch_optional_selected(
         &self,
-        db: &impl QueryExecutor,
+        db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
     ) -> Result<Option<M::Select>, Error> {
         if self.raw.select.is_none() {
             return Err(Error::MissingSelection);

@@ -127,10 +127,11 @@ fn expand_tenant_permission(args: TenantPermArgs, mut func: ItemFn) -> syn::Resu
         let FnArg::Typed(pat_type) = input else {
             continue;
         };
-        let is_non_validated = pat_type
-            .attrs
-            .iter()
-            .any(|attr| attr.path().is_ident("dep") || attr.path().is_ident("req"));
+        let is_non_validated = pat_type.attrs.iter().any(|attr| {
+            attr.path().is_ident("database")
+                || attr.path().is_ident("dep")
+                || attr.path().is_ident("req")
+        });
         if is_non_validated {
             continue;
         }

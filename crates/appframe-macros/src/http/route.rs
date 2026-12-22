@@ -173,6 +173,7 @@ impl Parse for RouteArgs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParamKind {
     Dep,
+    Database,
     Query,
     Path,
     Req,
@@ -211,6 +212,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         _ => unreachable!(),
     };
 
+    let mut slots = Vec::new();
     let mut dep_generics = Vec::new();
     let mut dep_bounds = Vec::new();
     let mut extract_stmts = Vec::new();
@@ -233,6 +235,12 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         let param_name = param_ident(pat_type)?;
 
         match kind {
+            ParamKind::Database => {
+                dep_bounds.push(quote!(#ty: ::appframe::db::DatabaseBinding<S>));
+                slots.push(quote!(<#ty as ::appframe::db::DatabaseBinding<S>>::SLOT));
+                call_args
+                    .push(quote!(<#ty as ::appframe::db::DatabaseBinding<S>>::extract(&w.inner)));
+            }
             ParamKind::Dep => {
                 let idx_ident = format_ident!("Idx{index}");
                 let (inner_ty, is_ref) = match &**ty {
@@ -350,7 +358,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         .operation_id
         .unwrap_or_else(|| default_operation_id(fn_ident));
     let batchable = !args.not_batchable;
-    let transactional = args.transactional;
+    let transactional = args.transactional || !slots.is_empty();
     let ws_rpc = !args.no_ws;
 
     let guard_bounds = guards.where_preds;
@@ -442,6 +450,7 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                     .with_transactional(#transactional)
                     .with_ws_rpc(#ws_rpc)
                     .with_meta(|mut meta| {
+                        #(meta.database_slots.push(#slots);)*
                         #query_meta
                         #body_meta
                         #output_meta
@@ -461,6 +470,8 @@ fn take_param_kind(pat_type: &mut PatType) -> syn::Result<ParamKind> {
     for attr in pat_type.attrs.drain(..) {
         let kind = if attr.path().is_ident("dep") {
             Some(ParamKind::Dep)
+        } else if attr.path().is_ident("database") {
+            Some(ParamKind::Database)
         } else if attr.path().is_ident("query") {
             Some(ParamKind::Query)
         } else if attr.path().is_ident("path") {

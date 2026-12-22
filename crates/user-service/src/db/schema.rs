@@ -1,4 +1,5 @@
 use crate::db::models::MODELS;
+pub use crate::db::models::UserSchema;
 use appframe::db::ddl::DdlSchema;
 use appframe::db::ddl::SchemaSource;
 

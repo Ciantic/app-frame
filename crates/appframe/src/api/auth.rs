@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 /// Authenticates an incoming `Request` using state `S` and produces a session value.
 pub trait Authenticator<S>: Clone + Send + Sync + 'static {
+    const DATABASE_SLOT: Option<&'static str> = None;
+
     type Session: Clone + Send + Sync + 'static;
 
     fn authenticate<'a>(
@@ -53,6 +55,7 @@ where
     )
     .with_meta(|mut meta| {
         meta.require_auth = true;
+        meta.database_slots.extend(A::DATABASE_SLOT);
         meta
     })
 }

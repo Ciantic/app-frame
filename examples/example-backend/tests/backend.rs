@@ -21,7 +21,13 @@ async fn setup() -> (CompiledRouter<AppState>, AppState, mockdata::SeedIds) {
     let ids = mockdata::setup_db(&db).await.unwrap();
     let raw_router = build_router(dev_authenticator(ids.tenant_id));
     let router = CompiledRouter::from_router(&raw_router);
-    (router, AppState { db }, ids)
+    (
+        router,
+        AppState {
+            business: appframe::db::Database::new(db).unwrap(),
+        },
+        ids,
+    )
 }
 
 #[tokio::test]
@@ -324,7 +330,9 @@ async fn ws_clock_and_crud_query() {
     let server = tokio::spawn(async move {
         let _ = appframe::ws::serve(
             &router,
-            AppState { db },
+            AppState {
+                business: appframe::db::Database::new(db).unwrap(),
+            },
             listener,
             "/ws",
             appframe::ws::WsConfig::default(),

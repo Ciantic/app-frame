@@ -20,7 +20,7 @@ pub fn db_model(input: TokenStream) -> TokenStream {
 }
 
 /// Reads a model's `#[db(...)]` annotations and generates `impl appframe::db::Model`.
-#[proc_macro_derive(DbModel, attributes(db))]
+#[proc_macro_derive(DbModel, attributes(db, db_backend))]
 pub fn derive_db_model(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 

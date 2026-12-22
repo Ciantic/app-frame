@@ -50,7 +50,10 @@ pub trait PgPatchRow: PatchRow {
     ) -> Result<(), sqlx::Error>;
 }
 
-impl<P: PgPatchRow> PatchExecutor<P> for PgDb {
+impl<P: PgPatchRow> PatchExecutor<P> for PgDb
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     async fn execute_patch<R>(
         &self,
         meta: &'static TableMeta,

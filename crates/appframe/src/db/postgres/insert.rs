@@ -29,7 +29,10 @@ pub trait PgInsertRow: InsertRow {
     ) -> Result<(), sqlx::Error>;
 }
 
-impl<P: PgInsertRow> InsertExecutor<P> for PgDb {
+impl<P: PgInsertRow> InsertExecutor<P> for PgDb
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     async fn execute_insert<R>(
         &self,
         _meta: &'static TableMeta,

@@ -13,6 +13,11 @@ uses an in-memory SQLite database unless a database URL is supplied.
 
 ## Models
 
+[Service databases](service-schemas.md) bind operations to a backend and a named service schema.
+A derived table or subquery with `#[db_backend(Postgres)]` or `#[db_backend(Sqlite)]` can declare
+only that engine’s storage, defaults, triggers and SQL. Implement `ColumnStorage<B>` for a backend-specific
+newtype. Portable `DbType` implementations supply both storage variants automatically.
+
 Use both storage declarations in `db_model!` when specifying a column or
 newtype's SQL type. Put a default inside each declaration or omit both defaults.
 

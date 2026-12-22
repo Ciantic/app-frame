@@ -16,7 +16,10 @@ use crate::db::delete::query::check_batch_preconditions;
 use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
 
-impl<K: DeleteKey> DeleteExecutor<K> for SqliteDb {
+impl<K: DeleteKey> DeleteExecutor<K> for SqliteDb
+where
+    K::Model: crate::db::Table<crate::db::Sqlite>,
+{
     async fn execute_delete<R>(
         &self,
         meta: &'static TableMeta,

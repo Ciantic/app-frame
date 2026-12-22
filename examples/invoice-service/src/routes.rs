@@ -15,8 +15,14 @@ pub struct SendInvoice {
     pub tenant_id: TenantId,
 }
 
+pub type InvoiceDb<B = appframe::db::AnyDialect> =
+    appframe::db::DbFor<crate::db::schema::InvoiceSchema, B>;
+
 #[tenant_permission("invoice:send")]
 #[http_route(post, "/api/invoices/send")]
-pub async fn send_invoice(_invoices: Vec<SendInvoice>) -> ApiResult<StatusCode> {
+pub async fn send_invoice(
+    #[database] _db: InvoiceDb,
+    _invoices: Vec<SendInvoice>,
+) -> ApiResult<StatusCode> {
     Ok(StatusCode::OK)
 }

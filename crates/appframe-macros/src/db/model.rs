@@ -31,7 +31,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let literal = name.to_string();
                 let literal = literal.trim_start_matches("r#");
                 let ty = annotations::underlying(ty);
-                let [sql_type, default_sql] = super::storage_tokens(ty, sql_type, default_sql);
+                let [sql_type, default_sql] = super::storage_tokens(ty, annotations.backend.as_ref(), sql_type, default_sql);
                 let generated = match generated {
                     Some([pg, sq]) => quote!(::core::option::Option::Some(::appframe::db::DialectSql { postgres: #pg, sqlite: #sq })),
                     None => quote!(::core::option::Option::None),
@@ -106,6 +106,46 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             },
         })
         .collect();
+
+    let kind = match annotations.shape {
+        annotations::Shape::Table(_) => Some(quote!(::appframe::db::Table)),
+        annotations::Shape::SubQuery(_) => Some(quote!(::appframe::db::Subquery)),
+        annotations::Shape::Fragment => None,
+    };
+    let fragments: Vec<_> = annotations
+        .columns
+        .iter()
+        .filter_map(|column| match column {
+            annotations::Column::Flattened { ty, .. } => Some(ty),
+            _ => None,
+        })
+        .collect();
+    let support = if let Some(backend) = &annotations.backend {
+        let backend = quote!(::appframe::db::#backend);
+        let schema = kind.map(|kind| quote! {
+            impl #kind<#backend> for #name where #(#fragments: ::appframe::db::SupportsBackend<#backend>,)* {}
+        });
+        quote! {
+            impl #impl_generics ::appframe::db::SupportsBackend<#backend> for #name #type_generics #where_clause {}
+            #schema
+        }
+    } else {
+        let mut generics = input.generics.clone();
+        generics.params.push(syn::parse_quote!(__Backend: ?Sized));
+        for fragment in fragments {
+            generics
+                .make_where_clause()
+                .predicates
+                .push(syn::parse_quote!(#fragment: ::appframe::db::SupportsBackend<__Backend>));
+        }
+        let (impl_backend, _, backend_where) = generics.split_for_impl();
+        let schema =
+            kind.map(|kind| quote!(impl<B: ::appframe::db::Backend> #kind<B> for #name where #name: ::appframe::db::SupportsBackend<B> {}));
+        quote! {
+            impl #impl_backend ::appframe::db::SupportsBackend<__Backend> for #name #type_generics #backend_where {}
+            #schema
+        }
+    };
 
     let metadata = match &annotations.shape {
         annotations::Shape::Fragment => quote! {
@@ -500,6 +540,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
 
+        #support
         #keys
 
         #relations

@@ -259,7 +259,15 @@ where
 }
 
 /// Sealed trait implemented by `PgDb`, `SqliteDb`, and `AnyDb`.
-pub trait Db: HasDialect + sealed::Sealed + Clone + fmt::Debug + Send + Sync + 'static {
+pub trait Db:
+    HasDialect<Dialect: crate::db::Backend<Db = Self>>
+    + sealed::Sealed
+    + Clone
+    + fmt::Debug
+    + Send
+    + Sync
+    + 'static
+{
     /// Returns `true` when this handle is bound to an active transaction.
     fn in_transaction(&self) -> bool;
 

@@ -127,7 +127,10 @@ impl QueryDialect for Sqlite {
     }
 }
 
-impl<P: InsertRow> InsertDialect<P> for Sqlite {
+impl<P: InsertRow> InsertDialect<P> for Sqlite
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     type Output = Vec<RenderedInsert>;
 
     fn render_insert(
@@ -140,7 +143,10 @@ impl<P: InsertRow> InsertDialect<P> for Sqlite {
     }
 }
 
-impl<P: PatchRow> PatchDialect<P> for Sqlite {
+impl<P: PatchRow> PatchDialect<P> for Sqlite
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     type Output = Vec<RenderedPatch>;
 
     fn render_patch(
@@ -153,7 +159,10 @@ impl<P: PatchRow> PatchDialect<P> for Sqlite {
     }
 }
 
-impl<P: MergeRow> MergeDialect<P> for Sqlite {
+impl<P: MergeRow> MergeDialect<P> for Sqlite
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     type Output = Vec<MergeStep>;
 
     fn render_merge(
@@ -166,7 +175,10 @@ impl<P: MergeRow> MergeDialect<P> for Sqlite {
     }
 }
 
-impl<K: DeleteKey> DeleteDialect<K> for Sqlite {
+impl<K: DeleteKey> DeleteDialect<K> for Sqlite
+where
+    K::Model: crate::db::Table<crate::db::Sqlite>,
+{
     type Output = Vec<RenderedDelete>;
 
     fn render_delete(

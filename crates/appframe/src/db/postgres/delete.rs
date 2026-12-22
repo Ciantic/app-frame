@@ -42,7 +42,10 @@ pub trait PgDeleteKey: DeleteKey {
     ) -> Result<(), sqlx::Error>;
 }
 
-impl<K: PgDeleteKey> DeleteExecutor<K> for PgDb {
+impl<K: PgDeleteKey> DeleteExecutor<K> for PgDb
+where
+    K::Model: crate::db::Table<crate::db::Postgres>,
+{
     async fn execute_delete<R>(
         &self,
         meta: &'static TableMeta,

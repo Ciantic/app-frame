@@ -231,9 +231,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             quote!(#inner),
                         );
                         let message = syn::LitStr::new(&message, field.span());
+                        let storage = match &annotations.backend {
+                            Some(b) => quote!(::appframe::db::ColumnStorage<::appframe::db::#b>),
+                            None => quote!(::appframe::db::DbType),
+                        };
                         assertions.push(quote! {
                             const _: () = assert!(
-                                <#inner as ::appframe::db::DbType>::DEFAULT_SQL.is_some(),
+                                <#inner as #storage>::DEFAULT_SQL.is_some(),
                                 #message
                             );
                         });

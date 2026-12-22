@@ -130,7 +130,10 @@ impl QueryDialect for Postgres {
     }
 }
 
-impl<P: PgInsertRow> InsertDialect<P> for Postgres {
+impl<P: PgInsertRow> InsertDialect<P> for Postgres
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     type Output = RenderedInsert;
 
     fn render_insert(
@@ -143,7 +146,10 @@ impl<P: PgInsertRow> InsertDialect<P> for Postgres {
     }
 }
 
-impl<P: PgPatchRow> PatchDialect<P> for Postgres {
+impl<P: PgPatchRow> PatchDialect<P> for Postgres
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     type Output = RenderedPatch;
 
     fn render_patch(
@@ -156,7 +162,10 @@ impl<P: PgPatchRow> PatchDialect<P> for Postgres {
     }
 }
 
-impl<P: PgMergeRow> MergeDialect<P> for Postgres {
+impl<P: PgMergeRow> MergeDialect<P> for Postgres
+where
+    P::Model: crate::db::Table<crate::db::Postgres>,
+{
     type Output = RenderedMerge;
 
     fn render_merge(
@@ -169,7 +178,10 @@ impl<P: PgMergeRow> MergeDialect<P> for Postgres {
     }
 }
 
-impl<K: PgDeleteKey> DeleteDialect<K> for Postgres {
+impl<K: PgDeleteKey> DeleteDialect<K> for Postgres
+where
+    K::Model: crate::db::Table<crate::db::Postgres>,
+{
     type Output = RenderedDelete;
 
     fn render_delete(

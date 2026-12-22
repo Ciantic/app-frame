@@ -15,7 +15,10 @@ use crate::db::insert::query::check_batch_preconditions;
 use crate::db::insert::query::map_constraint_error;
 use crate::db::insert::query::table_meta;
 
-impl<P: InsertRow> InsertExecutor<P> for SqliteDb {
+impl<P: InsertRow> InsertExecutor<P> for SqliteDb
+where
+    P::Model: crate::db::Table<crate::db::Sqlite>,
+{
     async fn execute_insert<R>(
         &self,
         meta: &'static TableMeta,

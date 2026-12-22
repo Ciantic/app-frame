@@ -1,3 +1,4 @@
+pub use crate::db::models::InvoiceSchema;
 use crate::db::models::MODELS;
 use appframe::db::ddl::DdlSchema;
 use appframe::db::ddl::SchemaSource;

@@ -10,9 +10,12 @@ use tokio::net::TcpListener;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if std::env::args().any(|arg| arg == "--schema") {
+        #[cfg(feature = "postgres")]
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/schema.sql");
+        #[cfg(not(feature = "postgres"))]
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/sqlite.sql");
         SCHEMA
-            .write(&appframe::db::Postgres, path)
+            .write(&appframe::db::default_dialect(), path)
             .map_err(|problems| problems.join("\n"))?;
         println!("Wrote schema SQL to {path}");
         return Ok(());

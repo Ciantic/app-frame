@@ -126,7 +126,10 @@ pub fn parse_query_with_graph<M: Queryable>(
     Ok(query)
 }
 
-pub async fn query<M>(db: &impl QueryExecutor, query: Query<M>) -> ApiResult<Vec<M>>
+pub async fn query<M>(
+    db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
+    query: Query<M>,
+) -> ApiResult<Vec<M>>
 where
     M: Queryable + Serialize + Send + Unpin + crate::db::FromDbRow,
 {
@@ -136,7 +139,7 @@ where
 }
 
 pub async fn query_projections<M>(
-    db: &impl QueryExecutor,
+    db: &impl QueryExecutor<Dialect: crate::db::SupportsQuery<M>>,
     query: Query<M>,
     graph: &QueryGraph,
     limits: &QueryLimits,

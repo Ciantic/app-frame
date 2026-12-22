@@ -157,7 +157,11 @@ const _: () = {
         patch: PatchQuery<P>,
         merge: MergeQuery<M>,
         delete: DeleteQuery<K>,
-    ) {
+    ) where
+        P::Model: appframe::db::Table<appframe::db::Sqlite>,
+        M::Model: appframe::db::Table<appframe::db::Sqlite>,
+        K::Model: appframe::db::Table<appframe::db::Sqlite>,
+    {
         let _ = patch.execute(db).await;
         let _ = merge.execute(db).await;
         let _ = delete.execute(db).await;
