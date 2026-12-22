@@ -6,6 +6,10 @@ use invoice_service::db::models::invoice::Invoice;
 use invoice_service::db::models::invoice::InvoiceId;
 use invoice_service::db::models::invoice_row::InvoiceRow;
 use invoice_service::db::models::invoice_row::InvoiceRowId;
+use invoice_service::db::models::invoice_row_sent::InvoiceRowSent;
+use invoice_service::db::models::invoice_row_sent::InvoiceRowSentId;
+use invoice_service::db::models::invoice_sent::InvoiceSent;
+use invoice_service::db::models::invoice_sent::InvoiceSentId;
 use invoice_service::db::models::seller::Seller;
 use invoice_service::db::models::seller::SellerId;
 use invoice_service::db::primitives::date::Date;
@@ -198,4 +202,76 @@ fn a_set_optional_is_present() {
         matches!(invoice.get("notes"), Some(Value::String(_))),
         "{invoice}"
     );
+}
+
+#[test]
+fn invoice_sent_null_optionals_are_omitted() {
+    let now = Utc::now();
+    let sent = InvoiceSent {
+        id: InvoiceSentId(Uuid::from_u128(10)),
+        tenant_id: tenant(),
+        invoice_id: invoice_id(),
+        sent_at: now,
+        number: "2026-0001".to_owned(),
+        customer_id: None,
+        customer_name: "Acme".to_owned(),
+        customer_email: EmailAddress("billing@example.com".to_owned()),
+        customer_address: "Street 1".to_owned(),
+        customer_business_id: "FI1234567".to_owned(),
+        customer_e_invoice_address: None,
+        customer_e_invoice_operator: None,
+        seller_id: None,
+        seller_name: "Seller Oy".to_owned(),
+        seller_business_id: "FI7654321".to_owned(),
+        seller_e_invoice_address: None,
+        seller_e_invoice_operator: None,
+        language: Language("en".to_owned()),
+        issue_date: now,
+        due_date: now,
+        notes: "Thank you".to_owned(),
+        net_amount: money(1000, 2),
+        tax_amount: money(255, 2),
+        total_amount: money(1255, 2),
+    };
+
+    let value = serde_json::to_value(&sent).unwrap();
+
+    for field in [
+        "customer_id",
+        "customer_e_invoice_address",
+        "customer_e_invoice_operator",
+        "seller_id",
+        "seller_e_invoice_address",
+        "seller_e_invoice_operator",
+    ] {
+        assert!(value.get(field).is_none(), "{field}: {value}");
+    }
+
+    let roundtrip: InvoiceSent = serde_json::from_value(value).unwrap();
+    assert_eq!(roundtrip.number, "2026-0001");
+    assert!(roundtrip.customer_id.is_none());
+    assert!(roundtrip.seller_id.is_none());
+}
+
+#[test]
+fn invoice_row_sent_roundtrips_json() {
+    let row = InvoiceRowSent {
+        id: InvoiceRowSentId(Uuid::from_u128(11)),
+        tenant_id: tenant(),
+        invoice_sent_id: InvoiceSentId(Uuid::from_u128(10)),
+        description: "Consulting".to_owned(),
+        quantity: Quantity(Decimal::new(2, 0)),
+        unit: Unit("h".to_owned()),
+        unit_price: money(1050, 2),
+        tax_rate: TaxRate(Decimal::new(2550, 4)),
+        net_amount: money(2100, 2),
+        tax_amount: money(536, 2),
+        total_amount: money(2636, 2),
+    };
+
+    let value = serde_json::to_value(&row).unwrap();
+    let roundtrip: InvoiceRowSent = serde_json::from_value(value).unwrap();
+
+    assert_eq!(roundtrip.description, "Consulting");
+    assert_eq!(roundtrip.total_amount, money(2636, 2));
 }

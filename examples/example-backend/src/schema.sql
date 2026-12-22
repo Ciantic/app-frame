@@ -103,6 +103,50 @@ create table "seller" (
     constraint "seller_tenant_id_id_key" unique ("tenant_id", "id")
 );
 
+create table "invoice_sent" (
+    "id" uuid not null default uuidv7(),
+    "tenant_id" uuid not null,
+    "invoice_id" uuid not null,
+    "sent_at" timestamptz not null,
+    "number" text not null,
+    "customer_id" uuid,
+    "customer_name" text not null,
+    "customer_email" text not null,
+    "customer_address" text not null,
+    "customer_business_id" text not null,
+    "customer_e_invoice_address" text,
+    "customer_e_invoice_operator" text,
+    "seller_id" uuid,
+    "seller_name" text not null,
+    "seller_business_id" text not null,
+    "seller_e_invoice_address" text,
+    "seller_e_invoice_operator" text,
+    "language" text not null,
+    "issue_date" timestamptz not null,
+    "due_date" timestamptz not null,
+    "notes" text not null,
+    "net_amount" numeric(14,2) not null,
+    "tax_amount" numeric(14,2) not null,
+    "total_amount" numeric(14,2) not null,
+    constraint "invoice_sent_pkey" primary key ("id"),
+    constraint "invoice_sent_tenant_id_id_key" unique ("tenant_id", "id")
+);
+
+create table "invoice_row_sent" (
+    "id" uuid not null default uuidv7(),
+    "tenant_id" uuid not null,
+    "invoice_sent_id" uuid not null,
+    "description" text not null,
+    "quantity" numeric(12,3) not null,
+    "unit" text not null,
+    "unit_price" numeric(14,2) not null,
+    "tax_rate" numeric(5,4) not null,
+    "net_amount" numeric(14,2) not null default 0,
+    "tax_amount" numeric(14,2) not null default 0,
+    "total_amount" numeric(14,2) not null default 0,
+    constraint "invoice_row_sent_pkey" primary key ("id")
+);
+
 alter table "user_session" add constraint "user_session_user_id_fkey" foreign key ("user_id") references "user" ("id");
 
 alter table "customer" add constraint "customer_tenant_id_fkey" foreign key ("tenant_id") references "tenant" ("id");
@@ -120,6 +164,20 @@ alter table "invoice_row" add constraint "invoice_row_tenant_id_invoice_id_fkey"
 create index "invoice_row_invoice_id_idx" on "invoice_row" ("invoice_id");
 
 alter table "seller" add constraint "seller_tenant_id_fkey" foreign key ("tenant_id") references "tenant" ("id");
+
+alter table "invoice_sent" add constraint "invoice_sent_tenant_id_fkey" foreign key ("tenant_id") references "tenant" ("id");
+
+alter table "invoice_sent" add constraint "invoice_sent_tenant_id_invoice_id_fkey" foreign key ("tenant_id", "invoice_id") references "invoice" ("tenant_id", "id");
+
+alter table "invoice_sent" add constraint "invoice_sent_tenant_id_customer_id_fkey" foreign key ("tenant_id", "customer_id") references "customer" ("tenant_id", "id");
+
+alter table "invoice_sent" add constraint "invoice_sent_tenant_id_seller_id_fkey" foreign key ("tenant_id", "seller_id") references "seller" ("tenant_id", "id");
+
+alter table "invoice_row_sent" add constraint "invoice_row_sent_tenant_id_fkey" foreign key ("tenant_id") references "tenant" ("id");
+
+alter table "invoice_row_sent" add constraint "invoice_row_sent_tenant_id_invoice_sent_id_fkey" foreign key ("tenant_id", "invoice_sent_id") references "invoice_sent" ("tenant_id", "id") on delete cascade;
+
+create index "invoice_row_sent_invoice_sent_id_idx" on "invoice_row_sent" ("invoice_sent_id");
 
 create function "invoice_row_amounts"() returns trigger language "plpgsql" as $$
 begin
