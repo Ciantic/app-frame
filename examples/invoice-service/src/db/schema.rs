@@ -9,3 +9,5 @@ pub static SCHEMA: DdlSchema = DdlSchema {
     dependencies: &[&user_service::db::schema::SCHEMA],
     source: SchemaSource::Generated,
 };
+
+pub type InvoiceDb<B = appframe::db::AnyDialect> = appframe::db::DbFor<InvoiceSchema, B>;

@@ -274,6 +274,8 @@ fn send_invoice_route_requires_invoice_send_tenant_permission() {
         })
         .expect("send_invoice route is mounted");
     assert_eq!(route.metadata.scoped_permissions, vec!["invoice:send"]);
+    assert!(route.metadata.transactional);
+    assert_eq!(route.metadata.database_slots, ["business"]);
 }
 
 #[tokio::test]
@@ -281,9 +283,15 @@ async fn send_invoice_route_checks_tenant_permission() {
     let (router, state, ids) = setup().await;
     let x_user = header::HeaderName::from_static("x-user");
 
-    let body = serde_json::json!([
-        { "id": ids.invoice1_id.0, "tenant_id": ids.tenant_id.0 }
-    ]);
+    let invoices: invoice_service::db::schema::InvoiceDb = state.business.for_schema();
+    assert!(invoice_service::routes::send_invoice(invoices, vec![]).is_empty());
+
+    let mut body = [ids.invoice1_id, ids.invoice2_id, ids.invoice1_id].map(|id| {
+        invoice_service::routes::SendInvoice {
+            id,
+            tenant_id: ids.tenant_id,
+        }
+    });
     let bob_allowed = router
         .call(
             &state,
@@ -294,15 +302,31 @@ async fn send_invoice_route_checks_tenant_permission() {
         .await;
     assert_eq!(bob_allowed.status, StatusCode::OK);
 
-    let foreign_body = serde_json::json!([
-        { "id": ids.invoice1_id.0, "tenant_id": Uuid::nil() }
-    ]);
+    let placeholder = "01950000-0000-7000-8000-000000000000";
+    assert_eq!(
+        serde_json::from_slice::<Vec<String>>(&bob_allowed.body).unwrap(),
+        [placeholder; 3]
+    );
+
+    let other_tenant =
+        CompiledRouter::from_router(&build_router(dev_authenticator(TenantId(Uuid::nil()))));
+    let denied = other_tenant
+        .call(
+            &state,
+            Request::post("/api/invoices/send")
+                .with_header(x_user.clone(), "bob")
+                .with_json(&body),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+
+    body[1].tenant_id = TenantId(Uuid::nil());
     let bob_forbidden = router
         .call(
             &state,
             Request::post("/api/invoices/send")
                 .with_header(x_user, "bob")
-                .with_json(&foreign_body),
+                .with_json(&body),
         )
         .await;
     assert_eq!(bob_forbidden.status, StatusCode::FORBIDDEN);
