@@ -106,6 +106,9 @@ Only tables contribute DDL. SQL text is not parsed for dependencies.
 - Use `CompiledRouter::call_transaction` for an in-process group of HTTP requests. It checks all slots before
   dispatch. Handler errors and unsuccessful response statuses roll back the group. Database-backed authenticators
   declare `DATABASE_SLOT`. Other middleware can record dependencies in `RouteMeta::database_slots`.
-- Use `AnyDialect` for a runtime-selected `AnyDb` with portable models. A fixed-backend operation needs a typed pool.
+- Keep reusable service handlers generic over `B: Backend` (e.g. `DbFor<Events, B>`)
+  so PostgreSQL-only, SQLite-only, and runtime-selected apps can all mount the same route.
+- Use `AnyDialect` and `AnyDb` at the application boundary for a runtime-selected pool
+  with portable models or in dual-backend tests. A fixed-backend operation needs a typed pool.
 
 The handle selects the current session. Database permissions and live schema checks still apply.

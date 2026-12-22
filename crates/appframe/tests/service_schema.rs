@@ -9,6 +9,9 @@ use appframe::api::Router;
 use appframe::api::StatusCode;
 use appframe::api::authenticate;
 use appframe::api::http_route;
+use appframe::db::AnyDb;
+use appframe::db::AnyDialect;
+use appframe::db::Backend;
 use appframe::db::ColumnStorage;
 use appframe::db::Database;
 use appframe::db::DatabaseSpec;
@@ -188,6 +191,56 @@ async fn service_projection_survives_composition_and_batching() {
     assert_eq!(responses.len(), 2);
     assert_eq!(count(&db).await, 1);
     assert!(!state.business.db().in_transaction());
+}
+
+service_schema! { Portable<B> { tables: [] } }
+database! { PortableSqlite: Sqlite { Portable } }
+database! { PortableAny: AnyDialect { Portable } }
+
+#[http_route(get, "/portable")]
+async fn portable<B: Backend>(#[database] db: DbFor<Portable, B>) -> ApiResult<StatusCode> {
+    let _ = db.db().in_transaction();
+    Ok(StatusCode::OK)
+}
+
+#[tokio::test]
+async fn generic_backend_route_mounts_on_typed_and_any_databases() {
+    #[derive(Clone, Stateful)]
+    struct SqliteState {
+        #[state(services(Portable))]
+        db: Database<PortableSqlite>,
+    }
+
+    #[derive(Clone, Stateful)]
+    struct AnyState {
+        #[state(services(Portable))]
+        db: Database<PortableAny>,
+    }
+
+    let sqlite_state = SqliteState {
+        db: Database::new(SqliteDb::connect_memory().await.unwrap()).unwrap(),
+    };
+    let any_state = AnyState {
+        db: Database::new(AnyDb::from(SqliteDb::connect_memory().await.unwrap())).unwrap(),
+    };
+    let sqlite_router =
+        CompiledRouter::from_router(&Router::<SqliteState>::new().add_route(portable::route()));
+    let any_router =
+        CompiledRouter::from_router(&Router::<AnyState>::new().add_route(portable::route()));
+    assert_eq!(
+        sqlite_router
+            .call(&sqlite_state, Request::get("/portable"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        any_router
+            .call(&any_state, Request::get("/portable"))
+            .await
+            .status,
+        StatusCode::OK
+    );
 }
 
 #[test]

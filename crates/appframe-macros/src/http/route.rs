@@ -330,10 +330,28 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
         quote!(let (#(#validated_vars,)*) = w.ctx.0;)
     };
 
+    let fn_lifetimes: Vec<_> = func.sig.generics.lifetimes().collect();
+    let fn_params: Vec<_> = func
+        .sig
+        .generics
+        .params
+        .iter()
+        .filter(|p| !matches!(p, syn::GenericParam::Lifetime(_)))
+        .collect();
+    let fn_where_preds: Vec<_> = func
+        .sig
+        .generics
+        .where_clause
+        .iter()
+        .flat_map(|wc| wc.predicates.iter())
+        .collect();
+    let (_, fn_ty_generics, _) = func.sig.generics.split_for_impl();
+    let fn_turbofish = fn_ty_generics.as_turbofish();
+
     let call_expr = if is_async {
-        quote!(super::#fn_ident(#(#call_args),*).await)
+        quote!(super::#fn_ident #fn_turbofish (#(#call_args),*).await)
     } else {
-        quote!(super::#fn_ident(#(#call_args),*))
+        quote!(super::#fn_ident #fn_turbofish (#(#call_args),*))
     };
 
     let respond_expr = match args.codec {
@@ -420,10 +438,11 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
             #[allow(unused_imports)]
             use super::*;
 
-            pub fn route<S, #(#dep_generics),*>()
+            pub fn route<#(#fn_lifetimes,)* S, #(#fn_params,)* #(#dep_generics),*>()
                 -> ::appframe::api::Route<S, ::appframe::state::WithCtx<::appframe::api::Validated<#validated_tuple_ty>, S>>
             where
                 S: ::core::clone::Clone + ::core::marker::Send + ::core::marker::Sync + 'static,
+                #(#fn_where_preds,)*
                 #(#guard_bounds,)*
                 #(#dep_bounds,)*
             {

@@ -1,10 +1,12 @@
 # PostgreSQL and SQLite
 
 Appframe enables `postgres` and `sqlite` by default. For a single backend, disable
-default features and enable the desired feature. Use `PgDb` and `SqliteDb` for
-typed backend handles implementing the sealed `Db` trait, or `AnyDb::connect` to
-choose the driver from `postgres://`, `postgresql://` or `sqlite:`. Tests can use
-`SqliteDb::connect_memory()` for an isolated database.
+default features and enable the desired feature. Prefer typed backend handles
+(`PgDb`, `SqliteDb`) implementing the sealed `Db` trait — and generic `B: Backend`
+in reusable service crates. Use `AnyDb::connect` and `AnyDialect` when the binary
+chooses the driver at runtime from `postgres://`, `postgresql://` or `sqlite:`, or
+in dual-backend test harnesses. Tests can use `SqliteDb::connect_memory()` for an
+isolated database.
 
 The service and example crates forward the same features. Disable defaults on
 each direct dependency to keep Cargo from enabling both drivers. For example,

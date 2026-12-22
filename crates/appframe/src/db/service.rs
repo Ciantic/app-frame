@@ -296,7 +296,9 @@ pub trait DatabaseBinding<State> {
 
 impl<State, S: ServiceSchema<B>, B: Backend> DatabaseBinding<State> for DbFor<S, B>
 where
-    State: crate::state::HasDb<S, Db = B::Db>,
+    State: crate::state::HasDb<S>,
+    State::Db: Db<Dialect = B>,
+    B: Backend<Db = State::Db>,
 {
     const SLOT: &'static str = State::SLOT;
 
