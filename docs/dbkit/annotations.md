@@ -1,5 +1,7 @@
 # dbkit annotations
 
+For SQL-first development see [SQL-first model annotations](schema-first.md).
+
 See [PostgreSQL and SQLite](dialects.md) for paired SQL declarations and backend-specific behavior.
 
 Annotations understood by `#[derive(DbModel)]` from the `dbkit-macros` crate.

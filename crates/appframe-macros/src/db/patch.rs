@@ -51,6 +51,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
+        if matches!(column, Column::Scalar { readonly: true, .. }) {
+            continue;
+        }
         let (field_name, ty, nullable, sql_type, default_sql, generated, auto_increment, triggers) =
             match column {
                 Column::Scalar {
@@ -164,10 +167,12 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             default_sql,
         );
 
+        let sql_name = annotations.sql_name(field_name);
         if annotations.primary_key.contains(field_name) {
-            let col = field_text(field_name);
+            let col = &sql_name;
             definitions.push(quote! {
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
             initializers.push(quote!(#field_name));
@@ -195,9 +200,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         if version == Some(field_name) {
-            let col = field_text(field_name);
+            let col = &sql_name;
             definitions.push(quote! {
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
             initializers.push(quote!(#field_name));
@@ -221,12 +227,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         if annotations.write_guards.contains(field_name) {
-            let col = field_text(field_name);
-            let setter = format_ident!("set_{col}");
+            let col = &sql_name;
+            let setter = format_ident!("set_{}", field_text(field_name));
             let doc = format!("Sets write guard `{col}` on this patch.");
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#ty>
             });
             initializers.push(quote!(#field_name: ::core::option::Option::None));
@@ -280,13 +287,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         definitions.push(quote! {
             #serde_attr
             #garde
+            #[serde(rename = #sql_name)]
             pub #field_name: ::appframe::db::Patch<#inner>
         });
         initializers.push(quote!(#field_name: ::appframe::db::Patch::Absent));
         empty_patch_fields.push(quote!(#field_name: ::appframe::db::Patch::Absent));
 
-        let field = field_text(field_name);
-        let col_lit = syn::LitStr::new(&field, field_name.span());
+        let col_lit = syn::LitStr::new(&sql_name, field_name.span());
 
         schema_pushes.push(quote! {
             let base = {
@@ -364,6 +371,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             offset += 1;
         });
 
+        let field = field_text(field_name);
         let setter = format_ident!("set_{field}");
         let doc = format!("Sets `{field}` on this patch.");
         setters.push(quote! {
@@ -404,7 +412,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .write_guards
         .iter()
         .map(|wg| {
-            let col = field_text(wg);
+            let col = annotations.sql_name(wg);
             if annotations.primary_key.contains(wg) {
                 quote!(#col => ::core::option::Option::Some(&self.#wg),)
             } else {
@@ -444,7 +452,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let id_col_entries: Vec<TokenStream> = id_fields
         .iter()
         .map(|f| {
-            let col = field_text(f);
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -479,7 +487,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
         .map(|f| {
-            let col = field_text(f);
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })

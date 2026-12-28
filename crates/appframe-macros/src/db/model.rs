@@ -27,9 +27,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 generated,
                 auto_increment,
                 triggers,
+                ..
             } => {
-                let literal = name.to_string();
-                let literal = literal.trim_start_matches("r#");
+                let literal = annotations.sql_name(name);
                 let ty = annotations::underlying(ty);
                 let [sql_type, default_sql] = super::storage_tokens(ty, annotations.backend.as_ref(), sql_type, default_sql);
                 let generated = match generated {
@@ -176,7 +176,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let write_guards: Vec<String> = annotations
                 .write_guards
                 .iter()
-                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .map(|name| annotations.sql_name(name))
                 .collect();
 
             quote! {
@@ -202,15 +202,30 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let primary_key: Vec<String> = annotations
                 .primary_key
                 .iter()
-                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .map(|name| annotations.sql_name(name))
                 .collect();
-            let version = optional(annotations.version.as_ref());
-            let created_at = optional(annotations.created_at.as_ref());
-            let updated_at = optional(annotations.updated_at.as_ref());
+            let version = optional(
+                annotations
+                    .version
+                    .as_ref()
+                    .map(|name| annotations.sql_name(name)),
+            );
+            let created_at = optional(
+                annotations
+                    .created_at
+                    .as_ref()
+                    .map(|name| annotations.sql_name(name)),
+            );
+            let updated_at = optional(
+                annotations
+                    .updated_at
+                    .as_ref()
+                    .map(|name| annotations.sql_name(name)),
+            );
             let write_guards: Vec<String> = annotations
                 .write_guards
                 .iter()
-                .map(|name| name.to_string().trim_start_matches("r#").to_owned())
+                .map(|name| annotations.sql_name(name))
                 .collect();
 
             let foreign_keys: Vec<TokenStream2> = annotations
@@ -509,8 +524,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .iter()
         .map(|column| match column {
             annotations::Column::Scalar { name, ty, .. } => {
-                let literal = name.to_string();
-                let literal = literal.trim_start_matches("r#");
+                let literal = annotations.sql_name(name);
                 quote!(#name: <#ty as ::appframe::db::DbCodec>::decode_db(row, #literal)?)
             }
             annotations::Column::Flattened { name, ty } => {

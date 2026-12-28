@@ -49,13 +49,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             Column::Scalar {
                 name: field, ty, ..
             } => {
+                let literal = annotations.sql_name(field);
                 definitions.push(quote! {
-                    #[serde(default, skip_serializing_if = "::appframe::db::Selected::is_absent")]
+                    #[serde(rename = #literal, default, skip_serializing_if = "::appframe::db::Selected::is_absent")]
                     pub #field: ::appframe::db::Selected<#ty>
                 });
                 emptiness.push(quote! { self.#field.is_absent() });
-                let literal = field.to_string();
-                let literal = literal.trim_start_matches("r#");
+
                 decoders.push(quote! {
                     #field: ::appframe::db::selected(row, #literal)?
                 });

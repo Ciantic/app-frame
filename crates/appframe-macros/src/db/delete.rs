@@ -65,7 +65,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let id_col_entries: Vec<TokenStream> = id_fields
         .iter()
         .map(|f| {
-            let col = f.to_string().trim_start_matches("r#").to_owned();
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -100,7 +100,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
         .map(|f| {
-            let col = f.to_string().trim_start_matches("r#").to_owned();
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -179,11 +179,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         for pk_field in &annotations.primary_key {
             let ty = column_type(&annotations, pk_field)?;
-            let lit = syn::LitStr::new(
-                pk_field.to_string().trim_start_matches("r#"),
-                pk_field.span(),
-            );
-            field_defs.push(quote!(pub #pk_field: #ty));
+            let lit = syn::LitStr::new(&annotations.sql_name(pk_field), pk_field.span());
+            field_defs.push(quote!(#[serde(rename=#lit)] pub #pk_field: #ty));
             schema_fields.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #lit,
@@ -200,12 +197,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         for wg_field in &separate_write_guards {
             let ty = column_type(&annotations, wg_field)?;
-            let lit = syn::LitStr::new(
-                wg_field.to_string().trim_start_matches("r#"),
-                wg_field.span(),
-            );
+            let lit = syn::LitStr::new(&annotations.sql_name(wg_field), wg_field.span());
             field_defs.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
+                #[serde(rename = #lit)]
                 pub #wg_field: ::core::option::Option<#ty>
             });
             schema_fields.push(quote! {
@@ -224,8 +219,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         if let Some(v) = &annotations.version {
             let ty = column_type(&annotations, v)?;
-            let lit = syn::LitStr::new(v.to_string().trim_start_matches("r#"), v.span());
-            field_defs.push(quote!(pub #v: #ty));
+            let lit = syn::LitStr::new(&annotations.sql_name(v), v.span());
+            field_defs.push(quote!(#[serde(rename=#lit)] pub #v: #ty));
             schema_fields.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #lit,
@@ -268,7 +263,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .write_guards
         .iter()
         .map(|wg| {
-            let col = wg.to_string().trim_start_matches("r#").to_owned();
+            let col = annotations.sql_name(wg);
             if annotations.primary_key.contains(wg) {
                 quote!(#col => ::core::option::Option::Some(&self.#wg),)
             } else {

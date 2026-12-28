@@ -1,0 +1,18 @@
+[package]
+name = "appframe-build"
+version = "0.1.0"
+edition.workspace = true
+
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["dep:pg_query"]
+sqlite = ["dep:sqlite3-parser"]
+
+[dependencies]
+pg_query = { version = "18.1", optional = true }
+sqlite3-parser = { version = "0.17", optional = true }
+heck = "0.5"
+syn = { workspace = true, features = ["full"] }
+prettyplease = "0.2"
+anyhow = "1"
+indexmap.workspace = true

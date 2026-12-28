@@ -53,6 +53,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut from_model_fields = Vec::new();
 
     for column in &annotations.columns {
+        if matches!(column, Column::Scalar { readonly: true, .. }) {
+            continue;
+        }
         match column {
             Column::Flattened { name: field, ty } => {
                 let nested = insert_type(ty);
@@ -137,7 +140,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     continue;
                 }
                 let text = field_text(field);
-                let column = syn::LitStr::new(&text, field.span());
+                let column = syn::LitStr::new(&annotations.sql_name(field), field.span());
                 let role = annotations.primary_key.contains(field)
                     || annotations.version.as_ref() == Some(field)
                     || annotations.created_at.as_ref() == Some(field)
@@ -185,6 +188,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             skip_serializing_if = "::core::option::Option::is_none"
                         )]
                         #garde
+                        #[serde(rename = #column)]
                         pub #field: ::core::option::Option<#inner>
                     });
                     initializers.push(quote!(#field: ::core::option::Option::None));
@@ -245,6 +249,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 } else {
                     definitions.push(quote! {
                         #garde
+                        #[serde(rename = #column)]
                         pub #field: #ty
                     });
                     parameters.push(quote!(#field: impl ::core::convert::Into<#ty>));
@@ -287,7 +292,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .write_guards
         .iter()
         .map(|wg| {
-            let col = field_text(wg);
+            let col = annotations.sql_name(wg);
             quote!(#col => ::core::option::Option::Some(&self.#wg),)
         })
         .collect();

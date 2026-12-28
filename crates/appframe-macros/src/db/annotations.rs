@@ -280,6 +280,7 @@ struct IndexInput {
 pub enum Column {
     Scalar {
         name: Ident,
+        sql_name: String,
         ty: Type,
         nullable: bool,
         sql_type: ColumnType,
@@ -291,6 +292,7 @@ pub enum Column {
         orderable: bool,
         /// The generated-column expression from `#[db(generated(postgres = "...", sqlite = "..."))]`.
         generated: Option<[String; 2]>,
+        readonly: bool,
         /// Auto-increment column mode from `#[db(auto_increment = ...)]`.
         auto_increment: Option<AutoIncrement>,
         /// Triggers that fill this column, from `#[db(pg_trigger)]`.
@@ -336,6 +338,7 @@ pub enum AutoIncrement {
 
 #[derive(Debug, Default)]
 struct FieldAnnotations {
+    column: Option<String>,
     roles: Vec<Role>,
     flatten: bool,
     pg_type: Option<String>,
@@ -346,6 +349,7 @@ struct FieldAnnotations {
     orderable: bool,
     foreign_key: Option<ForeignKeyAnnotation>,
     generated: Option<[String; 2]>,
+    readonly: bool,
     auto_increment: Option<AutoIncrement>,
     triggers: Vec<TriggerInput>,
     unique: bool,
@@ -484,7 +488,24 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         let name = field.ident.clone().expect("named field");
         let mut annotations = field_annotations(field, engine, &mut errors);
 
+        if annotations.readonly
+            && (annotations.flatten
+                || !annotations.roles.is_empty()
+                || annotations.auto_increment.is_some()
+                || !matches!(shape, Some(Shape::Table(_))))
+        {
+            errors.push(syn::Error::new(
+                field.span(),
+                "`readonly` requires an ordinary table column",
+            ));
+        }
         if annotations.flatten {
+            if annotations.column.is_some() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    "`column` cannot be combined with `flatten`",
+                ));
+            }
             if fragment {
                 errors.push(syn::Error::new(
                     field.span(),
@@ -700,7 +721,12 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
                     "`#[db(unique)]` is redundant on a primary-key field",
                 ));
             }
-            field_unique_keys.push(vec![plain_name(&name)]);
+            field_unique_keys.push(vec![
+                annotations
+                    .column
+                    .clone()
+                    .unwrap_or_else(|| plain_name(&name)),
+            ]);
         }
 
         for &role in field_roles {
@@ -749,7 +775,15 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             &mut errors,
         );
 
+        let sql_name = annotations.column.unwrap_or_else(|| plain_name(&name));
+        if is_scalar_column(&columns, &sql_name) {
+            errors.push(syn::Error::new(
+                field.span(),
+                format!("duplicate column `{sql_name}`"),
+            ));
+        }
         columns.push(Column::Scalar {
+            sql_name,
             name,
             ty: field.ty.clone(),
             nullable,
@@ -758,6 +792,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             query_ops: annotations.query_ops.clone(),
             orderable: annotations.orderable,
             generated: annotations.generated.clone(),
+            readonly: annotations.readonly,
             auto_increment: annotations.auto_increment,
             triggers: field_triggers,
         });
@@ -795,7 +830,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
             on_delete,
             on_update,
         } = foreign_key;
-        let field_name = plain_name(&field);
+        let field_name = sql_name(&columns, &field);
         let (columns, referenced_columns) = match scope {
             Some(scope) => {
                 if scope == field_name {
@@ -1494,6 +1529,16 @@ fn field_annotations(
                     on_delete: on_delete.unwrap_or(ForeignKeyAction::NoAction),
                     on_update: on_update.unwrap_or(ForeignKeyAction::NoAction),
                 });
+            } else if meta.path.is_ident("column") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().is_empty() || annotations.column.replace(value.value()).is_some() {
+                    return Err(meta.error("expected a single nonempty column name"));
+                }
+            } else if meta.path.is_ident("readonly") {
+                if annotations.readonly {
+                    return Err(meta.error("duplicate `readonly`"));
+                }
+                annotations.readonly = true;
             } else if meta.path.is_ident("pg_trigger") {
                 annotations.triggers.push(parse_trigger(meta)?);
             } else {
@@ -1503,7 +1548,7 @@ fn field_annotations(
                         "unknown attribute; expected `primary_key`, `version`, `created_at`, \
                          `updated_at`, `write_guard`, `flatten`, `pgtype`, `sqlite_type`, \
                          `pgdefault`, `sqlite_default`, `default_sql`, `auto_increment`, \
-                         `query_ops`, `orderable` or `pg_trigger`",
+                         `query_ops`, `orderable`, `readonly`, `column` or `pg_trigger`",
                     ));
                 };
 
@@ -2310,10 +2355,25 @@ fn parse_relation(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<RelationA
     })
 }
 
-/// Whether `name` is a scalar column of the model.
+fn sql_name(columns: &[Column], field: &Ident) -> String {
+    columns
+        .iter()
+        .find_map(|column| match column {
+            Column::Scalar { name, sql_name, .. } if name == field => Some(sql_name.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| plain_name(field))
+}
+
+impl Annotations {
+    pub fn sql_name(&self, field: &Ident) -> String {
+        sql_name(&self.columns, field)
+    }
+}
+
 fn is_scalar_column(columns: &[Column], name: &str) -> bool {
     columns.iter().any(|column| match column {
-        Column::Scalar { name: field, .. } => plain_name(field) == name,
+        Column::Scalar { sql_name, .. } => sql_name == name,
         Column::Flattened { .. } => false,
     })
 }

@@ -58,9 +58,10 @@ pub(crate) fn expand(
                 generated: generated_expression,
                 auto_increment: _,
                 triggers,
+                ..
             } => {
                 let variant = variant(field);
-                let literal = column_name(field);
+                let literal = annotations.sql_name(field);
                 let ty = annotations::underlying(ty);
                 let declared = query_ops;
                 let [sql_type, default_sql] =

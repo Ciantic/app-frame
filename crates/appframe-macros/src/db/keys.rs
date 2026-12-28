@@ -33,13 +33,13 @@ pub(crate) fn expand(
     let version = annotations.version.as_ref();
 
     let pk_doc = format!("The primary key of [`{name}`].");
-    let pk = key_struct(&pk_ident, visibility, &key, pk_doc);
+    let pk = key_struct(annotations, &pk_ident, visibility, &key, pk_doc);
 
     let pkv = if let Some(version_col) = version {
         let mut fields = key.clone();
         fields.push(column(annotations, version_col)?);
         let doc = format!("The primary key and version of [`{name}`].");
-        key_struct(&pkv_ident, visibility, &fields, doc)
+        key_struct(annotations, &pkv_ident, visibility, &fields, doc)
     } else {
         let doc =
             format!("The primary key of [`{name}`]; unversioned, so this aliases [`{pk_ident}`].");
@@ -72,6 +72,7 @@ pub(crate) fn expand(
 
 /// The key fields as written in the model: primary key, then version.
 fn key_struct(
+    annotations: &annotations::Annotations,
     name: &Ident,
     visibility: &Visibility,
     fields: &[(&Ident, &Type)],
@@ -82,9 +83,9 @@ fn key_struct(
     let mut schema_fields = Vec::new();
 
     for (field, ty) in fields {
-        let literal = syn::LitStr::new(field.to_string().trim_start_matches("r#"), field.span());
+        let literal = syn::LitStr::new(&annotations.sql_name(field), field.span());
 
-        definitions.push(quote!(pub #field: #ty));
+        definitions.push(quote!(#[serde(rename=#literal)] pub #field: #ty));
         decoders.push(quote!(#field: <#ty as ::appframe::db::DbCodec>::decode_db(row, #literal)?));
         schema_fields.push(quote! {
             fields.push(::appframe::schema::SchemaField::new(

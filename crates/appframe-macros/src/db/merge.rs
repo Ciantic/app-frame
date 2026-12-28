@@ -44,6 +44,9 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut schema_pushes = Vec::new();
 
     for column in &annotations.columns {
+        if matches!(column, Column::Scalar { readonly: true, .. }) {
+            continue;
+        }
         let (field_name, ty, nullable, sql_type, default_sql, generated, auto_increment, triggers) =
             match column {
                 Column::Scalar {
@@ -146,10 +149,12 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             default_sql,
         );
 
+        let sql_name = annotations.sql_name(field_name);
         if annotations.primary_key.contains(field_name) {
-            let col = field_text(field_name);
+            let col = &sql_name;
             definitions.push(quote! {
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
@@ -175,9 +180,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         if annotations.write_guards.contains(field_name) {
-            let col = field_text(field_name);
+            let col = &sql_name;
             definitions.push(quote! {
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
@@ -199,10 +205,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         if version == Some(field_name) {
-            let col = field_text(field_name);
+            let col = &sql_name;
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[garde(skip)]
+                #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#ty>
             });
             to_merge_fields.push(quote! {
@@ -236,8 +243,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         let default_sql = default_sql_expr;
 
-        let field = field_text(field_name);
-        let col_lit = syn::LitStr::new(&field, field_name.span());
+        let col_lit = syn::LitStr::new(&sql_name, field_name.span());
         schema_pushes.push(quote! {
             let base = {
                 #[allow(unused_imports)]
@@ -292,6 +298,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             definitions.push(quote! {
                 #serde_attr
                 #garde
+                #[serde(rename = #sql_name)]
                 pub #field_name: ::appframe::db::Patch<#inner>
             });
             if nullable {
@@ -346,6 +353,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #garde
+                #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#inner>
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
@@ -379,6 +387,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         } else {
             definitions.push(quote! {
                 #garde
+                #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
@@ -411,7 +420,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         .write_guards
         .iter()
         .map(|wg| {
-            let col = field_text(wg);
+            let col = annotations.sql_name(wg);
             quote!(#col => ::core::option::Option::Some(&self.#wg),)
         })
         .collect();
@@ -447,7 +456,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let pk_col_entries: Vec<TokenStream> = pk_fields
         .iter()
         .map(|f| {
-            let col = field_text(f);
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -487,7 +496,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let id_col_entries: Vec<TokenStream> = all_identity
         .iter()
         .map(|f| {
-            let col = field_text(f);
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -522,7 +531,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
         .map(|f| {
-            let col = field_text(f);
+            let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
         })
@@ -838,10 +847,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         #merge_methods
     })
-}
-
-fn field_text(name: &syn::Ident) -> String {
-    name.to_string().trim_start_matches("r#").to_owned()
 }
 
 fn merge_type(ty: &Type) -> Type {
