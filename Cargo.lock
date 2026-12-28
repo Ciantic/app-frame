@@ -115,11 +115,22 @@ name = "appframe-build"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "appframe-codegen",
  "heck",
  "indexmap",
  "pg_query",
  "prettyplease",
+ "quote",
  "sqlite3-parser",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "appframe-codegen"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
  "syn 2.0.119",
 ]
 
@@ -127,6 +138,7 @@ dependencies = [
 name = "appframe-macros"
 version = "0.1.0"
 dependencies = [
+ "appframe-codegen",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

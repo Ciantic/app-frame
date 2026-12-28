@@ -1,0 +1,9 @@
+[package]
+name = "appframe-codegen"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["extra-traits", "full"] }

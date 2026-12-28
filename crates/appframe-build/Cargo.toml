@@ -16,3 +16,5 @@ syn = { workspace = true, features = ["full"] }
 prettyplease = "0.2"
 anyhow = "1"
 indexmap.workspace = true
+appframe-codegen = { path = "../appframe-codegen" }
+quote.workspace = true

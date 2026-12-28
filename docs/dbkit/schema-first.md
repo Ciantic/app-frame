@@ -1,6 +1,7 @@
 # SQL-first model annotations
 
 `appframe-build` generates Rust models at build time using `pg_query` and `sqlite3-parser`.
+It writes the models and their database implementations to Cargo’s `OUT_DIR` using the same generator as `db_model!` and the individual database derives.
 No running database is needed. The PostgreSQL parser builds native code and requires a C toolchain and libclang.
 
 ## Single database
@@ -185,9 +186,9 @@ This example assumes triggers maintain the two amounts. The invoice API has no m
 - `@model(query, merge)` supports reads and full-record upserts by primary key.
 - `@model(query, insert, patch, merge, delete)` enables every current operation.
 
-Each operation selects its corresponding derive independently. Patch updates selected fields. Merge can both insert and replace writable values on conflict, even when the separate insert and patch APIs are absent. Delete generates the key-based delete API. A column named `deleted_at` does not change delete semantics.
+Each operation independently enables the same API as its Rust derive. Patch updates selected fields. Merge can both insert and replace writable values on conflict, even when the separate insert and patch APIs are absent. Delete generates the key-based delete API. A column named `deleted_at` does not change delete semantics.
 
-There is no `all` shorthand. Adding an operation to app-frame must never expand an existing service's API implicitly. Omitting a derive controls generated Rust APIs only. Database privileges and service authorization remain separate.
+There is no `all` shorthand. Adding an operation to app-frame must never expand an existing service's API implicitly. Omitting an operation controls generated Rust APIs only. Database privileges and service authorization remain separate.
 
 Tables use SQL primary keys as required by the current table model. Views and PostgreSQL materialized views accept only bare `@model` or `@model(query)`, including when the database permits writes.
 
@@ -316,7 +317,7 @@ Resolve the logical ID as a UUID wrapper and verify that it has a SQLite text co
 - A contiguous leading comment block attaches to the next declaration in the same SQL list or statement scope. Ordinary documentation lines may appear in that block. A blank line ends it. Trailing and orphaned directives are errors.
 - Reject unknown directives, invalid placement, duplicate arguments and repeated directives on the same target. Explicit model relations may repeat with distinct names.
 - Require `query` on the model exposing filters, ordering, permissions, tiebreakers or relations. Reject directives on objects without `@model`. Both ends of a relation must have generated models.
-- Annotation errors include SQL source locations. Rust derives validate field roles and query operators during compilation.
+- Annotation errors include SQL source locations. The shared generator validates field roles and query operators during the build.
 
 
 ## Scope

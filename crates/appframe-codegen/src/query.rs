@@ -9,9 +9,11 @@ use quote::quote;
 use syn::DeriveInput;
 use syn::Type;
 
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let annotations = annotations::parse(input)?;
-    let columns = columns::expand(input, &annotations)?;
+pub(crate) fn expand(
+    input: &DeriveInput,
+    annotations: &annotations::Annotations,
+) -> syn::Result<TokenStream> {
+    let columns = columns::expand(input, annotations)?;
     let name = &input.ident;
     let columns_type = format_ident!("{name}Column");
     let select = format_ident!("{name}Select");

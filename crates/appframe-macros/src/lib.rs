@@ -10,7 +10,7 @@ use syn::DeriveInput;
 use syn::ItemFn;
 use syn::parse_macro_input;
 
-/// Generates a DB model struct and its `#[derive(...)]` / `#[db(...)]` / `#[serde(...)]` attributes from a schema DSL.
+/// Generates a model and its database implementations from the schema DSL.
 #[proc_macro]
 pub fn db_model(input: TokenStream) -> TokenStream {
     match db::dsl::expand(input.into()) {
@@ -24,7 +24,7 @@ pub fn db_model(input: TokenStream) -> TokenStream {
 pub fn derive_db_model(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::model::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Model) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -57,7 +57,7 @@ pub fn derive_db_type(input: TokenStream) -> TokenStream {
 pub fn derive_db_patch(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::patch::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Patch) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -68,7 +68,7 @@ pub fn derive_db_patch(input: TokenStream) -> TokenStream {
 pub fn derive_db_merge(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::merge::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Merge) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -79,7 +79,7 @@ pub fn derive_db_merge(input: TokenStream) -> TokenStream {
 pub fn derive_db_insert(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::insert::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Insert) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -90,7 +90,7 @@ pub fn derive_db_insert(input: TokenStream) -> TokenStream {
 pub fn derive_db_delete(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::delete::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Delete) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -112,7 +112,7 @@ pub fn derive_db_value(input: TokenStream) -> TokenStream {
 pub fn derive_db_query(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
-    match db::query::expand(&input) {
+    match appframe_codegen::derive(&input, appframe_codegen::Operation::Query) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

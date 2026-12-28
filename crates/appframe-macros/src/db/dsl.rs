@@ -1,4 +1,5 @@
-use proc_macro2::Span;
+use appframe_codegen::Operation;
+use appframe_codegen::annotations::*;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use std::collections::HashSet;
@@ -181,27 +182,11 @@ fn parse_dialect_sql(input: ParseStream<'_>) -> syn::Result<[LitStr; 2]> {
 }
 
 struct PostgresTriggerDef {
-    name: LitStr,
-    on: Option<LitStr>,
-    timing: Option<Ident>,
-    events: Option<Vec<Ident>>,
-    level: Option<Ident>,
-    condition: Option<LitStr>,
-    function: Option<LitStr>,
-    language: Option<LitStr>,
+    spec: TriggerSpec,
     columns: Vec<Ident>,
-    body: Option<LitStr>,
 }
 
-struct SqliteTriggerDef {
-    name: LitStr,
-    on: Option<LitStr>,
-    timing: Ident,
-    events: Vec<Ident>,
-    update_of: Vec<Ident>,
-    condition: Option<LitStr>,
-    body: LitStr,
-}
+struct SqliteTriggerDef(SqliteTriggerInput);
 
 impl Parse for SqliteTriggerDef {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
@@ -242,34 +227,19 @@ impl Parse for SqliteTriggerDef {
             }
         }
 
-        let Some(timing) = timing else {
-            return Err(syn::Error::new(
-                name.span(),
-                "missing `timing:` in sqlite trigger",
-            ));
-        };
-        let Some(events) = events else {
-            return Err(syn::Error::new(
-                name.span(),
-                "missing `events:` in sqlite trigger",
-            ));
-        };
-        let Some(body) = body else {
-            return Err(syn::Error::new(
-                name.span(),
-                "missing `body:` in sqlite trigger",
-            ));
-        };
-
-        Ok(Self {
-            name,
-            on,
-            timing,
-            events,
-            update_of,
-            condition,
-            body,
-        })
+        Ok(Self(
+            TriggerSpec {
+                name: Some(name),
+                table: on,
+                timing,
+                events,
+                update_of: Some(update_of.iter().map(plain_name).collect()),
+                condition,
+                body,
+                ..Default::default()
+            }
+            .sqlite()?,
+        ))
     }
 }
 
@@ -736,16 +706,19 @@ impl Parse for PostgresTriggerDef {
         }
 
         Ok(Self {
-            name,
-            on,
-            timing,
-            events,
-            level,
-            condition,
-            function,
-            language,
+            spec: TriggerSpec {
+                name: Some(name),
+                table: on,
+                timing,
+                events,
+                level,
+                condition,
+                function,
+                language,
+                body,
+                ..Default::default()
+            },
             columns: columns.unwrap_or_default(),
-            body,
         })
     }
 }
@@ -1026,7 +999,7 @@ fn has_serde_skip_serializing_if(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn unwrap_relation_type(ty: &Type) -> (Type, Ident) {
+fn unwrap_relation_type(ty: &Type) -> (Type, RelationCardinality) {
     if let Type::Path(path) = ty
         && let Some(segment) = path.path.segments.last()
         && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
@@ -1036,13 +1009,13 @@ fn unwrap_relation_type(ty: &Type) -> (Type, Ident) {
             .find(|arg| matches!(arg, syn::GenericArgument::Type(_)))
     {
         if segment.ident == "Option" {
-            return (inner.clone(), Ident::new("optional_one", Span::call_site()));
+            return (inner.clone(), RelationCardinality::OptionalOne);
         }
         if segment.ident == "Vec" {
-            return (inner.clone(), Ident::new("many", Span::call_site()));
+            return (inner.clone(), RelationCardinality::Many);
         }
     }
-    (ty.clone(), Ident::new("one", Span::call_site()))
+    (ty.clone(), RelationCardinality::One)
 }
 
 fn check_column_exists(
@@ -1066,7 +1039,10 @@ fn check_column_exists(
     Ok(())
 }
 
-fn build_derives(shape: ShapeKind, without: &[Ident]) -> syn::Result<Vec<TokenStream2>> {
+fn build_derives(
+    shape: ShapeKind,
+    without: &[Ident],
+) -> syn::Result<(Vec<TokenStream2>, Vec<Operation>)> {
     let mut entries = vec![
         ("Debug", quote!(Debug)),
         ("Clone", quote!(Clone)),
@@ -1076,22 +1052,26 @@ fn build_derives(shape: ShapeKind, without: &[Ident]) -> syn::Result<Vec<TokenSt
         ("Deserialize", quote!(::serde::Deserialize)),
         ("Schema", quote!(::appframe::schema::Schema)),
         ("FromRow", quote!(::sqlx::FromRow)),
-        ("DbModel", quote!(::appframe::db::DbModel)),
     ];
+    let mut operations = vec![("DbModel", Operation::Model)];
     if matches!(shape, ShapeKind::Table | ShapeKind::Fragment) {
-        entries.extend([
-            ("DbPatch", quote!(::appframe::db::DbPatch)),
-            ("DbInsert", quote!(::appframe::db::DbInsert)),
-            ("DbMerge", quote!(::appframe::db::DbMerge)),
+        operations.extend([
+            ("DbPatch", Operation::Patch),
+            ("DbInsert", Operation::Insert),
+            ("DbMerge", Operation::Merge),
         ]);
     }
     if shape == ShapeKind::Table {
-        entries.push(("DbDelete", quote!(::appframe::db::DbDelete)));
+        operations.push(("DbDelete", Operation::Delete));
     }
-    entries.push(("DbQuery", quote!(::appframe::db::DbQuery)));
+    operations.push(("DbQuery", Operation::Query));
 
     for skip in without {
         let name = skip.to_string();
+        if let Some(pos) = operations.iter().position(|(key, _)| *key == name) {
+            operations.remove(pos);
+            continue;
+        }
         let Some(pos) = entries.iter().position(|(key, _)| *key == name) else {
             return Err(syn::Error::new(
                 skip.span(),
@@ -1101,14 +1081,10 @@ fn build_derives(shape: ShapeKind, without: &[Ident]) -> syn::Result<Vec<TokenSt
         entries.remove(pos);
     }
 
-    Ok(entries.into_iter().map(|(_, tokens)| tokens).collect())
-}
-
-fn trigger_ref_attr(name: &LitStr, on: Option<&LitStr>) -> TokenStream2 {
-    match on {
-        Some(table) => quote!(#[db(pg_trigger(name = #name, on = #table))]),
-        None => quote!(#[db(pg_trigger = #name)]),
-    }
+    Ok((
+        entries.into_iter().map(|(_, tokens)| tokens).collect(),
+        operations.into_iter().map(|(_, op)| op).collect(),
+    ))
 }
 
 fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
@@ -1169,150 +1145,85 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         }
     }
 
-    let derives = build_derives(model.shape, &model.without)?;
-    let mut struct_db_attrs: Vec<TokenStream2> = Vec::new();
-
-    match model.shape {
-        ShapeKind::Table => {
-            if model.sql.is_some() {
-                return Err(syn::Error::new(
-                    model.name.span(),
-                    "`sql:` is only valid on a `subquery`",
-                ));
-            }
-            let table_name = model.table_name.as_ref().expect("table has name");
-            struct_db_attrs.push(quote!(#[db(table = #table_name)]));
+    let (derives, operations) = build_derives(model.shape, &model.without)?;
+    let shape = match (model.shape, &model.sql) {
+        (ShapeKind::Table, None) => Shape::Table(model.table_name.as_ref().unwrap().value()),
+        (ShapeKind::Fragment, None) => Shape::Fragment,
+        (ShapeKind::SubQuery, Some([pg, sq])) => Shape::SubQuery([pg.value(), sq.value()]),
+        (ShapeKind::SubQuery, None) => {
+            return Err(syn::Error::new(
+                model.name.span(),
+                "subquery requires `sql: { postgres: ..., sqlite: ... }`",
+            ));
         }
-        ShapeKind::SubQuery => {
-            let Some([pg, sq]) = &model.sql else {
-                return Err(syn::Error::new(
-                    model.name.span(),
-                    "subquery requires `sql: { postgres: ..., sqlite: ... }`",
-                ));
-            };
-            struct_db_attrs.push(quote!(#[db(subquery(postgres = #pg, sqlite = #sq))]));
+        _ => {
+            return Err(syn::Error::new(
+                model.name.span(),
+                "`sql:` is only valid on a `subquery`",
+            ));
         }
-        ShapeKind::Fragment => {
-            if model.sql.is_some() {
-                return Err(syn::Error::new(
-                    model.name.span(),
-                    "`sql:` is only valid on a `subquery`",
-                ));
-            }
-            struct_db_attrs.push(quote!(#[db(fragment)]));
-        }
-    }
-
-    if let Some(tb) = &model.tiebreaker {
-        struct_db_attrs.push(quote!(#[db(tiebreaker = [#(#tb),*])]));
-    }
+    };
+    let mut metadata = ModelInput {
+        shape: Some(shape),
+        ..Default::default()
+    };
+    let names = |ids: &[Ident]| ids.iter().map(plain_name).collect::<Vec<_>>();
+    metadata.tiebreaker = model.tiebreaker.as_deref().map(names);
     if let Some(perms) = &model.permissions {
-        struct_db_attrs.push(quote!(#[db(query_permission(#(#perms),*))]));
+        if perms.is_empty() {
+            return Err(syn::Error::new(
+                model.name.span(),
+                "`permissions` requires at least one permission",
+            ));
+        }
+        for item in perms {
+            add_permission(&mut metadata.query_permissions, item)?;
+        }
     }
-
     for group in &model.unique {
         if group.len() > 1 {
-            struct_db_attrs.push(quote!(#[db(unique(columns = [#(#group),*]))]));
+            metadata.unique_keys.push(names(group));
         }
     }
-
     for idx in &model.indexes {
-        let cols = &idx.columns;
-        match &idx.name {
-            Some(name) => {
-                struct_db_attrs.push(quote!(#[db(index(columns = [#(#cols),*], name = #name))]))
-            }
-            None => struct_db_attrs.push(quote!(#[db(index(columns = [#(#cols),*]))])),
-        }
+        metadata.indexes.push(IndexInput {
+            columns: names(&idx.columns),
+            name: idx.name.as_ref().map(LitStr::value),
+            span: idx.columns[0].span(),
+        });
     }
-
     for rel in &model.relations {
-        let rel_name = LitStr::new(&rel.name.to_string(), rel.name.span());
         let (target, cardinality) = unwrap_relation_type(&rel.ty);
-        let includable = rel.includable.map(|v| quote!(, includable = #v));
-        match &rel.source {
+        let Type::Path(target) = target else {
+            return Err(syn::Error::new_spanned(
+                target,
+                "expected relation target type path",
+            ));
+        };
+        let keys = match &rel.source {
             RelationSource::Keys {
                 local_key,
                 target_key,
-            } => {
-                struct_db_attrs.push(quote! {
-                    #[db(relation(
-                        name = #rel_name,
-                        target = #target,
-                        cardinality = #cardinality,
-                        local_key = [#(#local_key),*],
-                        target_key = [#(#target_key),*]
-                        #includable
-                    ))]
-                });
-            }
-            RelationSource::Inverse(inverse_path) => {
-                struct_db_attrs.push(quote! {
-                    #[db(relation(
-                        name = #rel_name,
-                        target = #target,
-                        cardinality = #cardinality,
-                        inverse = #inverse_path
-                        #includable
-                    ))]
-                });
-            }
-        }
-    }
-
-    for trig in &model.postgres_triggers {
-        let name = &trig.name;
-        if let Some(body) = &trig.body {
-            let on_part = trig.on.as_ref().map(|t| quote!(on = #t,));
-            let timing_part = trig.timing.as_ref().map(|t| quote!(timing = #t,));
-            let events_part = trig.events.as_ref().map(|e| quote!(events(#(#e),*),));
-            let level_part = trig.level.as_ref().map(|l| quote!(level = #l,));
-            let cond_part = trig.condition.as_ref().map(|c| quote!(condition = #c,));
-            let func_part = trig.function.as_ref().map(|f| quote!(function = #f,));
-            let lang_part = trig.language.as_ref().map(|l| quote!(language = #l,));
-            struct_db_attrs.push(quote! {
-                #[db(pg_trigger(
-                    name = #name,
-                    #on_part
-                    #timing_part
-                    #events_part
-                    #level_part
-                    #cond_part
-                    #func_part
-                    #lang_part
-                    body = #body
-                ))]
-            });
-        } else if trig.columns.is_empty() {
-            struct_db_attrs.push(trigger_ref_attr(name, trig.on.as_ref()));
-        }
-    }
-
-    for trig in &model.sqlite_triggers {
-        let name = &trig.name;
-        let on_part = trig.on.as_ref().map(|t| quote!(on = #t,));
-        let timing = &trig.timing;
-        let events = &trig.events;
-        let update_of_part = if trig.update_of.is_empty() {
-            quote!()
-        } else {
-            let cols = &trig.update_of;
-            quote!(update_of = [#(#cols),*],)
+            } => RelationKeys::Explicit {
+                local_key: names(local_key),
+                target_key: names(target_key),
+            },
+            RelationSource::Inverse(path) => RelationKeys::Inverse(path.clone()),
         };
-        let cond_part = trig.condition.as_ref().map(|c| quote!(condition = #c,));
-        let body = &trig.body;
-        struct_db_attrs.push(quote! {
-            #[db(sqlite_trigger(
-                name = #name,
-                #on_part
-                timing = #timing,
-                events(#(#events),*),
-                #update_of_part
-                #cond_part
-                body = #body
-            ))]
+        metadata.relations.push(RelationAnnotation {
+            name: rel.name.to_string(),
+            span: rel.name.span(),
+            target,
+            cardinality,
+            keys,
+            includable: rel.includable.unwrap_or(true),
         });
     }
+    metadata.sqlite_triggers = model
+        .sqlite_triggers
+        .into_iter()
+        .map(|trigger| trigger.0)
+        .collect();
 
     // Resolve role column names, auto-inferring created_at/updated_at/version on tables.
     let resolve_inferred = |spec: &Option<RoleTarget>, default_name: &str| -> Option<String> {
@@ -1357,75 +1268,99 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         };
         let mut field_attrs: Vec<TokenStream2> = col.attrs.iter().map(|a| quote!(#a)).collect();
 
-        if col.flattened {
-            field_attrs.push(quote!(#[db(flatten)]));
-        } else {
+        let mut field = FieldAnnotations {
+            flatten: col.flattened,
+            ..Default::default()
+        };
+        if !col.flattened {
             if pk_cols.contains(&col_name_str) {
-                field_attrs.push(quote!(#[db(primary_key)]));
+                field.roles.push(Role::PrimaryKey);
             }
             if write_guard_cols.contains(&col_name_str) {
-                field_attrs.push(quote!(#[db(write_guard)]));
+                field.roles.push(Role::WriteGuard);
             }
             if created_at_col.as_deref() == Some(col_name_str.as_str()) {
-                field_attrs.push(quote!(#[db(created_at)]));
+                field.roles.push(Role::CreatedAt);
             }
             if updated_at_col.as_deref() == Some(col_name_str.as_str()) {
-                field_attrs.push(quote!(#[db(updated_at)]));
+                field.roles.push(Role::UpdatedAt);
             }
             if version_col.as_deref() == Some(col_name_str.as_str()) {
-                field_attrs.push(quote!(#[db(version)]));
+                field.roles.push(Role::Version);
             }
 
             if let Some(storage) = &col.storage {
-                field_attrs.push(quote!(#storage));
+                field.pg_type = Some(storage.postgres.value());
+                field.sqlite_type = Some(storage.sqlite.value());
+                if let Some((pg, sq)) = &storage.defaults {
+                    field.pg_default = Some(FieldDefault::Declared(pg.value()));
+                    field.sqlite_default = Some(sq.clone());
+                }
+            }
+            if field.pg_default.is_some()
+                && matches!(col.default, DefaultSpec::Inherit | DefaultSpec::Sql(_))
+            {
+                return Err(syn::Error::new(col.name.span(), "duplicate column default"));
             }
             match &col.default {
                 DefaultSpec::None => {}
-                DefaultSpec::Inherit => field_attrs.push(quote!(#[db(pgdefault = inherit)])),
+                DefaultSpec::Inherit => field.pg_default = Some(FieldDefault::Inherit),
                 DefaultSpec::Sql([pg, sq]) => {
-                    field_attrs.push(quote!(#[db(default_sql(postgres = #pg, sqlite = #sq))]))
+                    field.pg_default = Some(FieldDefault::Declared(pg.value()));
+                    field.sqlite_default = Some(syn::parse_quote!(#sq));
                 }
-                DefaultSpec::Virtual([pg, sq]) => {
-                    field_attrs.push(quote!(#[db(generated(postgres = #pg, sqlite = #sq))]))
-                }
+                DefaultSpec::Virtual([pg, sq]) => field.generated = Some([pg.value(), sq.value()]),
                 DefaultSpec::AutoIncrementByDefault => {
-                    field_attrs.push(quote!(#[db(auto_increment = by_default)]))
+                    field.auto_increment = Some(AutoIncrement::ByDefault)
                 }
                 DefaultSpec::AutoIncrementAlways => {
-                    field_attrs.push(quote!(#[db(auto_increment = always)]))
+                    field.auto_increment = Some(AutoIncrement::Always)
                 }
             }
-
             for filter in &model.filters {
                 if filter.column == col.name {
-                    let ops = &filter.ops;
-                    field_attrs.push(quote!(#[db(query_ops(#(#ops),*))]));
+                    for op in &filter.ops {
+                        field.add_operator(&syn::Path::from(op.clone()))?;
+                    }
                 }
             }
-
-            if order_cols.contains(&col_name_str) {
-                field_attrs.push(quote!(#[db(orderable)]));
-            }
+            field.orderable = order_cols.contains(&col_name_str);
 
             for trig in &model.postgres_triggers {
-                if trig.columns.iter().any(|c| *c == col.name) {
-                    field_attrs.push(trigger_ref_attr(&trig.name, trig.on.as_ref()));
+                if trig.columns.contains(&col.name) {
+                    field.triggers.push(
+                        TriggerSpec {
+                            name: trig.spec.name.clone(),
+                            table: trig.spec.table.clone(),
+                            ..Default::default()
+                        }
+                        .postgres()?,
+                    );
                 }
             }
 
-            if single_uniques.contains(&col_name_str) {
-                field_attrs.push(quote!(#[db(unique)]));
-            }
-
+            field.unique = single_uniques.contains(&col_name_str);
             for fk in &model.foreign_keys {
                 if fk.column == col.name {
-                    let table = &fk.table;
-                    let ref_col = &fk.ref_column;
-                    let scope = fk.scope.as_ref().map(|s| quote!(, scope = #s));
-                    let on_delete = fk.on_delete.as_ref().map(|d| quote!(, on_delete = #d));
-                    let on_update = fk.on_update.as_ref().map(|u| quote!(, on_update = #u));
-                    field_attrs.push(quote! {
-                        #[db(foreign_key(table = #table, column = #ref_col #scope #on_delete #on_update))]
+                    if field.foreign_key.is_some() {
+                        return Err(syn::Error::new(col.name.span(), "duplicate `foreign_key`"));
+                    }
+                    field.foreign_key = Some(ForeignKeyAnnotation {
+                        table: fk.table.value(),
+                        column: fk.ref_column.value(),
+                        scope: fk.scope.as_ref().map(LitStr::value),
+                        on_delete: fk
+                            .on_delete
+                            .as_ref()
+                            .map(parse_foreign_key_action)
+                            .transpose()?
+                            .unwrap_or(ForeignKeyAction::NoAction),
+                        on_update: fk
+                            .on_update
+                            .as_ref()
+                            .map(parse_foreign_key_action)
+                            .transpose()?
+                            .unwrap_or(ForeignKeyAction::NoAction),
                     });
                 }
             }
@@ -1435,6 +1370,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
             }
         }
 
+        metadata.fields.push(field);
         let name = &col.name;
         let ty = &col.ty;
         fields_tokens.push(quote! {
@@ -1443,18 +1379,26 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
         });
     }
 
+    for trig in model.postgres_triggers {
+        let emit = trig.spec.body.is_some() || trig.columns.is_empty();
+        let trigger = trig.spec.postgres()?;
+        if emit {
+            metadata.triggers.push(trigger);
+        }
+    }
+
     let outer_attrs = &model.attrs;
     let vis = &model.vis;
     let name = &model.name;
 
-    Ok(quote! {
+    let input = syn::parse_quote! {
         #(#outer_attrs)*
         #[derive(#(#derives),*)]
-        #(#struct_db_attrs)*
         #vis struct #name {
             #(#fields_tokens)*
         }
-    })
+    };
+    appframe_codegen::generate(input, metadata, &operations)
 }
 
 fn is_copy_type(ty: &Type) -> bool {
@@ -1526,6 +1470,42 @@ pub(crate) fn expand(input: TokenStream2) -> syn::Result<TokenStream2> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expands_selected_operations_without_database_derives() {
+        let tokens = super::expand(quote::quote! {
+            table Sample("sample") {
+                columns: { id: i64 as postgres("bigint") and sqlite("integer") }
+                primary_key: id,
+                without: [DbPatch, DbMerge, DbDelete],
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(tokens.contains("struct SampleInsert") && tokens.contains("enum SampleColumn"));
+        assert!(!tokens.contains("DbModel") && !tokens.contains("DbInsert"));
+        assert!(
+            !tokens.contains("SamplePatch")
+                && !tokens.contains("SampleMerge")
+                && !tokens.contains("SampleDelete")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_storage_before_emitting_the_model() {
+        let err = super::expand(quote::quote! {
+            table Sample("sample") {
+                columns: { id: i64 as postgres("bigint" = "0") and sqlite("integer" = 0) }
+                primary_key: id,
+            }
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("SQLite default string or constant"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn rejects_a_one_sided_column_default() {
         let err = super::expand(quote::quote! {

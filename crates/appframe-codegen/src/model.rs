@@ -6,8 +6,10 @@ use quote::format_ident;
 use quote::quote;
 use syn::DeriveInput;
 
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let annotations = annotations::parse(input)?;
+pub(crate) fn expand(
+    input: &DeriveInput,
+    annotations: &annotations::Annotations,
+) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
 
@@ -470,7 +472,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
 
-    let keys = keys::expand(input, &annotations)?;
+    let keys = keys::expand(input, annotations)?;
 
     let relations = if annotations.relations.is_empty() {
         quote!()

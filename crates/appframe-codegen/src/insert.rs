@@ -9,9 +9,10 @@ use quote::quote;
 use syn::DeriveInput;
 use syn::Type;
 
-pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let annotations = annotations::parse(input)?;
-
+pub fn expand(
+    input: &DeriveInput,
+    annotations: &annotations::Annotations,
+) -> syn::Result<TokenStream> {
     if let annotations::Shape::SubQuery(_) = annotations.shape {
         return Err(syn::Error::new_spanned(
             input,
@@ -539,7 +540,9 @@ mod tests {
         )
         .unwrap();
 
-        let message = expand(&input).unwrap_err().to_string();
+        let message = expand(&input, &crate::annotations::parse(&input).unwrap())
+            .unwrap_err()
+            .to_string();
 
         assert!(message.contains("a subquery is read-only"), "{message}");
     }

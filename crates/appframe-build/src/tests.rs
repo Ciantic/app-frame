@@ -42,11 +42,16 @@ CREATE TABLE internal(id bigint);
 "#;
     let code = compile(sql, "").unwrap();
     assert!(code.contains("pub customer_id: Option<CustomerId>"));
-    assert!(code.contains("DbInsert"));
-    assert!(!code.contains("DbPatch") && !code.contains("DbQuery") && !code.contains("DbMerge"));
+    assert!(code.contains("pub struct InvoiceInsert"));
+    assert!(!code.contains("#[db(") && !code.contains("DbModel") && !code.contains("DbInsert"));
+    assert!(
+        !code.contains("struct InvoicePatch")
+            && !code.contains("enum InvoiceColumn")
+            && !code.contains("struct InvoiceMerge")
+    );
     assert!(!code.contains("Internal"));
-    assert!(code.contains("pgdefault = \"uuidv7()\""));
-    assert!(code.contains("generated(postgres = \"amount + amount\")"));
+    assert!(code.contains("postgres: \"uuidv7()\""));
+    assert!(code.contains("postgres: \"amount + amount\""));
 }
 
 #[cfg(feature = "postgres")]
@@ -61,7 +66,7 @@ SELECT
     count(*) AS id FROM items;"#;
     let code = compile(pg, "").unwrap();
     assert!(code.contains("pub id: i64"));
-    assert!(code.contains("subquery(postgres"));
+    assert!(code.contains("postgres: \"SELECT"));
 }
 
 #[cfg(feature = "sqlite")]
@@ -74,7 +79,7 @@ CREATE VIEW report (
     -- @not_null
     id
 ) AS SELECT count(*) FROM items;"#;
-    assert!(compile("", sq).unwrap().contains("subquery(sqlite"));
+    assert!(compile("", sq).unwrap().contains("sqlite: \"SELECT"));
 }
 
 #[cfg(feature = "postgres")]
@@ -104,6 +109,8 @@ CREATE TABLE item(id INTEGER PRIMARY KEY, label TEXT DEFAULT '-- @invalid');"#;
 #[test]
 fn rejects_bad_annotations() {
     for sql in [
+        "-- @model(query)\nCREATE TABLE t(\n-- @query_ops(unknown)\nid INTEGER PRIMARY KEY);",
+        "-- @model(query)\n-- @tiebreaker(missing)\nCREATE TABLE t(id INTEGER PRIMARY KEY);",
         "-- @model(query, query)\nCREATE TABLE t(id INTEGER PRIMARY KEY);",
         "-- @model(patch)\nCREATE VIEW t AS SELECT 1 AS id;",
         "-- @model\nCREATE TABLE t(\n-- @orderable\nid INTEGER PRIMARY KEY);",
@@ -125,7 +132,7 @@ fn paired_schema_contract() {
     let pg = "-- @model(query)\nCREATE TABLE t(id BIGINT PRIMARY KEY, label TEXT NOT NULL);";
     let sq = "CREATE TABLE t(label TEXT NOT NULL, id INTEGER PRIMARY KEY);";
     let code = compile(pg, sq).unwrap();
-    assert!(code.contains("sqlite_type = \"integer\""));
+    assert!(code.contains("sqlite: \"integer\""));
     for mismatch in [
         "label TEXT",
         "label INTEGER NOT NULL",
@@ -171,11 +178,11 @@ CREATE TABLE customer(
     let code = schema.render([Some(objects), None]).unwrap();
     assert!(code.contains("pub tenant_id: crate::TenantId"));
     assert!(code.contains("pub customer_id: Option<CustomerId>"));
-    assert!(code.contains("cardinality = optional_one"));
+    assert!(code.contains("Cardinality::OptionalOne"));
     assert!(
         code.split_whitespace()
             .collect::<String>()
-            .contains("local_key=[tenant_id,customer_id]"),
+            .contains("&[\"tenant_id\",\"customer_id\"]"),
         "{code}"
     );
 }
@@ -203,7 +210,11 @@ fn reject_mismatched_actions() {
     let sql = "CREATE TABLE t(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES account(id) ON \
                DELETE CASCADE);";
     let pg = format!("-- @model\n{sql}");
-    assert!(compile(&pg, sql).unwrap().contains("on_delete = cascade"));
+    assert!(
+        compile(&pg, sql)
+            .unwrap()
+            .contains("ForeignKeyAction::Cascade")
+    );
     assert!(compile(&pg, &sql.replace("CASCADE", "RESTRICT")).is_err());
 }
 
@@ -228,13 +239,34 @@ CREATE TABLE queue(item_id INTEGER PRIMARY KEY REFERENCES item(id));
 -- @tiebreaker(item_id)
 CREATE VIEW pending AS SELECT item_id FROM queue;"#;
     let code = compile(pg, sq).unwrap();
-    assert_eq!(code.matches("db_backend(Sqlite)").count(), 2);
-    assert_eq!(code.matches("db_backend(Postgres)").count(), 1);
-    assert_eq!(code.matches("pub item_id: ItemId").count(), 2);
-    assert!(code.contains("subquery(postgres"));
-    assert!(code.contains("subquery(sqlite"));
-    assert_eq!(code.matches("pgtype").count(), 3);
-    assert_eq!(code.matches("sqlite_type").count(), 4);
+    assert_eq!(
+        code.matches("SupportsBackend<::appframe::db::Sqlite>")
+            .count(),
+        2
+    );
+    assert_eq!(
+        code.matches("SupportsBackend<::appframe::db::Postgres>")
+            .count(),
+        1
+    );
+    let report = code
+        .split_once("pub mod report")
+        .unwrap()
+        .1
+        .split_once("pub use report")
+        .unwrap()
+        .0;
+    let pending = code
+        .split_once("pub mod pending")
+        .unwrap()
+        .1
+        .split_once("pub use pending")
+        .unwrap()
+        .0;
+    assert!(report.contains("postgres: \"SELECT") && report.contains("postgres: \"bigint\""));
+    assert!(pending.contains("sqlite: \"SELECT") && pending.contains("sqlite: \"integer\""));
+    assert!(pending.contains("pub item_id: ItemId"));
+    assert!(!report.contains("sqlite: \"integer\"") && !pending.contains("postgres: \"bigint\""));
 }
 
 #[cfg(all(feature = "postgres", feature = "sqlite"))]
@@ -306,7 +338,11 @@ CREATE TABLE log(item_id BIGINT PRIMARY KEY REFERENCES item(id));";
         .render([Some(postgres), Some(sqlite)])
         .unwrap();
     assert!(code.contains("pub item_id: ItemId"));
-    assert_eq!(code.matches("db_backend(Postgres)").count(), 1);
+    assert_eq!(
+        code.matches("SupportsBackend<::appframe::db::Postgres>")
+            .count(),
+        1
+    );
 }
 
 #[test]

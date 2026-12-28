@@ -1,21 +1,13 @@
 use super::*;
-use std::fmt::Write;
+use appframe_codegen::Operation;
+use appframe_codegen::annotations::*;
+use quote::format_ident;
+use quote::quote;
 
-fn ident(s: &str) -> Result<String> {
-    if syn::parse_str::<syn::Ident>(s).is_ok() {
-        return Ok(s.to_owned());
-    }
-    let raw = format!("r#{s}");
-    syn::parse_str::<syn::Ident>(&raw).with_context(|| format!("invalid Rust identifier {s}"))?;
-    Ok(raw)
-}
-
-fn keys(names: &[String]) -> Result<String> {
-    Ok(names
-        .iter()
-        .map(|n| ident(n.trim_matches('"')))
-        .collect::<Result<Vec<_>>>()?
-        .join(","))
+fn ident(s: &str) -> Result<syn::Ident> {
+    syn::parse_str(s)
+        .or_else(|_| syn::parse_str(&format!("r#{s}")))
+        .with_context(|| format!("invalid Rust identifier {s}"))
 }
 
 type Models<'a> = IndexMap<&'a str, &'a Object>;
@@ -28,7 +20,7 @@ fn relation(
     target: &str,
     local: &[String],
     remote: &[String],
-) -> Result<String> {
+) -> Result<RelationAnnotation> {
     let dest = objects
         .get(target)
         .with_context(|| format!("unknown relation target {target}"))?;
@@ -42,10 +34,6 @@ fn relation(
         "relation {name} requires generated models and a queryable source"
     );
     ensure!(
-        matches!(card, "one" | "many" | "optional_one"),
-        "invalid cardinality {card}"
-    );
-    ensure!(
         !local.is_empty() && local.len() == remote.len(),
         "invalid key lengths for {name}"
     );
@@ -55,13 +43,23 @@ fn relation(
             "unknown column in relation {name}"
         );
     }
-    Ok(format!(
-        "#[db(relation(name={name:?},target={},cardinality={card},local_key=[{}],\
-         target_key=[{}]))]",
-        dest.model(target),
-        keys(local)?,
-        keys(remote)?
-    ))
+    let target = ident(&dest.model(target))?;
+    Ok(RelationAnnotation {
+        name: name.into(),
+        span: target.span(),
+        target: syn::parse_quote!(#target),
+        cardinality: match card {
+            "one" => RelationCardinality::One,
+            "optional_one" => RelationCardinality::OptionalOne,
+            "many" => RelationCardinality::Many,
+            _ => bail!("invalid cardinality {card}"),
+        },
+        keys: RelationKeys::Explicit {
+            local_key: local.to_vec(),
+            target_key: remote.to_vec(),
+        },
+        includable: true,
+    })
 }
 
 fn view_storage(ty: &str, pg: bool) -> Option<&'static str> {
@@ -185,7 +183,7 @@ impl Schema {
         }
         let models = self.select_models(&schemas)?;
         let objects = &models;
-        let mut code = String::new();
+        let mut code = quote!();
         let mut types = std::collections::HashSet::new();
         for (&name, &o) in objects {
             let [pg_model, sq_model] = schemas
@@ -218,21 +216,26 @@ impl Schema {
             )?;
             let model = ident(&o.model(name))?;
             ensure!(types.insert(model.clone()), "{at}: duplicate model {model}");
-            let mut derives = String::from(
-                "Debug,Clone,PartialEq,serde::Serialize,serde::Deserialize,sqlx::FromRow,\
-                 appframe::schema::Schema,appframe::db::DbModel",
-            );
+            let mut operations = vec![Operation::Model];
             for op in o.tags.args("model") {
                 ensure!(!o.view || op == "query", "{at}: view {name} is read-only");
-                write!(derives, ",appframe::db::Db{}", op.to_upper_camel_case())?;
+                operations.push(match op.as_str() {
+                    "insert" => Operation::Insert,
+                    "query" => Operation::Query,
+                    "patch" => Operation::Patch,
+                    "merge" => Operation::Merge,
+                    "delete" => Operation::Delete,
+                    _ => bail!("{at}: unsupported operation {op}"),
+                });
             }
-            let mut attrs = String::new();
-            if pg_model.is_none() {
-                attrs.push_str("#[db_backend(Sqlite)]");
-            }
-            if sq_model.is_none() {
-                attrs.push_str("#[db_backend(Postgres)]");
-            }
+            let mut metadata = ModelInput {
+                backend: match (pg_model, sq_model) {
+                    (None, _) => Some(syn::parse_quote!(Sqlite)),
+                    (_, None) => Some(syn::parse_quote!(Postgres)),
+                    _ => None,
+                },
+                ..Default::default()
+            };
             if o.view {
                 ensure!(
                     !o.query() || o.tags.has("tiebreaker"),
@@ -245,37 +248,25 @@ impl Schema {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!("SELECT {cols} FROM \"{}\"", name.replace('"', "\"\""));
-                let mut args = vec![];
-                if pg_model.is_some() {
-                    args.push(format!("postgres={sql:?}"))
-                }
-                if sq_model.is_some() {
-                    args.push(format!("sqlite={sql:?}"))
-                }
-                write!(attrs, "#[db(subquery({}))]", args.join(","))?;
+                metadata.shape = Some(Shape::SubQuery(
+                    [pg_model, sq_model].map(|m| m.map(|_| sql.clone()).unwrap_or_default()),
+                ));
             } else {
                 ensure!(!o.pk.is_empty(), "{at}: {name} requires a primary key");
-                write!(attrs, "#[db(table={name:?})]")?;
-                for unique in &o.unique {
-                    write!(attrs, "#[db(unique(columns=[{}]))]", keys(unique)?)?;
-                }
+                metadata.shape = Some(Shape::Table(name.to_owned()));
+                metadata.unique_keys = o.unique.clone();
             }
             if o.tags.has("tiebreaker") {
-                write!(
-                    attrs,
-                    "#[db(tiebreaker=[{}])]",
-                    keys(o.tags.args("tiebreaker"))?
-                )?;
+                metadata.tiebreaker = Some(
+                    o.tags
+                        .args("tiebreaker")
+                        .iter()
+                        .map(|k| k.trim_matches('"').to_owned())
+                        .collect(),
+                );
             }
-            if o.tags.has("query_permission") {
-                for p in o.tags.args("query_permission") {
-                    syn::parse_str::<syn::LitStr>(p)?;
-                }
-                write!(
-                    attrs,
-                    "#[db(query_permission({}))]",
-                    o.tags.args("query_permission").join(",")
-                )?;
+            for p in o.tags.args("query_permission") {
+                add_permission(&mut metadata.query_permissions, &syn::parse_str(p)?)?;
             }
             for (tag, args) in &o.tags.items {
                 if let Some(edge) = tag.strip_prefix("relation:") {
@@ -287,7 +278,7 @@ impl Schema {
                             .map(|s| s.trim().trim_matches('"').to_owned())
                             .collect())
                     };
-                    attrs.push_str(&relation(
+                    metadata.relations.push(relation(
                         objects,
                         o,
                         edge,
@@ -316,7 +307,7 @@ impl Schema {
                 );
                 if let Some(edge) = f.tags.get("relation") {
                     let optional = f.local.iter().any(|k| o.columns[k].nullable);
-                    attrs.push_str(&relation(
+                    metadata.relations.push(relation(
                         objects,
                         o,
                         edge,
@@ -348,7 +339,7 @@ impl Schema {
                         "invalid inverse {}",
                         args[0]
                     );
-                    attrs.push_str(&relation(
+                    metadata.relations.push(relation(
                         objects, o, &args[0], &args[1], source, &f.remote, &f.local,
                     )?);
                 }
@@ -379,7 +370,7 @@ impl Schema {
                     f.tags.compare(&paired.tags)?;
                 }
             }
-            let mut fields = String::new();
+            let mut fields = Vec::new();
             for (key, col) in &o.columns {
                 let tags = &col.tags;
                 let at = &tags.at;
@@ -421,12 +412,14 @@ impl Schema {
                     );
                 }
                 let field = ident(tags.get("rust_name").unwrap_or(key))?;
-                if tags.has("rust_name") {
-                    write!(
-                        fields,
-                        "#[db(column={key:?})] #[sqlx(rename={key:?})] #[serde(rename={key:?})]"
-                    )?;
-                }
+                let mut column = FieldAnnotations {
+                    column: tags.has("rust_name").then(|| key.clone()),
+                    ..Default::default()
+                };
+                let rename = column
+                    .column
+                    .as_ref()
+                    .map(|key| quote!(#[sqlx(rename = #key)] #[serde(rename = #key)]));
                 let pg = pg_model.and_then(|obj| obj.columns.get(key));
                 let sq = sq_model.and_then(|obj| obj.columns.get(key));
                 if let Some(other) = companion {
@@ -456,17 +449,10 @@ impl Schema {
                     .rust_type_for(objects, name, key)?
                     .or_else(|| inner.map(str::to_owned))
                     .with_context(|| format!("{at}: {name}.{key} requires @type"))?;
-                syn::parse_str::<syn::Type>(&ty)
+                let rust_ty = syn::parse_str::<syn::Type>(&ty)
                     .with_context(|| format!("{at}: invalid type {ty}"))?;
-                let mut storage = String::new();
-                let mut generated = vec![];
                 for (i, c) in [pg, sq].into_iter().enumerate() {
                     let Some(c) = c else { continue };
-                    let (dialect, sqltype, default) = if i == 0 {
-                        ("postgres", "pgtype", "pgdefault")
-                    } else {
-                        ("sqlite", "sqlite_type", "sqlite_default")
-                    };
                     let sql = if let Some(value) = c.tags.get("storage") {
                         syn::parse_str::<syn::LitStr>(value)?.value()
                     } else if c.storage.is_empty() {
@@ -478,12 +464,19 @@ impl Schema {
                     } else {
                         c.storage.clone()
                     };
-                    write!(storage, "#[db({sqltype}={sql:?})]")?;
-                    if let Some(d) = &c.default {
-                        write!(storage, "#[db({default}={d:?})]")?;
+                    ensure!(
+                        !sql.trim().is_empty(),
+                        "{at}: empty storage for {name}.{key}"
+                    );
+                    if i == 0 {
+                        column.pg_type = Some(sql);
+                        column.pg_default = c.default.clone().map(FieldDefault::Declared);
+                    } else {
+                        column.sqlite_type = Some(sql);
+                        column.sqlite_default = c.default.as_ref().map(|d| syn::parse_quote!(#d));
                     }
                     if let Some(g) = &c.generated {
-                        generated.push(format!("{dialect}={g:?}"));
+                        column.generated.get_or_insert_with(Default::default)[i] = g.clone();
                     }
                 }
                 if let (Some(p), Some(s)) = (pg, sq)
@@ -499,102 +492,106 @@ impl Schema {
                     let inner = inner.with_context(|| format!("{at}: unknown newtype storage"))?;
                     let new = ident(new)?;
                     ensure!(types.insert(new.clone()), "{at}: duplicate {new}");
-                    let copy = if matches!(inner, "String" | "Vec<u8>" | "serde_json::Value") {
-                        ""
+                    let inner_ty: syn::Type = syn::parse_str(inner)?;
+                    let copy = (!matches!(inner, "String" | "Vec<u8>" | "serde_json::Value"))
+                        .then(|| quote!(Copy,));
+                    let extra = if let (Some(pg), Some(sq)) = (&column.pg_type, &column.sqlite_type)
+                    {
+                        let defaults = match (&column.pg_default, &column.sqlite_default) {
+                            (Some(FieldDefault::Declared(p)), Some(s)) => {
+                                quote!(#[db(pgdefault = #p)] #[db(sqlite_default = #s)])
+                            }
+                            _ => quote!(),
+                        };
+                        quote!(#[derive(appframe::db::DbType)] #[db(pgtype = #pg)] #[db(sqlite_type = #sq)] #defaults)
                     } else {
-                        "Copy,"
+                        quote!(#[derive(appframe::db::DbCodec,appframe::schema::Schema)] #[schema(brand)])
                     };
-                    let extra = if companion.is_some() {
-                        format!("#[derive(appframe::db::DbType)]{storage}")
-                    } else {
-                        "#[derive(appframe::db::DbCodec,appframe::schema::Schema)] #[schema(brand)]"
-                            .into()
-                    };
-                    writeln!(
-                        code,
-                        "#[derive(Debug,Clone,{copy}PartialEq,Eq,Hash,serde::Serialize,\
-                         serde::Deserialize,sqlx::Type,garde::Validate)]{extra}#\
-                         [sqlx(transparent)] #[serde(transparent)] pub struct \
-                         {new}(#[garde(skip)] pub {inner});"
-                    )?;
+                    code.extend(quote! {
+                        #[derive(Debug,Clone,#copy PartialEq,Eq,Hash,serde::Serialize, serde::Deserialize,sqlx::Type,garde::Validate)]
+                        #extra
+                        #[sqlx(transparent)] #[serde(transparent)]
+                        pub struct #new(#[garde(skip)] pub #inner_ty);
+                    });
                 }
                 if o.pk.contains(key) {
-                    fields.push_str("#[db(primary_key)]");
+                    column.roles.push(Role::PrimaryKey);
                 }
-                for role in [
-                    "write_guard",
-                    "created_at",
-                    "updated_at",
-                    "version",
-                    "readonly",
-                    "orderable",
+                for (tag, role) in [
+                    ("write_guard", Role::WriteGuard),
+                    ("created_at", Role::CreatedAt),
+                    ("updated_at", Role::UpdatedAt),
+                    ("version", Role::Version),
                 ] {
-                    if tags.has(role) {
-                        write!(fields, "#[db({role})]")?;
+                    if tags.has(tag) {
+                        column.roles.push(role);
                     }
                 }
-                if tags.has("query_ops") {
-                    write!(
-                        fields,
-                        "#[db(query_ops({}))]",
-                        keys(tags.args("query_ops"))?
-                    )?;
+                column.readonly = tags.has("readonly");
+                column.orderable = tags.has("orderable");
+                for op in tags.args("query_ops") {
+                    column
+                        .add_operator(&syn::parse_str(op)?)
+                        .with_context(|| at.clone())?;
                 }
-                if let Some(mode) = col.identity {
-                    write!(fields, "#[db(auto_increment={mode})]")?;
-                }
-                if !generated.is_empty() {
-                    write!(fields, "#[db(generated({}))]", generated.join(","))?;
-                }
+                column.auto_increment = col.identity.map(|mode| match mode {
+                    "always" => AutoIncrement::Always,
+                    _ => AutoIncrement::ByDefault,
+                });
                 for f in o.fks.iter().filter(|f| f.local.last() == Some(key)) {
                     let scope = match f.local.as_slice() {
-                        [_] => String::new(),
-                        [scope, _] if scope == &f.remote[0] => format!(",scope={scope:?}"),
+                        [_] => None,
+                        [scope, _] if scope == &f.remote[0] => Some(scope.clone()),
                         _ => bail!("{at}: unsupported compound foreign key"),
                     };
-                    write!(
-                        fields,
-                        "#[db(foreign_key(table={:?},column={:?}{scope},on_delete={},\
-                         on_update={}))]",
-                        f.target,
-                        f.remote.last().unwrap(),
-                        f.actions[0],
-                        f.actions[1]
-                    )?;
+                    ensure!(column.foreign_key.is_none(), "{at}: duplicate foreign key");
+                    column.foreign_key = Some(ForeignKeyAnnotation {
+                        table: f.target.clone(),
+                        column: f.remote.last().unwrap().clone(),
+                        scope,
+                        on_delete: parse_foreign_key_action(&syn::parse_str(f.actions[0])?)?,
+                        on_update: parse_foreign_key_action(&syn::parse_str(f.actions[1])?)?,
+                    });
                 }
-                fields.push_str(&storage);
-                if tags.has("nullable") || (col.nullable && !tags.has("not_null")) {
-                    writeln!(
-                        fields,
-                        "#[serde(skip_serializing_if=\"Option::is_none\")] pub \
-                         {field}:Option<{ty}>,"
-                    )?;
+                metadata.fields.push(column);
+                fields.push(if tags.has("nullable") || (col.nullable && !tags.has("not_null")) {
+                    quote!(#rename #[serde(skip_serializing_if="Option::is_none")] pub #field:Option<#rust_ty>)
                 } else {
-                    writeln!(fields, "pub {field}:{ty},")?;
-                }
+                    quote!(#rename pub #field:#rust_ty)
+                });
             }
             let module = ident(name)?;
             let mut exports = vec![model.clone()];
-            if !o.view {
-                exports.extend([format!("{model}PK"), format!("{model}PKV")]);
+            for op in &operations {
+                let suffixes: &[&str] = match op {
+                    Operation::Model if o.view => &[],
+                    Operation::Model => &["PK", "PKV"],
+                    Operation::Query => &["Column", "Columns", "Select"],
+                    Operation::Insert => &["Insert"],
+                    Operation::Patch => &["Patch"],
+                    Operation::Merge => &["Merge"],
+                    Operation::Delete => &["Delete"],
+                };
+                exports.extend(
+                    suffixes
+                        .iter()
+                        .map(|suffix| format_ident!("{model}{suffix}")),
+                );
             }
-            for op in o.tags.args("model") {
-                if op == "query" {
-                    exports.extend(
-                        ["Column", "Columns", "Select"].map(|suffix| format!("{model}{suffix}")),
-                    );
-                } else {
-                    exports.push(format!("{model}{}", op.to_upper_camel_case()));
+            let input = syn::parse_quote! {
+                #[derive(Debug,Clone,PartialEq,serde::Serialize,serde::Deserialize,sqlx::FromRow,appframe::schema::Schema)]
+                pub struct #model { #(#fields,)* }
+            };
+            let generated = appframe_codegen::generate(input, metadata, &operations)
+                .with_context(|| format!("{at}: invalid model {model}"))?;
+            code.extend(quote! {
+                pub mod #module {
+                    #[allow(unused_imports)] use super::*;
+                    #generated
                 }
-            }
-            writeln!(
-                code,
-                "pub mod {module}{{#[allow(unused_imports)] use super::*; \
-                 #[derive({derives})]{attrs} pub struct {model}{{{fields}}}}} pub use \
-                 {module}::{{{}}};",
-                exports.join(",")
-            )?;
+                pub use #module::{#(#exports),*};
+            });
         }
-        Ok(prettyplease::unparse(&syn::parse_file(&code)?))
+        Ok(prettyplease::unparse(&syn::parse2(code)?))
     }
 }

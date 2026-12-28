@@ -8,9 +8,10 @@ use quote::quote;
 use syn::DeriveInput;
 use syn::Ident;
 
-pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let annotations = annotations::parse(input)?;
-
+pub(crate) fn expand(
+    input: &DeriveInput,
+    annotations: &annotations::Annotations,
+) -> syn::Result<TokenStream> {
     match &annotations.shape {
         annotations::Shape::Table(_) => {}
         annotations::Shape::SubQuery(_) => {
@@ -39,13 +40,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let mut id_fields: Vec<&Ident> = Vec::new();
     for pk_field in &annotations.primary_key {
-        let _ = column_type(&annotations, pk_field)?;
+        let _ = column_type(annotations, pk_field)?;
         id_fields.push(pk_field);
     }
     let mut separate_write_guards: Vec<&Ident> = Vec::new();
     for wg_field in &annotations.write_guards {
         if !annotations.primary_key.contains(wg_field) {
-            let _ = column_type(&annotations, wg_field)?;
+            let _ = column_type(annotations, wg_field)?;
             separate_write_guards.push(wg_field);
         }
     }
@@ -178,7 +179,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let mut schema_fields = Vec::new();
 
         for pk_field in &annotations.primary_key {
-            let ty = column_type(&annotations, pk_field)?;
+            let ty = column_type(annotations, pk_field)?;
             let lit = syn::LitStr::new(&annotations.sql_name(pk_field), pk_field.span());
             field_defs.push(quote!(#[serde(rename=#lit)] pub #pk_field: #ty));
             schema_fields.push(quote! {
@@ -196,7 +197,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             });
         }
         for wg_field in &separate_write_guards {
-            let ty = column_type(&annotations, wg_field)?;
+            let ty = column_type(annotations, wg_field)?;
             let lit = syn::LitStr::new(&annotations.sql_name(wg_field), wg_field.span());
             field_defs.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
@@ -218,7 +219,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             });
         }
         if let Some(v) = &annotations.version {
-            let ty = column_type(&annotations, v)?;
+            let ty = column_type(annotations, v)?;
             let lit = syn::LitStr::new(&annotations.sql_name(v), v.span());
             field_defs.push(quote!(#[serde(rename=#lit)] pub #v: #ty));
             schema_fields.push(quote! {
@@ -452,7 +453,9 @@ mod tests {
         )
         .unwrap();
 
-        let message = expand(&input).unwrap_err().to_string();
+        let message = expand(&input, &crate::annotations::parse(&input).unwrap())
+            .unwrap_err()
+            .to_string();
 
         assert!(message.contains("a subquery is read-only"), "{message}");
     }
@@ -471,7 +474,9 @@ mod tests {
         )
         .unwrap();
 
-        let message = expand(&input).unwrap_err().to_string();
+        let message = expand(&input, &crate::annotations::parse(&input).unwrap())
+            .unwrap_err()
+            .to_string();
 
         assert!(message.contains("a fragment has no table"), "{message}");
     }

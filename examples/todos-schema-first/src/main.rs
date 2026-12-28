@@ -105,6 +105,62 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
+    appframe::db::db_model! {
+        pub table DslList("todo_list") {
+            columns: {
+                id: ListId as postgres("bigint") and sqlite("integer"),
+                name: String as postgres("text") and sqlite("text"),
+            }
+            primary_key: id,
+            unique: [(name)]
+            filters: { id: [eq, any] }
+            without: [DbPatch, DbMerge, DbDelete],
+        }
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        serde::Serialize,
+        serde::Deserialize,
+        sqlx::FromRow,
+        appframe::schema::Schema,
+        appframe::db::DbModel,
+        appframe::db::DbInsert,
+        appframe::db::DbQuery,
+    )]
+    #[db(table = "todo_list")]
+    pub struct DerivedList {
+        #[db(primary_key)]
+        #[db(pgtype = "bigint")]
+        #[db(sqlite_type = "integer")]
+        #[db(query_ops(eq, any))]
+        pub id: ListId,
+
+        #[db(unique)]
+        #[db(pgtype = "text")]
+        #[db(sqlite_type = "text")]
+        pub name: String,
+    }
+
+    #[test]
+    fn model_frontends_agree() {
+        use appframe::db::Model;
+
+        assert_eq!(TodoList::meta(), DslList::meta());
+        assert_eq!(TodoList::meta(), DerivedList::meta());
+        let id = ListId(7);
+        let expected = serde_json::to_value(TodoListInsert::new(id, "Home".to_owned())).unwrap();
+        assert_eq!(
+            expected,
+            serde_json::to_value(DslListInsert::new(id, "Home".to_owned())).unwrap()
+        );
+        assert_eq!(
+            expected,
+            serde_json::to_value(DerivedListInsert::new(id, "Home".to_owned())).unwrap()
+        );
+    }
+
     #[test]
     fn wire_names_and_optional_values() {
         let json = serde_json::json!({"id":1,"list_id":2,"title":"Read","done":false,"created_at":"2026-01-01T00:00:00Z","version":0});

@@ -207,7 +207,7 @@ pub struct SqliteTriggerDefinition {
 }
 
 #[derive(Debug)]
-struct SqliteTriggerInput {
+pub struct SqliteTriggerInput {
     name: String,
     table: Option<String>,
     timing: TriggerTiming,
@@ -218,7 +218,7 @@ struct SqliteTriggerInput {
 }
 
 #[derive(Debug)]
-struct TriggerInput {
+pub struct TriggerInput {
     name: String,
     table: Option<String>,
     definition: Option<TriggerDefinitionInput>,
@@ -270,10 +270,10 @@ pub struct IndexAnnotation {
 }
 
 #[derive(Debug)]
-struct IndexInput {
-    name: Option<String>,
-    columns: Vec<String>,
-    span: proc_macro2::Span,
+pub struct IndexInput {
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+    pub span: proc_macro2::Span,
 }
 
 #[derive(Debug)]
@@ -324,7 +324,7 @@ pub enum ColumnDefault {
 
 /// What the field's `pgdefault` annotation says, before a `ColumnDefault` is produced.
 #[derive(Debug)]
-enum FieldDefault {
+pub enum FieldDefault {
     Inherit,
     Declared(String),
 }
@@ -337,22 +337,22 @@ pub enum AutoIncrement {
 }
 
 #[derive(Debug, Default)]
-struct FieldAnnotations {
-    column: Option<String>,
-    roles: Vec<Role>,
-    flatten: bool,
-    pg_type: Option<String>,
-    sqlite_type: Option<String>,
-    pg_default: Option<FieldDefault>,
-    sqlite_default: Option<syn::Expr>,
-    query_ops: Vec<FilterOperator>,
-    orderable: bool,
-    foreign_key: Option<ForeignKeyAnnotation>,
-    generated: Option<[String; 2]>,
-    readonly: bool,
-    auto_increment: Option<AutoIncrement>,
-    triggers: Vec<TriggerInput>,
-    unique: bool,
+pub struct FieldAnnotations {
+    pub column: Option<String>,
+    pub roles: Vec<Role>,
+    pub flatten: bool,
+    pub pg_type: Option<String>,
+    pub sqlite_type: Option<String>,
+    pub pg_default: Option<FieldDefault>,
+    pub sqlite_default: Option<syn::Expr>,
+    pub query_ops: Vec<FilterOperator>,
+    pub orderable: bool,
+    pub foreign_key: Option<ForeignKeyAnnotation>,
+    pub generated: Option<[String; 2]>,
+    pub readonly: bool,
+    pub auto_increment: Option<AutoIncrement>,
+    pub triggers: Vec<TriggerInput>,
+    pub unique: bool,
 }
 
 const ROLES: &[(&str, Role)] = &[
@@ -392,7 +392,25 @@ const FILTER_OPERATORS: &[(&str, FilterOperator)] = &[
     ("not_between", FilterOperator::NotBetween),
 ];
 
+#[derive(Default)]
+pub struct ModelInput {
+    pub backend: Option<Ident>,
+    pub shape: Option<Shape>,
+    pub fields: Vec<FieldAnnotations>,
+    pub triggers: Vec<TriggerInput>,
+    pub sqlite_triggers: Vec<SqliteTriggerInput>,
+    pub unique_keys: Vec<Vec<String>>,
+    pub indexes: Vec<IndexInput>,
+    pub tiebreaker: Option<Vec<String>>,
+    pub query_permissions: Vec<String>,
+    pub relations: Vec<RelationAnnotation>,
+}
+
 pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
+    resolve(input, ModelInput::default())
+}
+
+pub(crate) fn resolve(input: &DeriveInput, mut model: ModelInput) -> syn::Result<Annotations> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             input.span(),
@@ -407,7 +425,7 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     };
 
     let mut errors = Vec::new();
-    let mut backend = None;
+
     for attr in input
         .attrs
         .iter()
@@ -417,32 +435,25 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
         if ident != "Postgres" && ident != "Sqlite" {
             return Err(syn::Error::new(ident.span(), "expected Postgres or Sqlite"));
         }
-        if backend.replace(ident).is_some() {
+        if model.backend.replace(ident).is_some() {
             return Err(syn::Error::new(attr.span(), "duplicate db_backend"));
         }
     }
-    let engine = backend.as_ref().map(Ident::to_string);
+    let engine = model.backend.as_ref().map(Ident::to_string);
     let engine = engine.as_deref();
-    let mut trigger_inputs = Vec::new();
-    let mut sqlite_trigger_inputs = Vec::new();
-    let mut struct_unique_keys = Vec::new();
-    let mut index_inputs = Vec::new();
-    let mut tiebreaker: Option<Vec<String>> = None;
-    let mut query_permissions = Vec::new();
-    let mut relations = Vec::new();
-    let shape = shape(
-        engine,
-        &input.attrs,
-        input.span(),
-        &mut trigger_inputs,
-        &mut sqlite_trigger_inputs,
-        &mut struct_unique_keys,
-        &mut index_inputs,
-        &mut tiebreaker,
-        &mut query_permissions,
-        &mut relations,
-        &mut errors,
-    );
+    model_attributes(&mut model, engine, &input.attrs, input.span(), &mut errors);
+    let ModelInput {
+        backend,
+        shape,
+        fields: mut metadata,
+        unique_keys: struct_unique_keys,
+        indexes: index_inputs,
+        tiebreaker,
+        query_permissions,
+        relations,
+        triggers: trigger_inputs,
+        sqlite_triggers: sqlite_trigger_inputs,
+    } = model;
     let fragment = matches!(shape, Some(Shape::Fragment));
     let subquery = matches!(shape, Some(Shape::SubQuery(_)));
     let table = matches!(shape, Some(Shape::Table(_)));
@@ -484,9 +495,56 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     let mut columns = Vec::new();
     let mut foreign_key_fields = Vec::new();
     let mut field_unique_keys = Vec::new();
-    for field in &fields.named {
+    if metadata.is_empty() {
+        metadata.resize_with(fields.named.len(), FieldAnnotations::default);
+    }
+    if metadata.len() != fields.named.len() {
+        return Err(syn::Error::new(
+            input.span(),
+            "expected metadata for each field",
+        ));
+    }
+    for (field, mut annotations) in fields.named.iter().zip(metadata) {
         let name = field.ident.clone().expect("named field");
-        let mut annotations = field_annotations(field, engine, &mut errors);
+        field_annotations(field, engine, &mut annotations, &mut errors);
+
+        let mut nonempty = |key: &str, value: &str| {
+            if value.trim().is_empty() {
+                errors.push(syn::Error::new(
+                    field.span(),
+                    format!("`{key}` must not be empty"),
+                ));
+            }
+        };
+        if let Some(pg) = &annotations.pg_type {
+            nonempty("pgtype", pg);
+        }
+        if let Some(sq) = &annotations.sqlite_type {
+            nonempty("sqlite_type", sq);
+        }
+        if let Some(FieldDefault::Declared(default)) = &annotations.pg_default {
+            nonempty("pgdefault", default);
+        }
+        if let Some([pg, sq]) = &annotations.generated {
+            if engine != Some("Sqlite") {
+                nonempty("generated", pg);
+            }
+            if engine != Some("Postgres") {
+                nonempty("generated", sq);
+            }
+        }
+        if let Some(fk) = &annotations.foreign_key {
+            nonempty("table", &fk.table);
+            nonempty("column", &fk.column);
+            if let Some(scope) = &fk.scope {
+                nonempty("scope", scope);
+            }
+        }
+        if let Some(sql) = &annotations.sqlite_default
+            && let Err(error) = validate_sqlite_default(sql)
+        {
+            errors.push(error);
+        }
 
         if annotations.readonly
             && (annotations.flatten
@@ -950,6 +1008,26 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Annotations> {
     }
     let mut seen_relations = Vec::new();
     for relation in &relations {
+        if !is_snake_case_name(&relation.name) {
+            errors.push(syn::Error::new(
+                relation.span,
+                format!(
+                    "invalid `relation` `name` `{}`; expected lowercase ASCII snake_case",
+                    relation.name
+                ),
+            ));
+        }
+        if let RelationKeys::Explicit {
+            local_key,
+            target_key,
+        } = &relation.keys
+            && (local_key.is_empty() || local_key.len() != target_key.len())
+        {
+            errors.push(syn::Error::new(
+                relation.span,
+                "`relation` `local_key` and `target_key` must have the same number of columns",
+            ));
+        }
         if seen_relations.contains(&relation.name) {
             errors.push(syn::Error::new(
                 relation.span,
@@ -1163,50 +1241,76 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
     })
 }
 
-fn shape(
+pub fn add_permission(query_permissions: &mut Vec<String>, item: &LitStr) -> syn::Result<()> {
+    let perm = item.value();
+    let valid = !perm.chars().any(char::is_whitespace)
+        && perm == perm.to_lowercase()
+        && match perm.split_once(':') {
+            Some((scope, action)) => {
+                !scope.is_empty() && !action.is_empty() && !action.contains(':')
+            }
+            None => false,
+        };
+    if !valid {
+        return Err(syn::Error::new(
+            item.span(),
+            format!(
+                "invalid `query_permission` `{perm}`; expected lowercase `scope:action` with no \
+                 whitespace"
+            ),
+        ));
+    }
+    if query_permissions.contains(&perm) {
+        return Err(syn::Error::new(
+            item.span(),
+            format!("duplicate `query_permission` `{perm}`"),
+        ));
+    }
+    query_permissions.push(perm);
+    Ok(())
+}
+
+fn model_attributes(
+    model: &mut ModelInput,
     engine: Option<&str>,
     attrs: &[Attribute],
     span: proc_macro2::Span,
-    triggers: &mut Vec<TriggerInput>,
-    sqlite_triggers: &mut Vec<SqliteTriggerInput>,
-    unique_keys: &mut Vec<Vec<String>>,
-    indexes: &mut Vec<IndexInput>,
-    tiebreaker: &mut Option<Vec<String>>,
-    query_permissions: &mut Vec<String>,
-    relations: &mut Vec<RelationAnnotation>,
     errors: &mut Vec<syn::Error>,
-) -> Option<Shape> {
-    let mut shape = None;
-
+) {
+    let ModelInput {
+        shape,
+        triggers,
+        sqlite_triggers,
+        unique_keys,
+        indexes,
+        tiebreaker,
+        query_permissions,
+        relations,
+        ..
+    } = model;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("db")) {
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("table") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().trim().is_empty() {
-                    return Err(meta.error("`table` must not be empty"));
-                }
                 if shape.is_some() {
-                    return Err(meta.error(shape_conflict(&shape, "table")));
+                    return Err(meta.error(shape_conflict(shape, "table")));
                 }
-                shape = Some(Shape::Table(value.value()));
+                *shape = Some(Shape::Table(value.value()));
             } else if meta.path.is_ident("subquery") {
                 let sql = parse_dialect_sql(&meta, engine, "subquery")?;
-                if sql.iter().any(|q| q.trim_end().ends_with(';')) {
-                    return Err(meta.error("`subquery` must not end with a semicolon"));
-                }
                 if shape.is_some() {
-                    return Err(meta.error(shape_conflict(&shape, "subquery")));
+                    return Err(meta.error(shape_conflict(shape, "subquery")));
                 }
-                shape = Some(Shape::SubQuery(sql));
+                *shape = Some(Shape::SubQuery(sql));
             } else if meta.path.is_ident("fragment") {
                 if shape.is_some() {
-                    return Err(meta.error(shape_conflict(&shape, "fragment")));
+                    return Err(meta.error(shape_conflict(shape, "fragment")));
                 }
-                shape = Some(Shape::Fragment);
+                *shape = Some(Shape::Fragment);
             } else if meta.path.is_ident("pg_trigger") {
-                triggers.push(parse_trigger(meta)?);
+                triggers.push(TriggerSpec::parse(meta, false)?.postgres()?);
             } else if meta.path.is_ident("sqlite_trigger") {
-                sqlite_triggers.push(parse_sqlite_trigger(meta)?);
+                sqlite_triggers.push(TriggerSpec::parse(meta, true)?.sqlite()?);
             } else if meta.path.is_ident("unique") {
                 let mut columns = None;
                 meta.parse_nested_meta(|option| {
@@ -1245,31 +1349,7 @@ fn shape(
                     return Err(meta.error("`query_permission` requires at least one permission"));
                 }
                 for item in items {
-                    let perm = item.value();
-                    let valid = !perm.chars().any(char::is_whitespace)
-                        && perm == perm.to_lowercase()
-                        && match perm.split_once(':') {
-                            Some((scope, action)) => {
-                                !scope.is_empty() && !action.is_empty() && !action.contains(':')
-                            }
-                            None => false,
-                        };
-                    if !valid {
-                        return Err(syn::Error::new(
-                            item.span(),
-                            format!(
-                                "invalid `query_permission` `{perm}`; expected lowercase \
-                                 `scope:action` with no whitespace"
-                            ),
-                        ));
-                    }
-                    if query_permissions.contains(&perm) {
-                        return Err(syn::Error::new(
-                            item.span(),
-                            format!("duplicate `query_permission` `{perm}`"),
-                        ));
-                    }
-                    query_permissions.push(perm);
+                    add_permission(query_permissions, &item)?;
                 }
             } else if meta.path.is_ident("relation") {
                 relations.push(parse_relation(meta)?);
@@ -1289,14 +1369,30 @@ fn shape(
         }
     }
 
+    if let Some(Shape::Table(name)) = shape
+        && name.trim().is_empty()
+    {
+        errors.push(syn::Error::new(span, "`table` must not be empty"));
+    }
+    if let Some(Shape::SubQuery(sql)) = shape {
+        if (engine != Some("Sqlite") && sql[0].trim().is_empty())
+            || (engine != Some("Postgres") && sql[1].trim().is_empty())
+        {
+            errors.push(syn::Error::new(span, "`subquery` must not be empty"));
+        }
+        if sql.iter().any(|q| q.trim_end().ends_with(';')) {
+            errors.push(syn::Error::new(
+                span,
+                "`subquery` must not end with a semicolon",
+            ));
+        }
+    }
     if shape.is_none() {
         errors.push(syn::Error::new(
             span,
             "missing `#[db(table = \"...\")]`, `#[db(subquery(...))]` or `#[db(fragment)]`",
         ));
     }
-
-    shape
 }
 
 /// The error for a repeated or a conflicting shape annotation.
@@ -1309,30 +1405,52 @@ fn shape_conflict(shape: &Option<Shape>, attribute: &str) -> String {
     }
 }
 
+impl FieldAnnotations {
+    pub fn add_operator(&mut self, operator: &syn::Path) -> syn::Result<()> {
+        let Some((_, filter)) = FILTER_OPERATORS
+            .iter()
+            .find(|(name, _)| operator.is_ident(name))
+        else {
+            return Err(syn::Error::new_spanned(
+                operator,
+                "unknown query operator; expected `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, \
+                 `ilike`, `not_like`, `not_ilike`, `starts_with`, `ends_with`, `not_starts_with`, \
+                 `not_ends_with`, `any`, `not_any`, `contains`, `not_contains`, `overlaps`, \
+                 `not_overlaps`, `contains_all`, `not_contains_all`, `is_null`, `is_not_null`, \
+                 `between` or `not_between`",
+            ));
+        };
+
+        if self.query_ops.contains(filter) {
+            return Err(syn::Error::new_spanned(
+                operator,
+                "duplicate query operator",
+            ));
+        }
+
+        self.query_ops.push(*filter);
+
+        Ok(())
+    }
+}
+
 fn field_annotations(
     field: &Field,
     engine: Option<&str>,
+    annotations: &mut FieldAnnotations,
     errors: &mut Vec<syn::Error>,
-) -> FieldAnnotations {
-    let mut annotations = FieldAnnotations::default();
-
+) {
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
         let mut seen = 0;
 
         let result = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("pgtype") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().trim().is_empty() {
-                    return Err(meta.error("`pgtype` must not be empty"));
-                }
                 if annotations.pg_type.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `pgtype`"));
                 }
             } else if meta.path.is_ident("sqlite_type") {
                 let value: LitStr = meta.value()?.parse()?;
-                if value.value().trim().is_empty() {
-                    return Err(meta.error("`sqlite_type` must not be empty"));
-                }
                 if annotations.sqlite_type.replace(value.value()).is_some() {
                     return Err(meta.error("duplicate `sqlite_type`"));
                 }
@@ -1370,9 +1488,6 @@ fn field_annotations(
                 let input = meta.value()?;
                 if input.peek(LitStr) {
                     let value: LitStr = input.parse()?;
-                    if value.value().trim().is_empty() {
-                        return Err(meta.error("`pgdefault` must not be empty"));
-                    }
 
                     annotations.pg_default = Some(FieldDefault::Declared(value.value()));
                 } else {
@@ -1390,26 +1505,7 @@ fn field_annotations(
                 }
             } else if meta.path.is_ident("query_ops") {
                 meta.parse_nested_meta(|operator| {
-                    let Some((_, filter)) = FILTER_OPERATORS
-                        .iter()
-                        .find(|(name, _)| operator.path.is_ident(name))
-                    else {
-                        return Err(operator.error(
-                            "unknown query operator; expected `eq`, `neq`, `gt`, `gte`, `lt`, \
-                             `lte`, `like`, `ilike`, `not_like`, `not_ilike`, `starts_with`, \
-                             `ends_with`, `not_starts_with`, `not_ends_with`, `any`, `not_any`, \
-                             `contains`, `not_contains`, `overlaps`, `not_overlaps`, \
-                             `contains_all`, `not_contains_all`, `is_null`, `is_not_null`, \
-                             `between` or `not_between`",
-                        ));
-                    };
-
-                    if annotations.query_ops.contains(filter) {
-                        return Err(operator.error("duplicate query operator"));
-                    }
-
-                    annotations.query_ops.push(*filter);
-
+                    annotations.add_operator(&operator.path)?;
                     Ok(())
                 })?;
             } else if meta.path.is_ident("flatten") {
@@ -1472,25 +1568,16 @@ fn field_annotations(
                 meta.parse_nested_meta(|option| {
                     if option.path.is_ident("table") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().trim().is_empty() {
-                            return Err(option.error("`table` must not be empty"));
-                        }
                         if table.replace(value.value()).is_some() {
                             return Err(option.error("duplicate `table`"));
                         }
                     } else if option.path.is_ident("column") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().trim().is_empty() {
-                            return Err(option.error("`column` must not be empty"));
-                        }
                         if column.replace(value.value()).is_some() {
                             return Err(option.error("duplicate `column`"));
                         }
                     } else if option.path.is_ident("scope") {
                         let value: LitStr = option.value()?.parse()?;
-                        if value.value().trim().is_empty() {
-                            return Err(option.error("`scope` must not be empty"));
-                        }
                         if scope.replace(value.value()).is_some() {
                             return Err(option.error("duplicate `scope`"));
                         }
@@ -1540,7 +1627,9 @@ fn field_annotations(
                 }
                 annotations.readonly = true;
             } else if meta.path.is_ident("pg_trigger") {
-                annotations.triggers.push(parse_trigger(meta)?);
+                annotations
+                    .triggers
+                    .push(TriggerSpec::parse(meta, false)?.postgres()?);
             } else {
                 let Some((_, role)) = ROLES.iter().find(|(name, _)| meta.path.is_ident(name))
                 else {
@@ -1568,19 +1657,25 @@ fn field_annotations(
             Err(error) => errors.push(error),
         }
     }
-
-    annotations
 }
 
 fn parse_sqlite_default(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<syn::Expr> {
     let sql: syn::Expr = meta.value()?.parse()?;
-    match &sql {
-        syn::Expr::Path(_) => Ok(sql),
+    validate_sqlite_default(&sql)?;
+    Ok(sql)
+}
+
+fn validate_sqlite_default(sql: &syn::Expr) -> syn::Result<()> {
+    match sql {
+        syn::Expr::Path(_) => Ok(()),
         syn::Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(s),
             ..
-        }) if !s.value().trim().is_empty() => Ok(sql),
-        _ => Err(meta.error("expected a SQLite default string or constant")),
+        }) if !s.value().trim().is_empty() => Ok(()),
+        _ => Err(syn::Error::new_spanned(
+            sql,
+            "expected a SQLite default string or constant",
+        )),
     }
 }
 
@@ -1641,345 +1736,189 @@ fn parse_dialect_sql(
     }
 }
 
-fn parse_sqlite_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<SqliteTriggerInput> {
-    let mut name = None;
-    let mut table = None;
-    let mut timing = None;
-    let mut events = None;
-    let mut update_of = Vec::new();
-    let mut condition = None;
-    let mut body = None;
-
-    meta.parse_nested_meta(|option| {
-        if option.path.is_ident("name") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`name` must not be empty"));
-            }
-            if name.replace(value).is_some() {
-                return Err(option.error("duplicate `name`"));
-            }
-        } else if option.path.is_ident("on") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`on` must not be empty"));
-            }
-            if table.replace(value).is_some() {
-                return Err(option.error("duplicate `on`"));
-            }
-        } else if option.path.is_ident("timing") {
-            let value: Ident = option.value()?.parse()?;
-            let value = match value.to_string().as_str() {
-                "before" => TriggerTiming::Before,
-                "after" => TriggerTiming::After,
-                _ => {
-                    return Err(syn::Error::new(
-                        value.span(),
-                        "expected `before` or `after` after `timing =`",
-                    ));
-                }
-            };
-            if timing.replace(value).is_some() {
-                return Err(option.error("duplicate `timing`"));
-            }
-        } else if option.path.is_ident("events") {
-            if events.is_some() {
-                return Err(option.error("duplicate `events`"));
-            }
-            let mut list = Vec::new();
-            option.parse_nested_meta(|event| {
-                let parsed = match event
-                    .path
-                    .get_ident()
-                    .map(|ident| ident.to_string())
-                    .as_deref()
-                {
-                    Some("insert") => TriggerEvent::Insert,
-                    Some("update") => TriggerEvent::Update,
-                    Some("delete") => TriggerEvent::Delete,
-                    _ => {
-                        return Err(event.error(
-                            "unknown sqlite trigger event; expected `insert`, `update` or `delete`",
-                        ));
-                    }
-                };
-                if list.contains(&parsed) {
-                    return Err(event.error("duplicate trigger event"));
-                }
-                list.push(parsed);
-                Ok(())
-            })?;
-            events = Some(list);
-        } else if option.path.is_ident("update_of") {
-            update_of = parse_key_list(option.value()?)?;
-        } else if option.path.is_ident("condition") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`condition` must not be empty"));
-            }
-            if condition.replace(value).is_some() {
-                return Err(option.error("duplicate `condition`"));
-            }
-        } else if option.path.is_ident("body") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = dedent_body(&value.value());
-            if value.is_empty() {
-                return Err(option.error("`body` must not be empty"));
-            }
-            if body.replace(value).is_some() {
-                return Err(option.error("duplicate `body`"));
-            }
-        } else {
-            return Err(option.error(
-                "unknown `sqlite_trigger` option; expected `name`, `on`, `timing`, `events`, \
-                 `update_of`, `condition` or `body`",
-            ));
-        }
-        Ok(())
-    })?;
-
-    let Some(name) = name else {
-        return Err(meta.error("`sqlite_trigger` requires `name = \"...\"`"));
-    };
-    let Some(timing) = timing else {
-        return Err(meta.error("`sqlite_trigger` requires `timing = before` or `timing = after`"));
-    };
-    let Some(mut events) = events else {
-        return Err(meta.error("`sqlite_trigger` requires `events(...)`"));
-    };
-    events.sort();
-    let Some(body) = body else {
-        return Err(meta.error("`sqlite_trigger` requires `body = \"...\"`"));
-    };
-
-    Ok(SqliteTriggerInput {
-        name,
-        table,
-        timing,
-        events,
-        update_of,
-        condition,
-        body,
-    })
+#[derive(Default)]
+pub struct TriggerSpec {
+    pub name: Option<LitStr>,
+    pub table: Option<LitStr>,
+    pub timing: Option<Ident>,
+    pub events: Option<Vec<Ident>>,
+    pub level: Option<Ident>,
+    pub update_of: Option<Vec<String>>,
+    pub condition: Option<LitStr>,
+    pub function: Option<LitStr>,
+    pub language: Option<LitStr>,
+    pub body: Option<LitStr>,
 }
 
-fn parse_trigger(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<TriggerInput> {
-    let span = meta.path.span();
-
-    if meta.input.peek(syn::Token![=]) {
-        let value: LitStr = meta.value()?.parse()?;
-        let name = value.value();
-        if name.is_empty() {
-            return Err(meta.error("`pg_trigger` must not be empty"));
+impl TriggerSpec {
+    fn parse(meta: syn::meta::ParseNestedMeta<'_>, sqlite: bool) -> syn::Result<Self> {
+        let mut spec = Self::default();
+        if !sqlite && meta.input.peek(syn::Token![=]) {
+            spec.name = Some(meta.value()?.parse()?);
+            return Ok(spec);
         }
-
-        return Ok(TriggerInput {
-            name,
-            table: None,
-            definition: None,
-            span,
-        });
+        meta.parse_nested_meta(|option| {
+            let key = option.path.require_ident()?.to_string();
+            let duplicate = match key.as_str() {
+                "name" => spec.name.replace(option.value()?.parse()?).is_some(),
+                "on" => spec.table.replace(option.value()?.parse()?).is_some(),
+                "timing" => spec.timing.replace(option.value()?.parse()?).is_some(),
+                "events" => {
+                    let mut events = Vec::new();
+                    option.parse_nested_meta(|event| {
+                        events.push(event.path.require_ident()?.clone());
+                        Ok(())
+                    })?;
+                    spec.events.replace(events).is_some()
+                }
+                "condition" => spec.condition.replace(option.value()?.parse()?).is_some(),
+                "body" => spec.body.replace(option.value()?.parse()?).is_some(),
+                "update_of" if sqlite => spec
+                    .update_of
+                    .replace(parse_key_list(option.value()?)?)
+                    .is_some(),
+                "level" if !sqlite => spec.level.replace(option.value()?.parse()?).is_some(),
+                "function" if !sqlite => spec.function.replace(option.value()?.parse()?).is_some(),
+                "language" if !sqlite => spec.language.replace(option.value()?.parse()?).is_some(),
+                _ => return Err(option.error(format!("unknown trigger option `{key}`"))),
+            };
+            if duplicate {
+                return Err(option.error(format!("duplicate `{key}`")));
+            }
+            Ok(())
+        })?;
+        Ok(spec)
     }
 
-    let mut name = None;
-    let mut table = None;
-    let mut timing = None;
-    let mut events = None;
-    let mut level = None;
-    let mut condition = None;
-    let mut function = None;
-    let mut language = None;
-    let mut body = None;
-
-    meta.parse_nested_meta(|option| {
-        if option.path.is_ident("name") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`name` must not be empty"));
+    fn validate(&self, sqlite: bool) -> syn::Result<(TriggerTiming, Vec<TriggerEvent>, String)> {
+        let span = self.name.span();
+        let timing = match &self.timing {
+            Some(t) if t == "before" => TriggerTiming::Before,
+            Some(t) if t == "after" => TriggerTiming::After,
+            _ => {
+                return Err(syn::Error::new(
+                    span,
+                    "trigger requires `timing = before` or `timing = after`",
+                ));
             }
-            if name.replace(value).is_some() {
-                return Err(option.error("duplicate `name`"));
-            }
-        } else if option.path.is_ident("on") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`on` must not be empty"));
-            }
-            if table.replace(value).is_some() {
-                return Err(option.error("duplicate `on`"));
-            }
-        } else if option.path.is_ident("timing") {
-            let value: Ident = option.value()?.parse()?;
-            let value = match value.to_string().as_str() {
-                "before" => TriggerTiming::Before,
-                "after" => TriggerTiming::After,
-                _ => {
-                    return Err(syn::Error::new(
-                        value.span(),
-                        "expected `before` or `after` after `timing =`",
-                    ));
-                }
+        };
+        let mut events = Vec::new();
+        for event in self.events.iter().flatten() {
+            let parsed = match event.to_string().as_str() {
+                "insert" => TriggerEvent::Insert,
+                "update" => TriggerEvent::Update,
+                "delete" => TriggerEvent::Delete,
+                "truncate" if !sqlite => TriggerEvent::Truncate,
+                _ => return Err(syn::Error::new(event.span(), "unknown trigger event")),
             };
-            if timing.replace(value).is_some() {
-                return Err(option.error("duplicate `timing`"));
+            if events.contains(&parsed) {
+                return Err(syn::Error::new(event.span(), "duplicate trigger event"));
             }
-        } else if option.path.is_ident("events") {
-            if events.is_some() {
-                return Err(option.error("duplicate `events`"));
-            }
-            let mut list = Vec::new();
-            option.parse_nested_meta(|event| {
-                let parsed = match event
-                    .path
-                    .get_ident()
-                    .map(|ident| ident.to_string())
-                    .as_deref()
-                {
-                    Some("insert") => TriggerEvent::Insert,
-                    Some("update") => TriggerEvent::Update,
-                    Some("delete") => TriggerEvent::Delete,
-                    Some("truncate") => TriggerEvent::Truncate,
-                    _ => {
-                        return Err(event.error(
-                            "unknown trigger event; expected `insert`, `update`, `delete` or \
-                             `truncate`",
-                        ));
-                    }
-                };
-                if list.contains(&parsed) {
-                    return Err(event.error("duplicate trigger event"));
-                }
-                list.push(parsed);
-                Ok(())
-            })?;
-            events = Some(list);
-        } else if option.path.is_ident("level") {
-            let value: Ident = option.value()?.parse()?;
-            let value = match value.to_string().as_str() {
-                "row" => TriggerLevel::Row,
-                "statement" => TriggerLevel::Statement,
-                _ => {
+            events.push(parsed);
+        }
+        if events.is_empty() {
+            return Err(syn::Error::new(span, "trigger requires `events(...)`"));
+        }
+        events.sort();
+        let body = self
+            .body
+            .as_ref()
+            .map(|value| dedent_body(&value.value()))
+            .unwrap_or_default();
+        if body.is_empty() {
+            return Err(syn::Error::new(span, "trigger requires a nonempty `body`"));
+        }
+        Ok((timing, events, body))
+    }
+
+    pub fn sqlite(self) -> syn::Result<SqliteTriggerInput> {
+        let (timing, events, body) = self.validate(true)?;
+        Ok(SqliteTriggerInput {
+            name: trigger_string(self.name, "name")?.ok_or_else(|| {
+                syn::Error::new(proc_macro2::Span::call_site(), "missing trigger name")
+            })?,
+            table: trigger_string(self.table, "on")?,
+            timing,
+            events,
+            body,
+            condition: trigger_string(self.condition, "condition")?,
+            update_of: self.update_of.unwrap_or_default(),
+        })
+    }
+
+    pub fn postgres(self) -> syn::Result<TriggerInput> {
+        let span = self.name.span();
+        let definition = if self.body.is_some() {
+            let (timing, events, body) = self.validate(false)?;
+            let level = match &self.level {
+                None => TriggerLevel::Row,
+                Some(t) if t == "row" => TriggerLevel::Row,
+                Some(t) if t == "statement" => TriggerLevel::Statement,
+                Some(t) => {
                     return Err(syn::Error::new(
-                        value.span(),
+                        t.span(),
                         "expected `row` or `statement` after `level =`",
                     ));
                 }
             };
-            if level.replace(value).is_some() {
-                return Err(option.error("duplicate `level`"));
+            if level == TriggerLevel::Statement && self.condition.is_some() {
+                return Err(syn::Error::new(
+                    span,
+                    "`condition` is only legal on a row-level trigger",
+                ));
             }
-        } else if option.path.is_ident("condition") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`condition` must not be empty"));
+            if events.contains(&TriggerEvent::Truncate) && level == TriggerLevel::Row {
+                return Err(syn::Error::new(
+                    span,
+                    "`truncate` requires `level = statement`",
+                ));
             }
-            if condition.replace(value).is_some() {
-                return Err(option.error("duplicate `condition`"));
-            }
-        } else if option.path.is_ident("function") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`function` must not be empty"));
-            }
-            if function.replace(value).is_some() {
-                return Err(option.error("duplicate `function`"));
-            }
-        } else if option.path.is_ident("language") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = value.value();
-            if value.is_empty() {
-                return Err(option.error("`language` must not be empty"));
-            }
-            if language.replace(value).is_some() {
-                return Err(option.error("duplicate `language`"));
-            }
-        } else if option.path.is_ident("body") {
-            let value: LitStr = option.value()?.parse()?;
-            let value = dedent_body(&value.value());
-            if value.is_empty() {
-                return Err(option.error("`body` must not be empty"));
-            }
-            if body.replace(value).is_some() {
-                return Err(option.error("duplicate `body`"));
-            }
-        } else {
-            return Err(option.error(
-                "unknown `pg_trigger` option; expected `name`, `on`, `timing`, `events`, `level`, \
-                 `condition`, `function`, `language` or `body`",
-            ));
-        }
-
-        Ok(())
-    })?;
-
-    let Some(name) = name else {
-        return Err(meta.error("`pg_trigger` requires `name = \"...\"`"));
-    };
-
-    let definition = match body {
-        Some(body) => {
-            let Some(timing) = timing else {
-                return Err(
-                    meta.error("`pg_trigger` requires `timing = before` or `timing = after`")
-                );
-            };
-            let Some(mut events) = events else {
-                return Err(meta.error("`pg_trigger` requires `events(...)`"));
-            };
-            events.sort();
-            let level = level.unwrap_or(TriggerLevel::Row);
-            if level == TriggerLevel::Statement && condition.is_some() {
-                return Err(meta.error("`condition` is only legal on a row-level trigger"));
-            }
-            if events.contains(&TriggerEvent::Truncate) {
-                if level == TriggerLevel::Row {
-                    return Err(meta.error("`truncate` requires `level = statement`"));
-                }
-                if condition.is_some() {
-                    return Err(meta.error("`truncate` cannot have a `condition`"));
-                }
-            }
-
             Some(TriggerDefinitionInput {
                 timing,
                 events,
                 level,
-                condition,
-                function,
-                language: language.unwrap_or_else(|| "plpgsql".to_owned()),
                 body,
+                condition: trigger_string(self.condition, "condition")?,
+                function: trigger_string(self.function, "function")?,
+                language: trigger_string(self.language, "language")?
+                    .unwrap_or_else(|| "plpgsql".to_owned()),
             })
-        }
-        None => {
-            if timing.is_some()
-                || events.is_some()
-                || level.is_some()
-                || condition.is_some()
-                || function.is_some()
-                || language.is_some()
+        } else {
+            if self.timing.is_some()
+                || self.events.is_some()
+                || self.level.is_some()
+                || self.condition.is_some()
+                || self.function.is_some()
+                || self.language.is_some()
             {
-                return Err(meta.error(
+                return Err(syn::Error::new(
+                    span,
                     "a `pg_trigger` without `body` is a reference; it accepts only `name` and `on`",
                 ));
             }
-
             None
-        }
-    };
+        };
+        Ok(TriggerInput {
+            name: trigger_string(self.name, "name")?
+                .ok_or_else(|| syn::Error::new(span, "missing trigger name"))?,
+            table: trigger_string(self.table, "on")?,
+            definition,
+            span,
+        })
+    }
+}
 
-    Ok(TriggerInput {
-        name,
-        table,
-        definition,
-        span,
-    })
+fn trigger_string(value: Option<LitStr>, key: &str) -> syn::Result<Option<String>> {
+    if let Some(value) = value {
+        if value.value().is_empty() {
+            return Err(syn::Error::new(
+                value.span(),
+                format!("`{key}` must not be empty"),
+            ));
+        }
+        return Ok(Some(value.value()));
+    }
+    Ok(None)
 }
 
 fn resolve_triggers(
@@ -2050,7 +1989,7 @@ fn resolve_triggers(
     field_refs
 }
 
-fn parse_foreign_key_action(value: &Ident) -> syn::Result<ForeignKeyAction> {
+pub fn parse_foreign_key_action(value: &Ident) -> syn::Result<ForeignKeyAction> {
     match value.to_string().as_str() {
         "no_action" => Ok(ForeignKeyAction::NoAction),
         "restrict" => Ok(ForeignKeyAction::Restrict),
@@ -2116,6 +2055,9 @@ fn resolve_indexes(
             columns: index_columns,
             span,
         } = input;
+        if name.as_deref() == Some("") {
+            errors.push(syn::Error::new(span, "`name` must not be empty"));
+        }
         let mut seen = Vec::new();
         for column in &index_columns {
             if !is_scalar_column(columns, column) {
@@ -2220,7 +2162,7 @@ fn is(ty: &Type, name: &str) -> bool {
 }
 
 /// A field or column name without a raw-identifier prefix.
-fn plain_name(name: &Ident) -> String {
+pub fn plain_name(name: &Ident) -> String {
     name.to_string().trim_start_matches("r#").to_owned()
 }
 
@@ -2250,12 +2192,6 @@ fn parse_relation(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<RelationA
             }
             let value: LitStr = option.value()?.parse()?;
             let s = value.value();
-            if !is_snake_case_name(&s) {
-                return Err(syn::Error::new(
-                    value.span(),
-                    format!("invalid `relation` `name` `{s}`; expected lowercase ASCII snake_case"),
-                ));
-            }
             name = Some(s);
         } else if option.path.is_ident("target") {
             if target.is_some() {
@@ -2324,17 +2260,10 @@ fn parse_relation(meta: syn::meta::ParseNestedMeta<'_>) -> syn::Result<RelationA
             );
         }
         (Some(path), None, None) => RelationKeys::Inverse(path),
-        (None, Some(local), Some(target_cols)) => {
-            if local.len() != target_cols.len() {
-                return Err(meta.error(
-                    "`relation` `local_key` and `target_key` must have the same number of columns",
-                ));
-            }
-            RelationKeys::Explicit {
-                local_key: local,
-                target_key: target_cols,
-            }
-        }
+        (None, Some(local), Some(target_cols)) => RelationKeys::Explicit {
+            local_key: local,
+            target_key: target_cols,
+        },
         (None, Some(_), None) | (None, None, Some(_)) => {
             return Err(meta.error("`relation` requires both `local_key` and `target_key`"));
         }

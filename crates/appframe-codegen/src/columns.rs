@@ -202,7 +202,7 @@ pub(crate) fn expand(
                     json_scalar_decoders.push(quote! {
                         Self::#variant => ::appframe::db::query::decode_json_scalar::<#ty>(
                             ::appframe::db::Column::name(self),
-                            value,
+                            _value,
                         )
                     });
                 }
@@ -211,8 +211,8 @@ pub(crate) fn expand(
                     json_list_decoders.push(quote! {
                         Self::#variant => ::appframe::db::query::decode_json_list::<#list_elem>(
                             ::appframe::db::Column::name(self),
-                            operator,
-                            value,
+                            _operator,
+                            _value,
                         )
                     });
                 }
@@ -220,7 +220,7 @@ pub(crate) fn expand(
                     json_elem_decoders.push(quote! {
                         Self::#variant => ::appframe::db::query::decode_json_scalar::<#elem>(
                             ::appframe::db::Column::name(self),
-                            value,
+                            _value,
                         )
                     });
                 }
@@ -266,13 +266,13 @@ pub(crate) fn expand(
                     quote!(Self::#variant(inner) => ::appframe::db::Column::elem_schema(inner)),
                 );
                 json_scalar_decoders.push(quote! {
-                    Self::#variant(inner) => ::appframe::db::Column::decode_json_scalar(inner, value)
+                    Self::#variant(inner) => ::appframe::db::Column::decode_json_scalar(inner, _value)
                 });
                 json_list_decoders.push(quote! {
-                    Self::#variant(inner) => ::appframe::db::Column::decode_json_list(inner, operator, value)
+                    Self::#variant(inner) => ::appframe::db::Column::decode_json_list(inner, _operator, _value)
                 });
                 json_elem_decoders.push(quote! {
-                    Self::#variant(inner) => ::appframe::db::Column::decode_json_elem(inner, value)
+                    Self::#variant(inner) => ::appframe::db::Column::decode_json_elem(inner, _value)
                 });
                 flattened.push((variant, ty));
             }
@@ -501,7 +501,7 @@ pub(crate) fn expand(
 
             fn decode_json_scalar(
                 self,
-                value: &::appframe::db::serde_json::Value,
+                _value: &::appframe::db::serde_json::Value,
             ) -> ::core::result::Result<
                 ::std::sync::Arc<dyn ::appframe::db::Bind>,
                 ::appframe::db::query::Error,
@@ -517,8 +517,8 @@ pub(crate) fn expand(
 
             fn decode_json_list(
                 self,
-                operator: ::appframe::schema::FilterOperator,
-                value: &::appframe::db::serde_json::Value,
+                _operator: ::appframe::schema::FilterOperator,
+                _value: &::appframe::db::serde_json::Value,
             ) -> ::core::result::Result<
                 (::std::sync::Arc<dyn ::appframe::db::BindList>, usize),
                 ::appframe::db::query::Error,
@@ -534,7 +534,7 @@ pub(crate) fn expand(
 
             fn decode_json_elem(
                 self,
-                value: &::appframe::db::serde_json::Value,
+                _value: &::appframe::db::serde_json::Value,
             ) -> ::core::result::Result<
                 ::std::sync::Arc<dyn ::appframe::db::Bind>,
                 ::appframe::db::query::Error,
