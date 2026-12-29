@@ -50,6 +50,7 @@ pub fn expand(
     let mut batch_cell_arms = Vec::new();
     let mut assertions = Vec::new();
     let mut schema_pushes = Vec::new();
+    let mut validate_stmts = Vec::new();
     let mut to_insert_fields = Vec::new();
     let mut from_model_fields = Vec::new();
 
@@ -62,8 +63,10 @@ pub fn expand(
                 let nested = insert_type(ty);
                 definitions.push(quote! {
                     #[serde(flatten)]
-                    #[garde(dive)]
                     pub #field: #nested
+                });
+                validate_stmts.push(quote! {
+                    ::appframe::validation::Validate::validate_into(&self.#field, ctx);
                 });
                 initializers.push(quote!(#field));
                 parameters.push(quote!(#field: #nested));
@@ -164,7 +167,18 @@ pub fn expand(
                     from_model_fields.push(quote!(#field: value.#field));
                 }
                 let inner = non_optional(ty);
-                let garde = garde(inner, role);
+                if !role {
+                    validate_stmts.push(quote! {
+                        ctx.with_field(#column, |ctx| {
+                            #[allow(unused_imports)]
+                            use ::appframe::validation::FallbackValidate as _;
+                            #[allow(unused_imports)]
+                            use ::appframe::validation::HasValidate as _;
+                            (&&::appframe::validation::ValidateProbe(&self.#field))
+                                .probe_validate(ctx);
+                        });
+                    });
+                }
                 let setter = format_ident!("set_{text}");
                 let doc = format!("Sets `{text}` on this insert.");
 
@@ -188,7 +202,6 @@ pub fn expand(
                             default,
                             skip_serializing_if = "::core::option::Option::is_none"
                         )]
-                        #garde
                         #[serde(rename = #column)]
                         pub #field: ::core::option::Option<#inner>
                     });
@@ -249,7 +262,6 @@ pub fn expand(
                     }
                 } else {
                     definitions.push(quote! {
-                        #garde
                         #[serde(rename = #column)]
                         pub #field: #ty
                     });
@@ -366,9 +378,17 @@ pub fn expand(
 
     Ok(quote! {
         #[doc = #doc]
-        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
+        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
         #visibility struct #insert #generics {
             #(#definitions),*
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::appframe::validation::Validate for #insert #type_generics #where_clause {
+            #[allow(unused_variables)]
+            fn validate_into(&self, ctx: &mut ::appframe::validation::ValidationContext<'_>) {
+                #(#validate_stmts)*
+            }
         }
 
         #schema_impl
@@ -481,45 +501,6 @@ fn non_optional(ty: &Type) -> &Type {
         Some(syn::GenericArgument::Type(inner)) => inner,
         _ => ty,
     }
-}
-
-/// Whether a payload type can carry rules: a local type with `garde::Validate`, skipping role fields.
-fn garde(ty: &Type, role: bool) -> TokenStream {
-    if role || !carries_rules(ty) {
-        quote!(#[garde(skip)])
-    } else {
-        quote!(#[garde(dive)])
-    }
-}
-
-/// Whether a payload type is likely to implement `garde::Validate`.
-fn carries_rules(ty: &Type) -> bool {
-    let Type::Path(path) = ty else {
-        return true;
-    };
-    let Some(segment) = path.path.segments.last() else {
-        return true;
-    };
-
-    !matches!(
-        segment.ident.to_string().as_str(),
-        "String"
-            | "bool"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "isize"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "Uuid"
-            | "DateTime"
-    )
 }
 
 #[cfg(test)]

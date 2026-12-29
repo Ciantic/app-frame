@@ -1,9 +1,9 @@
 use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::Patch;
+use appframe::validation::Validate;
 use chrono::DateTime;
 use chrono::Utc;
-use garde::Validate;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -30,13 +30,12 @@ pub struct WidgetId(pub Uuid);
     serde::Serialize,
     serde::Deserialize,
     sqlx::Type,
-    garde::Validate,
+    Validate,
     appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]
-#[garde(transparent)]
-pub struct Label(#[garde(length(min = 3))] pub String);
+pub struct Label(#[validate(length(min = 3))] pub String);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
 #[db(table = "widget")]

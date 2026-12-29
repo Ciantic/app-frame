@@ -1,5 +1,5 @@
 use appframe::db::Patch;
-use garde::Validate;
+use appframe::validation::Validate;
 use invoice_service::db::models::customer::CustomerId;
 use invoice_service::db::models::customer::CustomerPatch;
 use invoice_service::db::models::invoice::InvoicePatch;

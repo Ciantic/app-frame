@@ -9,7 +9,6 @@ appframe-build = { path = "../../crates/appframe-build" }
 [dependencies]
 appframe = { path = "../../crates/appframe" }
 chrono.workspace = true
-garde.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

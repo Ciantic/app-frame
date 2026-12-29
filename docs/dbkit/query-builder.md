@@ -1513,7 +1513,7 @@ thing that decides how a Rust value binds.
 Two consequences worth stating:
 
 - JSON has no newtypes, so a filter on an `Email` column accepts any string and
-  bypasses the newtype's `garde` rules. Filtering on an invalid value matches
+  bypasses the newtype's validation rules. Filtering on an invalid value matches
   nothing, which is harmless; validation of written values belongs to the patch
   path, not here.
 - Binding is native and cast-free, as the SQL above shows. `numeric` is
@@ -2045,4 +2045,4 @@ Built in steps that each compiled and passed their tests on their own.
 - Should `DbQuery` also generate the projection, so `OrderSelect::columns()` is
   what `select` takes? It would keep the two sides in step, at the cost of
   coupling them.
-- Applying `garde` rules to filter values: the newtype is bypassed by JSON.
+- Applying validation rules to filter values: the newtype is bypassed by JSON.

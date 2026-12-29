@@ -4,25 +4,13 @@ use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    garde::Validate,
-    DbType,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
 #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
 #[sqlx(transparent)]
-pub struct TenantId(#[garde(skip)] pub Uuid);
+pub struct TenantId(pub Uuid);
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel)]
 #[db(table = "tenant")]

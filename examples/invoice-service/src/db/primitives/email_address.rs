@@ -2,13 +2,21 @@ use appframe::db::DbType;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// An email address as stored; `garde` validates the field where it is used.
+/// An email address as stored.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, garde::Validate, DbType,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    appframe::validation::Validate,
+    DbType,
 )]
 #[db(pgtype = "text")]
 #[db(sqlite_type = "text")]
 #[serde(transparent)]
 #[sqlx(transparent)]
-#[garde(transparent)]
-pub struct EmailAddress(#[garde(email)] pub String);
+pub struct EmailAddress(#[validate(email)] pub String);

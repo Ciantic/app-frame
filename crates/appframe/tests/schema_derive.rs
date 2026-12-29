@@ -7,7 +7,7 @@ use appframe::schema::SchemaRegistry;
 use appframe::sdk::zod::EmitOptions;
 use appframe::sdk::zod::TimestampTarget;
 use appframe::sdk::zod::render as render_zod;
-use garde::Validate;
+use appframe::validation::Validate;
 use indexmap::IndexMap;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -128,7 +128,7 @@ fn option_handling_avoids_double_exact_optional() {
 
 #[derive(Serialize, Validate, Schema)]
 struct InnerMeta {
-    #[garde(skip)]
+    #[validate(skip)]
     trace_id: String,
 }
 
@@ -164,27 +164,27 @@ fn serde_rename_skip_and_flatten() {
 }
 
 #[derive(Serialize, Validate, Schema)]
-struct GardeDto {
-    #[garde(email)]
+struct ValidateDto {
+    #[validate(email)]
     email: String,
-    #[garde(length(min = 1, max = 50))]
+    #[validate(length(min = 1, max = 50))]
     name: String,
-    #[garde(range(min = 0, max = 100))]
+    #[validate(range(min = 0, max = 100))]
     score: i32,
-    #[garde(pattern("^[a-z]+$"))]
+    #[validate(pattern("^[a-z]+$"))]
     slug: String,
-    #[garde(skip)]
+    #[validate(skip)]
     ignored_skip: String,
-    #[garde(dive)]
+    #[validate(dive)]
     ignored_dive: InnerMeta,
 }
 
 #[test]
-fn garde_refinements() {
+fn validate_refinements() {
     assert_eq!(
-        GardeDto::schema(),
+        ValidateDto::schema(),
         SchemaExpr::named(
-            "GardeDto",
+            "ValidateDto",
             SchemaExpr::obj(
                 vec![
                     SchemaField::new("email", SchemaExpr::Email, false),
@@ -219,7 +219,7 @@ struct TransparentId(String);
 
 #[derive(Serialize, Validate, Schema)]
 #[schema(brand)]
-struct BrandedEmail(#[garde(email)] String);
+struct BrandedEmail(#[validate(email)] String);
 
 #[derive(Serialize, Schema)]
 struct Pair(i32, bool);

@@ -508,10 +508,10 @@ impl Schema {
                         quote!(#[derive(appframe::db::DbCodec,appframe::schema::Schema)] #[schema(brand)])
                     };
                     code.extend(quote! {
-                        #[derive(Debug,Clone,#copy PartialEq,Eq,Hash,serde::Serialize, serde::Deserialize,sqlx::Type,garde::Validate)]
+                        #[derive(Debug,Clone,#copy PartialEq,Eq,Hash,serde::Serialize, serde::Deserialize,sqlx::Type)]
                         #extra
                         #[sqlx(transparent)] #[serde(transparent)]
-                        pub struct #new(#[garde(skip)] pub #inner_ty);
+                        pub struct #new(pub #inner_ty);
                     });
                 }
                 if o.pk.contains(key) {

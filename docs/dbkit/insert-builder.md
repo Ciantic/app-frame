@@ -155,13 +155,14 @@ impl UserInsert {
 
 ### Serialization and validation
 
-- The struct derives `Serialize`, `Deserialize` and `garde::Validate`.
+- The struct derives `Serialize` and `Deserialize` and implements
+  `appframe::validation::Validate`.
 - Optional fields carry `#[serde(default, skip_serializing_if = "Option::is_none")]`,
   so a missing key is `None` and never reaches the wire as `null`.
 - A required field has no serde default: a missing key is a deserialization
   error.
-- Business fields whose payload type can carry `garde` rules are marked
-  `#[garde(dive)]`. Role fields (primary key, version, timestamps) are skipped.
+- Business fields are probed automatically via `ValidateProbe`. Role fields
+  (primary key, version, timestamps) are skipped.
 - A handler deserializes the insert, calls `validate()`, then passes it to the
   builder.
 

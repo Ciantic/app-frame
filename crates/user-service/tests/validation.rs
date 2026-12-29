@@ -1,4 +1,4 @@
-use garde::Validate;
+use appframe::validation::Validate;
 use user_service::db::primitives::email::Email;
 use user_service::db::primitives::session_token::SessionToken;
 

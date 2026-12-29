@@ -362,7 +362,7 @@ uniform field. Keep routing as plain axum:
 `httpkit` defines one `ApiError` implementing `IntoResponse`:
 
 - query parse/render errors -> `400`;
-- garde report -> `422` with the report text;
+- validation errors -> `422` with summary `detail` and structured `errors` entries;
 - `PatchError::Empty` -> `400`;
 - `PatchError::NotUpdated` and `DeleteError::NotDeleted` -> `409`;
 - constraint violations -> `409` or `422` after inspecting the database error;

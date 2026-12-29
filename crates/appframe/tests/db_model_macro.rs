@@ -28,7 +28,6 @@ use uuid::Uuid;
     Serialize,
     Deserialize,
     sqlx::Type,
-    garde::Validate,
     DbType,
 )]
 #[db(pgtype = "numeric(10,2)")]
@@ -36,7 +35,7 @@ use uuid::Uuid;
 #[db(pgdefault = "0")]
 #[db(sqlite_default = "0")]
 #[sqlx(transparent)]
-pub struct Amount(#[garde(skip)] pub i64);
+pub struct Amount(pub i64);
 
 db_model! {
     pub type ItemId(Uuid) as postgres("uuid" = "uuidv7()") and sqlite("text" = SQLITE_UUIDV7_EXPR);

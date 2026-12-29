@@ -13,7 +13,6 @@ appframe = { default-features = false, path = "../../crates/appframe", features 
 chrono.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
-garde.workspace = true
 pgtest-server = { optional = true, path = "../../crates/pgtest-server" }
 serde.workspace = true
 sqlx.workspace = true

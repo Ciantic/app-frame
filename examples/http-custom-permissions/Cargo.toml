@@ -10,7 +10,6 @@ sqlite = ["appframe/sqlite"]
 
 [dependencies]
 appframe = { default-features = false, path = "../../crates/appframe" }
-garde.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

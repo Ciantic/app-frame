@@ -1,6 +1,6 @@
 //! Transport-agnostic API error type and dbkit/sqlx mappings.
 
-use garde::Report;
+use crate::validation::ValidationErrors;
 use sqlx::Error as SqlxError;
 use std::error::Error as StdError;
 use std::fmt;
@@ -21,6 +21,9 @@ pub enum ApiError {
     },
     Unprocessable {
         detail: String,
+    },
+    Validation {
+        errors: ValidationErrors,
     },
     Internal {
         source: Box<dyn StdError + Send + Sync>,
@@ -46,6 +49,10 @@ impl ApiError {
         }
     }
 
+    pub fn validation(errors: ValidationErrors) -> Self {
+        Self::Validation { errors }
+    }
+
     pub fn internal(source: impl StdError + Send + Sync + 'static) -> Self {
         Self::Internal {
             source: Box::new(source),
@@ -59,6 +66,7 @@ impl fmt::Display for ApiError {
             Self::BadRequest { detail }
             | Self::Conflict { detail }
             | Self::Unprocessable { detail } => formatter.write_str(detail),
+            Self::Validation { errors } => errors.fmt(formatter),
             Self::Unauthorized => formatter.write_str("unauthorized"),
             Self::Forbidden => formatter.write_str("forbidden"),
             Self::NotFound => formatter.write_str("not found"),
@@ -82,9 +90,9 @@ impl From<serde_json::Error> for ApiError {
     }
 }
 
-impl From<Report> for ApiError {
-    fn from(report: Report) -> Self {
-        Self::unprocessable(report.to_string())
+impl From<ValidationErrors> for ApiError {
+    fn from(errors: ValidationErrors) -> Self {
+        Self::validation(errors)
     }
 }
 

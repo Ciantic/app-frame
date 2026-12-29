@@ -28,7 +28,7 @@ A struct is one of three shapes:
   with `#[db(flatten)]`.
 
 `#[derive(DbPatch)]` and `#[derive(DbInsert)]` read the same annotations to
-generate the model's patch and insert input types, which `garde` validates.
+generate the model's patch and insert input types, which `appframe::validation` validates.
 `#[derive(DbDelete)]` reads them to link the generated key struct to a batch
 delete. [Patch builder](patch-builder.md), [Insert builder](insert-builder.md)
 and [Delete builder](delete-builder.md) document the generated queries. The
@@ -1102,17 +1102,13 @@ pub struct User {
 }
 
 // generated
-#[derive(Debug, Clone, Serialize, Deserialize, garde::Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPatch {
-    #[garde(skip)]
     pub id: UserId,
-    #[garde(skip)]
     pub version: i64,
     #[serde(default, skip_serializing_if = "Patch::is_absent")]
-    #[garde(dive)]
     pub email: Patch<Email>,
     #[serde(default, skip_serializing_if = "Patch::is_absent")]
-    #[garde(skip)]
     pub email_verified_at: Patch<DateTime<Utc>>,
 }
 ```
@@ -1143,15 +1139,17 @@ pub struct UserPatch {
 - The struct derives `Debug`, `Clone`, `Serialize` and `Deserialize`; patch
   fields carry `skip_serializing_if = "Patch::is_absent"`, so an absent field
   stays off the wire in a response.
-- The struct derives `garde::Validate`. A field whose payload type can carry
-  rules, such as a newtype like `Email`, is marked `#[garde(dive)]`, so a
-  `Patch::Set` value is validated and `Patch::Absent` or `Patch::Null` passes.
-  Primitive payloads and identifiers are `#[garde(skip)]`, because only a local
-  type can implement `garde::Validate`.
-- `dbkit` implements `garde::Validate for Patch<T>` for every `T: Validate`, so
-  one attribute covers all three states.
-- `garde` is not tied to a web framework: a handler deserializes the patch and
-  calls `patch.validate()`, mapping an error to `422 Unprocessable Entity`.
+- The derive implements `appframe::validation::Validate` directly, probing
+  each business field via `ValidateProbe` under its wire/SQL column name and
+  validating flattened fragments without pushing a wrapper field name. Role
+  fields (primary key, version, timestamps) are skipped; non-validated field
+  types are zero-cost no-ops.
+- `db` implements `appframe::validation::Validate for Patch<T>` for every
+  `T: Validate`, so `Patch::Set` values are validated while `Absent` and `Null`
+  pass.
+- `appframe::validation` is not tied to a web framework: a handler deserializes
+  the patch and calls `patch.validate()`, mapping an error to
+  `422 Unprocessable Entity` with structured field errors.
 - The patch has a `new(...)` constructor taking the key columns in declaration
   order and then `version` when the model has one. Every business column starts
   as `Patch::Absent`. Each business column gets a `set_<field>(value)` method;
@@ -1279,9 +1277,10 @@ pub struct UserInsert {
 - `set_<field>(value)` sets one column. There is no `clear_` method: on insert,
   “not given” means the database chooses, not SQL `NULL`.
 - A flattened field nests the fragment's insert type with `serde(flatten)`.
-- The struct derives `Serialize`, `Deserialize` and `garde::Validate`. Role
-  fields (primary key, tenant, version, timestamps) are not validated; business
-  fields whose payload type can carry rules are marked `#[garde(dive)]`.
+- The struct derives `Serialize` and `Deserialize` and implements
+  `appframe::validation::Validate`. Role fields (primary key, tenant, version,
+  timestamps) are skipped; business fields are probed automatically via
+  `ValidateProbe`.
 - An inherited default (`pgdefault = inherit`) makes the field optional and, for
   a non-null column, adds a const assertion that the type has a default.
 

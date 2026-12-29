@@ -69,33 +69,71 @@ fn expand_type_schema(
         );
 
     let mut is_email = false;
-    let mut min_len: Option<i128> = None;
-    let mut max_len: Option<i128> = None;
+    let mut is_uuid = false;
+    let mut is_uuidv7_attr = false;
+    let mut min_val: Option<i128> = None;
+    let mut max_val: Option<i128> = None;
+    let mut pattern: Option<String> = None;
     for attr in &field.attrs {
-        if !attr.path().is_ident("garde") {
+        if !attr.path().is_ident("validate") {
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("email") {
                 is_email = true;
-            } else if meta.path.is_ident("length") {
+            } else if meta.path.is_ident("uuidv7") {
+                is_uuidv7_attr = true;
+            } else if meta.path.is_ident("uuid") {
+                is_uuid = true;
+            } else if meta.path.is_ident("non_empty") || meta.path.is_ident("trimmed_non_empty") {
+                if min_val.is_none_or(|m| m < 1) {
+                    min_val = Some(1);
+                }
+            } else if meta.path.is_ident("length") || meta.path.is_ident("range") {
                 let _ = meta.parse_nested_meta(|nested| {
                     if nested.path.is_ident("min") {
-                        let lit: syn::LitInt = nested.value()?.parse()?;
-                        min_len = lit.base10_parse().ok();
+                        let expr: syn::Expr = nested.value()?.parse()?;
+                        if let Ok(v) = parse_i128_lit(&expr) {
+                            min_val = Some(v);
+                        }
                     } else if nested.path.is_ident("max") {
-                        let lit: syn::LitInt = nested.value()?.parse()?;
-                        max_len = lit.base10_parse().ok();
+                        let expr: syn::Expr = nested.value()?.parse()?;
+                        if let Ok(v) = parse_i128_lit(&expr) {
+                            max_val = Some(v);
+                        }
                     }
                     Ok(())
                 });
+            } else if meta.path.is_ident("pattern") {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                if content.peek(syn::LitStr) {
+                    let lit: syn::LitStr = content.parse()?;
+                    pattern = Some(lit.value());
+                } else {
+                    while !content.is_empty() {
+                        let key: syn::Ident = content.parse()?;
+                        content.parse::<syn::Token![=]>()?;
+                        let val: syn::LitStr = content.parse()?;
+                        if key == "regex" {
+                            pattern = Some(val.value());
+                        }
+                        if content.peek(syn::Token![,]) {
+                            content.parse::<syn::Token![,]>()?;
+                        }
+                    }
+                }
+            } else {
+                let _ = crate::schema::consume_unknown_meta(&meta);
             }
             Ok(())
         });
     }
 
-    let mut base = if is_uuidv7 {
+    let mut base = if is_uuidv7 || is_uuidv7_attr {
         quote!(::appframe::schema::SchemaExpr::UuidV7)
+    } else if is_uuid {
+        quote!(::appframe::schema::SchemaExpr::Uuid)
     } else if is_email {
         quote!(::appframe::schema::SchemaExpr::Email)
     } else {
@@ -108,11 +146,14 @@ fn expand_type_schema(
         })
     };
 
-    if let Some(min) = min_len {
+    if let Some(min) = min_val {
         base = quote!(::appframe::schema::SchemaExpr::min(#base, #min));
     }
-    if let Some(max) = max_len {
+    if let Some(max) = max_val {
         base = quote!(::appframe::schema::SchemaExpr::max(#base, #max));
+    }
+    if let Some(pat) = pattern {
+        base = quote!(::appframe::schema::SchemaExpr::regex(#base, #pat, ""));
     }
 
     quote! {
@@ -122,5 +163,31 @@ fn expand_type_schema(
                 ::appframe::schema::SchemaExpr::brand_primitive(::core::stringify!(#name), #base)
             }
         }
+    }
+}
+
+fn parse_i128_lit(expr: &syn::Expr) -> syn::Result<i128> {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(lit),
+            ..
+        }) => lit.base10_parse(),
+        syn::Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) => {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(lit),
+                ..
+            }) = &**inner
+            {
+                let v: i128 = lit.base10_parse()?;
+                Ok(-v)
+            } else {
+                Err(syn::Error::new_spanned(expr, "expected integer literal"))
+            }
+        }
+        _ => Err(syn::Error::new_spanned(expr, "expected integer literal")),
     }
 }

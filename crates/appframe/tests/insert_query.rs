@@ -1,10 +1,10 @@
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
+use appframe::validation::Validate;
 use chrono::DateTime;
 #[cfg(feature = "postgres")]
 use chrono::TimeZone;
 use chrono::Utc;
-use garde::Validate;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -38,13 +38,12 @@ fn id() -> WidgetId {
     serde::Serialize,
     serde::Deserialize,
     sqlx::Type,
-    garde::Validate,
+    Validate,
     appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]
-#[garde(transparent)]
-pub struct Label(#[garde(length(min = 3))] pub String);
+pub struct Label(#[validate(length(min = 3))] pub String);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
 #[db(table = "widget")]

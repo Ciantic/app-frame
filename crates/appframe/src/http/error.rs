@@ -7,6 +7,7 @@ use crate::api::HeaderValue;
 use crate::api::Response;
 use crate::api::StatusCode;
 use crate::api::header;
+use crate::validation::ValidationError;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -17,6 +18,8 @@ struct Problem {
     status: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<Vec<ValidationError>>,
 }
 
 fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
@@ -28,6 +31,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Bad Request",
                 status: 400,
                 detail: Some(detail.clone()),
+                errors: None,
             },
         ),
         ApiError::Unauthorized => (
@@ -37,6 +41,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Unauthorized",
                 status: 401,
                 detail: None,
+                errors: None,
             },
         ),
         ApiError::Forbidden => (
@@ -46,6 +51,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Forbidden",
                 status: 403,
                 detail: None,
+                errors: None,
             },
         ),
         ApiError::NotFound => (
@@ -55,6 +61,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Not Found",
                 status: 404,
                 detail: None,
+                errors: None,
             },
         ),
         ApiError::Conflict { detail } => (
@@ -64,6 +71,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Conflict",
                 status: 409,
                 detail: Some(detail.clone()),
+                errors: None,
             },
         ),
         ApiError::Unprocessable { detail } => (
@@ -73,6 +81,17 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Unprocessable Entity",
                 status: 422,
                 detail: Some(detail.clone()),
+                errors: None,
+            },
+        ),
+        ApiError::Validation { errors } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Problem {
+                kind: "about:blank",
+                title: "Unprocessable Entity",
+                status: 422,
+                detail: Some(errors.to_string()),
+                errors: Some(errors.as_slice().to_vec()),
             },
         ),
         ApiError::Internal { .. } => (
@@ -82,6 +101,7 @@ fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
                 title: "Internal Server Error",
                 status: 500,
                 detail: None,
+                errors: None,
             },
         ),
     }

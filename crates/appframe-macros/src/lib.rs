@@ -4,6 +4,7 @@ mod db;
 mod http;
 mod schema;
 mod state;
+mod validation;
 
 use proc_macro::TokenStream;
 use syn::DeriveInput;
@@ -139,12 +140,34 @@ pub fn derive_stateful(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Derives `appframe::schema::Schema` from struct/enum definitions and `#[serde]`/`#[garde]`/`#[schema]` attrs.
+/// Derives `appframe::schema::Schema` from struct/enum definitions and `#[serde]`/`#[validate]`/`#[schema]` attrs.
 #[proc_macro_derive(Schema, attributes(schema))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
     match schema::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Derives `appframe::validation::Validate` from struct/enum definitions and `#[validate]`/`#[serde]` attrs.
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn derive_validate(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match validation::expand(&input, false) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Derives `appframe::validation::ValidateFields` for types supplying a manual `impl Validate`.
+#[proc_macro_derive(ValidateFields, attributes(validate))]
+pub fn derive_validate_fields(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match validation::expand(&input, true) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

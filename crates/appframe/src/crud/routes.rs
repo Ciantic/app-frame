@@ -41,7 +41,7 @@ use crate::schema::SchemaExpr;
 use crate::state::HasAuth;
 use crate::state::HasDb;
 use crate::state::WithCtx;
-use garde::Validate;
+use crate::validation::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::future::Future;
@@ -474,7 +474,6 @@ impl<M, A, K> InsertRoute<M, A, K> {
         M: Insertable + 'static,
         M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Insert as InsertRow>::Key: Schema + Serialize,
-        <M::Insert as Validate>::Context: Default,
         S: HasDb<K> + Clone + Send + Sync + 'static,
         S::Db: InsertExecutor<M::Insert>,
     {
@@ -488,6 +487,7 @@ impl<M, A, K> InsertRoute<M, A, K> {
         }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Insert>>(&req.body)?;
+            entries.validate()?;
             Ok(Validated(entries))
         });
 
@@ -523,7 +523,6 @@ where
     M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
-    <M::Insert as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
 {
@@ -537,7 +536,6 @@ where
     M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
-    <M::Insert as Validate>::Context: Default,
     S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
     S::Auth: InsertAuthorizer<S, M>,
@@ -568,7 +566,6 @@ where
     M: Insertable + 'static,
     M::Insert: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Insert as InsertRow>::Key: Schema + Serialize,
-    <M::Insert as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
     S::Db: InsertExecutor<M::Insert>,
     F: Fn(&S, &[M::Insert]) -> Fut + Send + Sync + 'static,
@@ -703,7 +700,6 @@ impl<M, A, K> PatchRoute<M, A, K> {
         S::Db: PatchExecutor<M::Patch>,
         M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Patch as PatchRow>::Result: Schema,
-        <M::Patch as Validate>::Context: Default,
         S: HasDb<K> + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
@@ -718,9 +714,7 @@ impl<M, A, K> PatchRoute<M, A, K> {
         }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Patch>>(&req.body)?;
-            for entry in &entries {
-                entry.validate()?;
-            }
+            entries.validate()?;
             crate::db::check_patch_preconditions(&entries, limits)?;
             Ok(Validated(entries))
         });
@@ -758,7 +752,6 @@ where
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
-    <M::Patch as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
@@ -772,7 +765,6 @@ where
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
-    <M::Patch as Validate>::Context: Default,
     S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Auth: PatchAuthorizer<S, M>,
 {
@@ -803,7 +795,6 @@ where
     S::Db: PatchExecutor<M::Patch>,
     M::Patch: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Patch as PatchRow>::Result: Schema,
-    <M::Patch as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Patch]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,
@@ -938,7 +929,6 @@ impl<M, A, K> MergeRoute<M, A, K> {
         S::Db: MergeExecutor<M::Merge>,
         M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
         <M::Merge as MergeRow>::Result: Schema,
-        <M::Merge as Validate>::Context: Default,
         S: HasDb<K> + Clone + Send + Sync + 'static,
     {
         let limits = self.limits;
@@ -953,9 +943,7 @@ impl<M, A, K> MergeRoute<M, A, K> {
         }
         let middleware = Middleware::provide_sync(move |_state: &S, req: &Request| {
             let entries = respond::parse_json_body::<Vec<M::Merge>>(&req.body)?;
-            for entry in &entries {
-                entry.validate()?;
-            }
+            entries.validate()?;
             crate::db::check_merge_preconditions(&entries, limits)?;
             Ok(Validated(entries))
         });
@@ -994,7 +982,6 @@ where
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
-    <M::Merge as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
 {
     fn into_route(self) -> Route<S, S> {
@@ -1008,7 +995,6 @@ where
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
-    <M::Merge as Validate>::Context: Default,
     S: HasAuth + HasDb<K> + Clone + Send + Sync + 'static,
     S::Auth: MergeAuthorizer<S, M>,
 {
@@ -1039,7 +1025,6 @@ where
     S::Db: MergeExecutor<M::Merge>,
     M::Merge: Schema + DeserializeOwned + Validate + Send + Sync + 'static,
     <M::Merge as MergeRow>::Result: Schema,
-    <M::Merge as Validate>::Context: Default,
     S: HasDb<K> + Clone + Send + Sync + 'static,
     F: Fn(&S, &[M::Merge]) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ApiResult<()>> + Send + 'static,

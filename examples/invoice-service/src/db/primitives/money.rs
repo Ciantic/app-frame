@@ -5,18 +5,7 @@ use serde::Serialize;
 
 /// An amount of money in the invoice currency, stored as `numeric(14,2)`.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    garde::Validate,
-    DbType,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, sqlx::Type, DbType,
 )]
 #[db(pgtype = "numeric(14,2)")]
 #[db(sqlite_type = "decimal_text")]
@@ -24,4 +13,4 @@ use serde::Serialize;
 #[db(sqlite_default = "0")]
 #[serde(transparent)]
 #[sqlx(transparent)]
-pub struct Money(#[garde(skip)] pub Decimal);
+pub struct Money(pub Decimal);

@@ -1447,12 +1447,11 @@ fn expand_type(def: TypeDef) -> TokenStream2 {
             ::serde::Serialize,
             ::serde::Deserialize,
             ::sqlx::Type,
-            ::garde::Validate,
             ::appframe::db::DbType,
         )]
         #storage
         #[sqlx(transparent)]
-        #vis struct #name(#[garde(skip)] #vis #inner_ty);
+        #vis struct #name(#vis #inner_ty);
     }
 }
 

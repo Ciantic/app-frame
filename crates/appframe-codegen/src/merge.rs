@@ -43,6 +43,7 @@ pub fn expand(
     let mut separate_write_guards: Vec<&Ident> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
+    let mut validate_stmts = Vec::new();
 
     for column in &annotations.columns {
         if matches!(column, Column::Scalar { readonly: true, .. }) {
@@ -74,8 +75,10 @@ pub fn expand(
                     let nested = merge_type(ty);
                     definitions.push(quote! {
                         #[serde(flatten)]
-                        #[garde(dive)]
                         pub #name: #nested
+                    });
+                    validate_stmts.push(quote! {
+                        ::appframe::validation::Validate::validate_into(&self.#name, ctx);
                     });
                     to_merge_fields.push(quote! {
                         #name: ::core::convert::From::from(self.#name.clone())
@@ -154,7 +157,6 @@ pub fn expand(
         if annotations.primary_key.contains(field_name) {
             let col = &sql_name;
             definitions.push(quote! {
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
@@ -183,7 +185,6 @@ pub fn expand(
         if annotations.write_guards.contains(field_name) {
             let col = &sql_name;
             definitions.push(quote! {
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
@@ -209,7 +210,6 @@ pub fn expand(
             let col = &sql_name;
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#ty>
             });
@@ -278,11 +278,18 @@ pub fn expand(
             });
         });
 
-        let garde = if is_created_at || is_updated_at || !carries_rules(inner) {
-            quote!(#[garde(skip)])
-        } else {
-            quote!(#[garde(dive)])
-        };
+        if !is_created_at && !is_updated_at {
+            validate_stmts.push(quote! {
+                ctx.with_field(#col_lit, |ctx| {
+                    #[allow(unused_imports)]
+                    use ::appframe::validation::FallbackValidate as _;
+                    #[allow(unused_imports)]
+                    use ::appframe::validation::HasValidate as _;
+                    (&&::appframe::validation::ValidateProbe(&self.#field_name))
+                        .probe_validate(ctx);
+                });
+            });
+        }
 
         if has_db_default {
             let serde_attr = if nullable {
@@ -298,7 +305,6 @@ pub fn expand(
             };
             definitions.push(quote! {
                 #serde_attr
-                #garde
                 #[serde(rename = #sql_name)]
                 pub #field_name: ::appframe::db::Patch<#inner>
             });
@@ -353,7 +359,6 @@ pub fn expand(
         } else if nullable {
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
-                #garde
                 #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#inner>
             });
@@ -387,7 +392,6 @@ pub fn expand(
             });
         } else {
             definitions.push(quote! {
-                #garde
                 #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
@@ -653,9 +657,17 @@ pub fn expand(
 
     Ok(quote! {
         #[doc = #doc]
-        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
+        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
         #visibility struct #merge #generics {
             #(#definitions),*
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::appframe::validation::Validate for #merge #type_generics #where_clause {
+            #[allow(unused_variables)]
+            fn validate_into(&self, ctx: &mut ::appframe::validation::ValidationContext<'_>) {
+                #(#validate_stmts)*
+            }
         }
 
         #schema_impl
@@ -880,37 +892,6 @@ fn non_optional(ty: &Type) -> &Type {
         Some(syn::GenericArgument::Type(inner)) => inner,
         _ => ty,
     }
-}
-
-fn carries_rules(ty: &Type) -> bool {
-    let Type::Path(path) = ty else {
-        return true;
-    };
-    let Some(segment) = path.path.segments.last() else {
-        return true;
-    };
-
-    !matches!(
-        segment.ident.to_string().as_str(),
-        "String"
-            | "bool"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "isize"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "Uuid"
-            | "DateTime"
-            | "NaiveDate"
-            | "Vec"
-    )
 }
 
 #[cfg(test)]

@@ -71,7 +71,6 @@ permission methods are still placeholders.
 - Add a stable error `code` for clients; problem+json currently carries only
   title, status and detail.
 - Map database constraint violations to field-level errors where possible.
-- Render garde reports as structured field errors instead of one detail string.
 
 ## Macro and routing
 

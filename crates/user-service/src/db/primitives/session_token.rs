@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-/// A session or magic-link token, stored only as its hash; `garde` validates the field where it is used.
+/// A session or magic-link token, stored only as its hash.
 #[derive(
     Debug,
     Clone,
@@ -11,18 +11,17 @@ use serde::Serialize;
     Serialize,
     Deserialize,
     sqlx::Type,
-    garde::Validate,
+    appframe::validation::Validate,
     appframe::db::DbCodec,
 )]
 #[serde(transparent)]
 #[sqlx(transparent)]
-#[garde(transparent)]
-pub struct SessionToken(#[garde(length(min = 1))] pub String);
+pub struct SessionToken(#[validate(length(min = 1))] pub String);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use garde::Validate;
+    use appframe::validation::Validate;
 
     #[test]
     fn rejects_empty() {

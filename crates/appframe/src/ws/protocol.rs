@@ -99,6 +99,15 @@ pub(crate) fn api_error_parts(error: ApiError) -> (u16, serde_json::Value) {
             422,
             json!({ "title": "Unprocessable Entity", "status": 422, "detail": detail }),
         ),
+        ApiError::Validation { errors } => (
+            422,
+            json!({
+                "title": "Unprocessable Entity",
+                "status": 422,
+                "detail": errors.to_string(),
+                "errors": errors,
+            }),
+        ),
         ApiError::Internal { source } => {
             tracing::error!(error = %source, "ws internal error");
             (

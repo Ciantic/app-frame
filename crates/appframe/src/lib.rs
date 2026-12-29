@@ -7,6 +7,7 @@ pub mod http;
 pub mod schema;
 pub mod sdk;
 pub mod state;
+pub mod validation;
 #[cfg(feature = "ws")]
 pub mod ws;
 

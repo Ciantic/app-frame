@@ -276,6 +276,13 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 }
                 extract_stmts.push(quote! {
                     let #var = ::appframe::api::respond::parse_query_params::<#ty>(&req.query)?;
+                    {
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::FallbackValidate as _;
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::HasValidate as _;
+                        (&&::appframe::validation::ValidateProbe(&#var)).probe_validate_result()?;
+                    }
                 });
                 validated_types.push(quote!(#ty));
                 validated_vars.push(var.clone());
@@ -286,6 +293,13 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 let key = param_name.to_string();
                 extract_stmts.push(quote! {
                     let #var = ::appframe::api::respond::parse_path_param::<#ty>(&req, #key)?;
+                    {
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::FallbackValidate as _;
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::HasValidate as _;
+                        (&&::appframe::validation::ValidateProbe(&#var)).probe_validate_result()?;
+                    }
                 });
                 validated_types.push(quote!(#ty));
                 validated_vars.push(var.clone());
@@ -306,6 +320,13 @@ pub(crate) fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenSt
                 };
                 extract_stmts.push(quote! {
                     let #var = #parser;
+                    {
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::FallbackValidate as _;
+                        #[allow(unused_imports)]
+                        use ::appframe::validation::HasValidate as _;
+                        (&&::appframe::validation::ValidateProbe(&#var)).probe_validate_result()?;
+                    }
                 });
                 validated_types.push(quote!(#ty));
                 validated_vars.push(var.clone());

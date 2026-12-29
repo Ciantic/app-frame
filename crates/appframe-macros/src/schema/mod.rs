@@ -46,10 +46,12 @@ struct FieldAttrs {
     schema_optional: bool,
     schema_nullable: bool,
     recursive: bool,
-    garde_email: bool,
-    garde_min: Option<i128>,
-    garde_max: Option<i128>,
-    garde_pattern: Option<String>,
+    val_email: bool,
+    val_uuid: bool,
+    val_uuidv7: bool,
+    val_min: Option<i128>,
+    val_max: Option<i128>,
+    val_pattern: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,7 +61,7 @@ struct VariantAttrs {
     skip: bool,
 }
 
-fn consume_unknown_meta(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<()> {
+pub(crate) fn consume_unknown_meta(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<()> {
     if meta.input.peek(Token![=]) {
         let _: Expr = meta.value()?.parse()?;
     } else if meta.input.peek(syn::token::Paren) {
@@ -117,7 +119,7 @@ fn extract_doc(attrs: &[Attribute]) -> Option<String> {
     }
 }
 
-fn apply_rename_all(name: &str, rule: Option<&str>) -> Result<String> {
+pub(crate) fn apply_rename_all(name: &str, rule: Option<&str>) -> Result<String> {
     let Some(rule) = rule else {
         return Ok(name.to_owned());
     };
@@ -306,18 +308,27 @@ fn parse_field_attrs(attrs: &[Attribute]) -> Result<FieldAttrs> {
                 }
                 Ok(())
             })?;
-        } else if attr.path().is_ident("garde") {
+        } else if attr.path().is_ident("validate") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("email") {
-                    out.garde_email = true;
+                    out.val_email = true;
+                } else if meta.path.is_ident("uuid") {
+                    out.val_uuid = true;
+                } else if meta.path.is_ident("uuidv7") {
+                    out.val_uuidv7 = true;
+                } else if meta.path.is_ident("non_empty") || meta.path.is_ident("trimmed_non_empty")
+                {
+                    if out.val_min.is_none_or(|m| m < 1) {
+                        out.val_min = Some(1);
+                    }
                 } else if meta.path.is_ident("length") || meta.path.is_ident("range") {
                     meta.parse_nested_meta(|nested| {
                         if nested.path.is_ident("min") {
                             let expr: Expr = nested.value()?.parse()?;
-                            out.garde_min = Some(parse_i128_expr(&expr)?);
+                            out.val_min = Some(parse_i128_expr(&expr)?);
                         } else if nested.path.is_ident("max") {
                             let expr: Expr = nested.value()?.parse()?;
-                            out.garde_max = Some(parse_i128_expr(&expr)?);
+                            out.val_max = Some(parse_i128_expr(&expr)?);
                         } else {
                             consume_unknown_meta(&nested)?;
                         }
@@ -326,8 +337,22 @@ fn parse_field_attrs(attrs: &[Attribute]) -> Result<FieldAttrs> {
                 } else if meta.path.is_ident("pattern") {
                     let content;
                     syn::parenthesized!(content in meta.input);
-                    let lit: syn::LitStr = content.parse()?;
-                    out.garde_pattern = Some(lit.value());
+                    if content.peek(syn::LitStr) {
+                        let lit: syn::LitStr = content.parse()?;
+                        out.val_pattern = Some(lit.value());
+                    } else {
+                        while !content.is_empty() {
+                            let key: Ident = content.parse()?;
+                            content.parse::<Token![=]>()?;
+                            let val: syn::LitStr = content.parse()?;
+                            if key == "regex" {
+                                out.val_pattern = Some(val.value());
+                            }
+                            if content.peek(Token![,]) {
+                                content.parse::<Token![,]>()?;
+                            }
+                        }
+                    }
                 } else {
                     consume_unknown_meta(&meta)?;
                 }
@@ -455,21 +480,25 @@ fn build_type_schema_expr(
     quote!(<#ty as #crate_path::Schema>::schema())
 }
 
-fn apply_garde_refinements(
+fn apply_validate_refinements(
     mut base: TokenStream2,
     attrs: &FieldAttrs,
     crate_path: &Path,
 ) -> TokenStream2 {
-    if attrs.garde_email {
+    if attrs.val_email {
         base = quote!(#crate_path::SchemaExpr::Email);
+    } else if attrs.val_uuidv7 {
+        base = quote!(#crate_path::SchemaExpr::UuidV7);
+    } else if attrs.val_uuid {
+        base = quote!(#crate_path::SchemaExpr::Uuid);
     }
-    if let Some(min) = attrs.garde_min {
+    if let Some(min) = attrs.val_min {
         base = quote!(#crate_path::SchemaExpr::min(#base, #min));
     }
-    if let Some(max) = attrs.garde_max {
+    if let Some(max) = attrs.val_max {
         base = quote!(#crate_path::SchemaExpr::max(#base, #max));
     }
-    if let Some(pattern) = &attrs.garde_pattern {
+    if let Some(pattern) = &attrs.val_pattern {
         base = quote!(#crate_path::SchemaExpr::regex(#base, #pattern, ""));
     }
     base
@@ -522,7 +551,7 @@ fn build_field_expr(
     };
 
     if let Some(with_expr) = &attrs.with_expr {
-        let mut expr = apply_garde_refinements(quote!(#with_expr), &attrs, crate_path);
+        let mut expr = apply_validate_refinements(quote!(#with_expr), &attrs, crate_path);
         if attrs.schema_nullable {
             expr = quote!(#crate_path::SchemaExpr::nullable(#expr));
         }
@@ -540,7 +569,7 @@ fn build_field_expr(
             self_name_expr,
             crate_path,
         );
-        let inner_expr = apply_garde_refinements(inner_base, &attrs, crate_path);
+        let inner_expr = apply_validate_refinements(inner_base, &attrs, crate_path);
         let is_skip_none = attrs
             .skip_serializing_if
             .as_deref()
@@ -567,7 +596,7 @@ fn build_field_expr(
     }
 
     let base = build_type_schema_expr(ty, attrs.recursive, self_ident, self_name_expr, crate_path);
-    let mut expr = apply_garde_refinements(base, &attrs, crate_path);
+    let mut expr = apply_validate_refinements(base, &attrs, crate_path);
     if attrs.schema_nullable {
         expr = quote!(#crate_path::SchemaExpr::nullable(#expr));
     }
@@ -630,7 +659,7 @@ fn build_tuple_item_expr(
             crate_path,
         )
     };
-    let mut expr = apply_garde_refinements(base, &attrs, crate_path);
+    let mut expr = apply_validate_refinements(base, &attrs, crate_path);
     if attrs.schema_nullable {
         expr = quote!(#crate_path::SchemaExpr::nullable(#expr));
     }

@@ -23,7 +23,7 @@ use crate::db::QueryGraph;
 use crate::db::QueryLimits;
 use crate::db::Queryable;
 use crate::db::RawFilter;
-use garde::Validate;
+use crate::validation::Validate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -160,7 +160,6 @@ pub async fn insert<P>(db: &impl InsertExecutor<P>, entries: Vec<P>) -> ApiResul
 where
     P: InsertRow + DeserializeOwned + Validate,
     P::Key: Serialize,
-    <P as Validate>::Context: Default,
 {
     if entries.is_empty() {
         return Err(ApiError::bad_request(
@@ -168,9 +167,7 @@ where
         ));
     }
 
-    for entry in &entries {
-        entry.validate()?;
-    }
+    entries.validate()?;
 
     let keys = crate::db::InsertQuery::new(entries).execute(db).await?;
 
@@ -180,7 +177,6 @@ where
 pub async fn patch<P>(db: &impl PatchExecutor<P>, entries: Vec<P>) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
-    <P as Validate>::Context: Default,
 {
     patch_with_limits(db, entries, PatchLimits::default()).await
 }
@@ -192,12 +188,9 @@ pub async fn patch_with_limits<P>(
 ) -> ApiResult<Vec<P::Result>>
 where
     P: PatchRow + DeserializeOwned + Validate,
-    <P as Validate>::Context: Default,
 {
     crate::db::check_patch_preconditions(&entries, limits)?;
-    for entry in &entries {
-        entry.validate()?;
-    }
+    entries.validate()?;
 
     let results = crate::db::PatchQuery::new(entries)
         .with_limits(limits)
@@ -213,7 +206,6 @@ pub async fn merge<P>(
 ) -> ApiResult<Vec<MergeOutcome<P::Result>>>
 where
     P: MergeRow + DeserializeOwned + Validate,
-    <P as Validate>::Context: Default,
 {
     merge_with_limits(db, entries, MergeLimits::default()).await
 }
@@ -225,12 +217,9 @@ pub async fn merge_with_limits<P>(
 ) -> ApiResult<Vec<MergeOutcome<P::Result>>>
 where
     P: MergeRow + DeserializeOwned + Validate,
-    <P as Validate>::Context: Default,
 {
     crate::db::check_merge_preconditions(&entries, limits)?;
-    for entry in &entries {
-        entry.validate()?;
-    }
+    entries.validate()?;
 
     let outcomes = crate::db::MergeQuery::new(entries)
         .with_limits(limits)

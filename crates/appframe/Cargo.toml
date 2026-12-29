@@ -15,13 +15,13 @@ bytes.workspace = true
 chrono.workspace = true
 futures-core.workspace = true
 futures-util = { workspace = true, optional = true }
-garde.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 indexmap.workspace = true
 matchit.workspace = true
+regex.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -16,7 +16,7 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
 
-/// One update field: `Absent` (not given), `Null` (clear it) or `Set` (a value); `garde` validates only `Set`.
+/// One update field: `Absent` (not given), `Null` (clear it) or `Set` (a value); validates only `Set`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Patch<T> {
     #[default]
@@ -73,17 +73,10 @@ where
     }
 }
 
-impl<T: garde::Validate> garde::Validate for Patch<T> {
-    type Context = T::Context;
-
-    fn validate_into(
-        &self,
-        context: &Self::Context,
-        parent: &mut dyn FnMut() -> garde::Path,
-        report: &mut garde::Report,
-    ) {
+impl<T: crate::validation::Validate> crate::validation::Validate for Patch<T> {
+    fn validate_into(&self, ctx: &mut crate::validation::ValidationContext<'_>) {
         if let Patch::Set(value) = self {
-            value.validate_into(context, parent, report);
+            value.validate_into(ctx);
         }
     }
 }
@@ -109,7 +102,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use garde::Validate;
+    use crate::validation::Validate;
 
     #[derive(Debug, Serialize, Deserialize)]
     struct Sample {
@@ -123,14 +116,15 @@ mod tests {
         name: Patch<String>,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, garde::Validate)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Validate)]
     #[serde(transparent)]
-    #[garde(transparent)]
-    struct Name(#[garde(length(min = 3))] String);
+    #[validate(crate = crate::validation)]
+    struct Name(#[validate(length(min = 3))] String);
 
-    #[derive(Debug, Serialize, Deserialize, garde::Validate)]
+    #[derive(Debug, Serialize, Deserialize, Validate)]
+    #[validate(crate = crate::validation)]
     struct PatchOfName {
-        #[garde(dive)]
+        #[validate(dive)]
         name: Patch<Name>,
     }
 

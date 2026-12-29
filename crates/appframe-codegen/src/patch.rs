@@ -50,6 +50,7 @@ pub fn expand(
     let mut separate_write_guards: Vec<&Ident> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
+    let mut validate_stmts = Vec::new();
 
     for column in &annotations.columns {
         if matches!(column, Column::Scalar { readonly: true, .. }) {
@@ -81,8 +82,10 @@ pub fn expand(
                     let nested = patch_type(ty);
                     definitions.push(quote! {
                         #[serde(flatten)]
-                        #[garde(dive)]
                         pub #name: #nested
+                    });
+                    validate_stmts.push(quote! {
+                        ::appframe::validation::Validate::validate_into(&self.#name, ctx);
                     });
                     initializers.push(quote!(#name: <#nested>::new()));
                     empty_patch_fields.push(quote!(#name: <#nested>::new()));
@@ -172,7 +175,6 @@ pub fn expand(
         if annotations.primary_key.contains(field_name) {
             let col = &sql_name;
             definitions.push(quote! {
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
@@ -203,7 +205,6 @@ pub fn expand(
         if version == Some(field_name) {
             let col = &sql_name;
             definitions.push(quote! {
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: #ty
             });
@@ -233,7 +234,6 @@ pub fn expand(
             let doc = format!("Sets write guard `{col}` on this patch.");
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
-                #[garde(skip)]
                 #[serde(rename = #sql_name)]
                 pub #field_name: ::core::option::Option<#ty>
             });
@@ -267,12 +267,6 @@ pub fn expand(
         let is_created_at = annotations.created_at.as_ref() == Some(field_name);
         let is_updated_at = annotations.updated_at.as_ref() == Some(field_name);
 
-        let garde = if is_created_at || is_updated_at || !carries_rules(inner) {
-            quote!(#[garde(skip)])
-        } else {
-            quote!(#[garde(dive)])
-        };
-
         let serde_attr = if nullable {
             quote!(#[serde(default, skip_serializing_if = "::appframe::db::Patch::is_absent")])
         } else {
@@ -287,7 +281,6 @@ pub fn expand(
 
         definitions.push(quote! {
             #serde_attr
-            #garde
             #[serde(rename = #sql_name)]
             pub #field_name: ::appframe::db::Patch<#inner>
         });
@@ -295,6 +288,18 @@ pub fn expand(
         empty_patch_fields.push(quote!(#field_name: ::appframe::db::Patch::Absent));
 
         let col_lit = syn::LitStr::new(&sql_name, field_name.span());
+        if !is_created_at && !is_updated_at {
+            validate_stmts.push(quote! {
+                ctx.with_field(#col_lit, |ctx| {
+                    #[allow(unused_imports)]
+                    use ::appframe::validation::FallbackValidate as _;
+                    #[allow(unused_imports)]
+                    use ::appframe::validation::HasValidate as _;
+                    (&&::appframe::validation::ValidateProbe(&self.#field_name))
+                        .probe_validate(ctx);
+                });
+            });
+        }
 
         schema_pushes.push(quote! {
             let base = {
@@ -603,9 +608,17 @@ pub fn expand(
 
     Ok(quote! {
         #[doc = #doc]
-        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::garde::Validate)]
+        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
         #visibility struct #patch #generics {
             #(#definitions),*
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::appframe::validation::Validate for #patch #type_generics #where_clause {
+            #[allow(unused_variables)]
+            fn validate_into(&self, ctx: &mut ::appframe::validation::ValidationContext<'_>) {
+                #(#validate_stmts)*
+            }
         }
 
         #schema_impl
@@ -803,37 +816,6 @@ fn non_optional(ty: &Type) -> &Type {
         Some(syn::GenericArgument::Type(inner)) => inner,
         _ => ty,
     }
-}
-
-fn carries_rules(ty: &Type) -> bool {
-    let Type::Path(path) = ty else {
-        return true;
-    };
-    let Some(segment) = path.path.segments.last() else {
-        return true;
-    };
-
-    !matches!(
-        segment.ident.to_string().as_str(),
-        "String"
-            | "bool"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "isize"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "Uuid"
-            | "DateTime"
-            | "NaiveDate"
-            | "Vec"
-    )
 }
 
 #[cfg(test)]

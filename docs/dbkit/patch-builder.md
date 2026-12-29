@@ -72,8 +72,8 @@ pub struct UserPatch {
 - A `generated` or trigger-maintained column is omitted; PostgreSQL computes
   it. A `relation` field is not a column and is omitted.
 - A flattened fragment contributes its columns as top-level patch fields.
-- The patch derives `garde::Validate`; validation runs before the builder, as
-  it does for any other request input.
+- The patch implements `appframe::validation::Validate`; validation runs before
+  the builder, as it does for any other request input.
 
 See [dbkit annotations](annotations.md#generated-patch) for the full
 patch generation rules.

@@ -10,34 +10,16 @@ use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    garde::Validate,
-    appframe::db::DbCodec,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
 )]
 #[sqlx(transparent)]
-pub struct WidgetId(#[garde(skip)] pub Uuid);
+pub struct WidgetId(pub Uuid);
 
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    garde::Validate,
-    appframe::db::DbCodec,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
 )]
 #[sqlx(transparent)]
-pub struct TenantId(#[garde(skip)] pub Uuid);
+pub struct TenantId(pub Uuid);
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbMerge)]
 #[db(table = "widget")]

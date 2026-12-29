@@ -2,8 +2,8 @@
 
 ## Workspace Crates
 
-- `crates/appframe`: core framework library providing `schema`, `state`, `db`, `api`, `http`, `crud`, `sdk`, and optional `ws` (feature `ws`) submodules
-- `crates/appframe-macros`: proc-macro crate providing `DbModel`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `Schema`, `#[http_route]`, and `#[ws_route]`
+- `crates/appframe`: core framework library providing `schema`, `state`, `validation`, `db`, `api`, `http`, `crud`, `sdk`, and optional `ws` (feature `ws`) submodules
+- `crates/appframe-macros`: proc-macro crate providing `DbModel`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `Schema`, `Validate`, `ValidateFields`, `#[http_route]`, and `#[ws_route]`
 - `crates/pgtest-server`: ephemeral PostgreSQL test server harness for integration tests
 - `crates/user-service` and `crates/user-service-macros`: authentication, tenants, roles, and permission services built on `appframe`
 - `crates/email-service`: email queue/template models built on `appframe::db`
@@ -13,6 +13,7 @@
 
 - `schema/`: target-neutral wire/domain schema AST (`SchemaExpr`, `SchemaField`), `Schema` trait and auto-deref `SchemaProbe`, `SchemaRegistry`, `FilterOperator`, and pure-data query metadata descriptors (`QueryRouteSpec`, `QueryEntitySpec`, `QueryFieldSpec`, `QueryRelationSpec`, `QueryRelationCardinality`)
 - `state/`: typed dependency injection and request context layering (`FromState`, `SetState`, `Root`, `SelfIdx`, `Here`, `There`, `WithCtx`, `Auth`, `AuthIdx`, `HasAuth`, `HasDb`, `Stateful`)
+- `validation/`: structured validation errors (`ValidationError`, `ValidationErrors`), `ValidationContext`, `Validate`/`ValidateFields` traits and derives, autoref `ValidateProbe`, and built-in rules
 - `db/`: [PostgreSQL and SQLite](dbkit/dialects.md) database trait (`Db`) with `PgDb`, `SqliteDb`, and runtime-dispatched `AnyDb`, model metadata traits (`Model`, `DbType`, `Queryable`, `Insertable`, `Patchable`, `Mergeable`, `Deletable`), query/insert/patch/merge/delete builders, `QueryRouteSpec::build`, and `db::ddl::DdlSchema` for SQL generation and live-DB schema verification
 - `api/`: transport-agnostic routing (`Router`, `Route`, `RouteKind`, `HttpEndpoint`, `Validated`, `Middleware`, `RouteMeta`, `StreamSpec`, `StreamKind`), request/response/stream types (`Request`, `Response`, `Handler`, `StreamEvent`, `EventStream`, `StreamContext`, `StreamHandler`, `Method`, `StatusCode`, `Bytes`), `Authenticator`, `#[http_route]`, `#[ws_route]`, and `ApiError`/`ApiResult`
 - `http/`: HTTP transport adapter (`CompiledRouter`, `UpgradeHandler`, `serve`, `CompiledRouter::serve_with_upgrade`, and RFC 9457 `error_to_response` on `hyper` and `matchit`)
@@ -26,11 +27,12 @@ Dependencies between top-level directories in `crates/appframe/src/` must remain
 
 - `schema/` → *(no internal dependencies)*
 - `state/` → *(no internal dependencies)*
-- `db/` → `schema/`
-- `api/` → `schema/`, `state/`
-- `http/` → `api/`, `state/`
-- `ws/` → `api/`, `state/`, `http/`
-- `crud/` → `db/`, `api/`, `state/`, `schema/`
+- `validation/` → `schema/`
+- `db/` → `schema/`, `validation/`
+- `api/` → `schema/`, `state/`, `validation/`
+- `http/` → `api/`, `state/`, `validation/`
+- `ws/` → `api/`, `state/`, `http/`, `validation/`
+- `crud/` → `db/`, `api/`, `state/`, `schema/`, `validation/`
 - `sdk/` → `schema/`, `api/`
 
 ## Encapsulation Guidelines
