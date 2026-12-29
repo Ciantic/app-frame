@@ -4,6 +4,8 @@
 
 - Do not navigate, or read files outside project's directory without permission
   from user.
+- Check each crate's `Cargo.toml` `description` and
+  [architecture](docs/architecture.md) before adding functionality to a crate.
 - Do not overdocument: self-documenting code is always better. Documentation
   should be supplementary, covering only what the implementation does not make
   clear.

@@ -3,11 +3,13 @@
 ## Workspace Crates
 
 - `crates/appframe`: core framework library providing `schema`, `state`, `validation`, `db`, `api`, `http`, `crud`, `sdk`, and optional `ws` (feature `ws`) submodules
-- `crates/appframe-macros`: proc-macro crate providing `DbModel`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `Schema`, `Validate`, `ValidateFields`, `#[http_route]`, and `#[ws_route]`
+- `crates/appframe-codegen`: shared code generation backend for `appframe` DB model, query, insert, patch, merge, and delete implementations (no proc-macro entry points)
+- `crates/appframe-macros`: proc-macro crate providing `db_model!`, `DbModel`, `DbCodec`, `DbType`, `DbValue`, `DbQuery`, `DbProjection`, `DbInsert`, `DbPatch`, `DbMerge`, `DbDelete`, `Stateful`, `Schema`, `Validate`, `ValidateFields`, `#[http_route]`, and `#[ws_route]`
+- `crates/appframe-build`: build-script generator that parses annotated PostgreSQL and SQLite SQL schema files into `appframe` model code in `OUT_DIR`
 - `crates/pgtest-server`: ephemeral PostgreSQL test server harness for integration tests
 - `crates/user-service` and `crates/user-service-macros`: authentication, tenants, roles, and permission services built on `appframe`
 - `crates/email-service`: email queue/template models built on `appframe::db`
-- `examples/*`: runnable example services (`example-backend`, `http-custom-permissions`, `invoice-service`)
+- `examples/*`: runnable example services (`example-backend`, `example-websocket-chat`, `http-custom-permissions`, `invoice-service`, `todos-schema-first`)
 
 ## `appframe/src/` Module Responsibilities
 
