@@ -2,6 +2,7 @@
 name = "appframe-codegen"
 version = "0.1.0"
 edition.workspace = true
+description = "Shared code generation backend for appframe DB model, query, insert, patch, merge, and delete implementations; no proc-macro entry points."
 
 [dependencies]
 proc-macro2.workspace = true

@@ -2,6 +2,7 @@
 name = "example-backend"
 version = "0.1.0"
 edition.workspace = true
+description = "Example backend binary composing appframe (with ws), user-service, and invoice-service with mock data and query examples."
 
 [[bin]]
 name = "example-queries"

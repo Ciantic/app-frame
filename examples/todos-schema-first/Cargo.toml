@@ -2,6 +2,7 @@
 name = "todos-schema-first"
 version = "0.1.0"
 edition.workspace = true
+description = "Example demonstrating the schema-first workflow with appframe-build across PostgreSQL and SQLite schemas and backend-specific tables."
 
 [build-dependencies]
 appframe-build = { path = "../../crates/appframe-build" }

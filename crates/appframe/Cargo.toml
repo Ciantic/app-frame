@@ -2,6 +2,7 @@
 name = "appframe"
 version = "0.1.0"
 edition.workspace = true
+description = "Core modular backend framework library providing schema, state, validation, db, api, http, crud, sdk, and optional ws modules."
 
 [features]
 default = ["postgres", "sqlite"]

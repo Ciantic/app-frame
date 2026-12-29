@@ -2,6 +2,7 @@
 name = "user-service"
 version = "0.1.0"
 edition.workspace = true
+description = "Reusable user, session, authentication, tenant, role, and permission library built on appframe; composed into a host backend rather than serving its own port."
 
 [features]
 default = ["postgres", "sqlite"]

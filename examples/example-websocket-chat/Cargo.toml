@@ -2,6 +2,7 @@
 name = "example-websocket-chat"
 version = "0.1.0"
 edition.workspace = true
+description = "Example chat server demonstrating #[ws_route] bidirectional and server-push WebSocket streams backed by PostgreSQL."
 
 [features]
 default = ["postgres", "sqlite"]

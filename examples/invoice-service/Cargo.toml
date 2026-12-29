@@ -2,6 +2,7 @@
 name = "invoice-service"
 version = "0.1.0"
 edition.workspace = true
+description = "Example invoicing service with tenant-scoped foreign keys, trigger-computed amounts, and a read-only summary subquery model."
 
 [features]
 default = ["postgres", "sqlite"]
