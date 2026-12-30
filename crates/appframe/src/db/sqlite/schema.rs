@@ -49,6 +49,10 @@ pub async fn check_live_schema_against_models(
         problems.extend(foreign_key_mismatches(db, meta).await?);
         problems.extend(unique_key_mismatches(db, meta).await?);
         problems.extend(index_mismatches(db, meta).await?);
+        problems.extend(check_mismatches(
+            meta,
+            live_tables.get(meta.table).map_or("", String::as_str),
+        ));
     }
     problems.extend(trigger_mismatches(db, models).await?);
 
@@ -478,15 +482,68 @@ fn sql_tokens(sql: &str) -> Vec<String> {
             }
         } else {
             if c.is_alphanumeric() || c == '_' {
-                while let Some(ch) = chars.next_if(|ch| ch.is_alphanumeric() || *ch == '_') {
+                while let Some(ch) =
+                    chars.next_if(|ch| ch.is_alphanumeric() || matches!(*ch, '_' | '$'))
+                {
                     token.push(ch);
                 }
             }
-            token.make_ascii_lowercase();
+            if tokens.last().map(String::as_str) != Some("constraint") {
+                token.make_ascii_lowercase();
+            }
         }
         tokens.push(token);
     }
     tokens
+}
+
+// SQLite exposes CHECK expressions only in the stored CREATE TABLE statement.
+fn check_mismatches(meta: &TableMeta, sql: &str) -> Vec<String> {
+    let expected = meta
+        .checks
+        .iter()
+        .filter(|check| !check.expression.sqlite.is_empty())
+        .map(|check| {
+            (
+                check.name.map(str::to_owned),
+                sql_tokens(check.expression.sqlite).join(" "),
+            )
+        })
+        .collect();
+    let mut live = Vec::new();
+    let tokens = sql_tokens(sql);
+    let mut depth = 0;
+    let mut start = None;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "(" => {
+                if depth == 1 && tokens[i - 1] == "check" {
+                    start = Some(i + 1);
+                }
+                depth += 1;
+            }
+            ")" => {
+                depth -= 1;
+                if depth != 1 {
+                    continue;
+                }
+                let Some(begin) = start.take() else { continue };
+                let name = (begin >= 4 && tokens[begin - 4] == "constraint").then(|| {
+                    let raw = &tokens[begin - 3];
+                    match raw.as_bytes()[0] {
+                        b'"' => raw[1..raw.len() - 1].replace("\"\"", "\""),
+                        b'\'' => raw[1..raw.len() - 1].replace("''", "'"),
+                        b'`' => raw[1..raw.len() - 1].replace("``", "`"),
+                        b'[' => raw[1..raw.len() - 1].to_owned(),
+                        _ => raw.clone(),
+                    }
+                });
+                live.push((name, tokens[begin..i].join(" ")));
+            }
+            _ => {}
+        }
+    }
+    crate::db::ddl::check_mismatches(meta.table, expected, live)
 }
 
 // PRAGMA table_xinfo identifies generated columns but omits their expressions.

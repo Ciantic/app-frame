@@ -307,6 +307,10 @@ CREATE TABLE event (
 Resolve the logical ID as a UUID wrapper and verify that it has a SQLite text codec. Match models and columns by SQL name, view outputs by exposed name and foreign keys by ordered endpoints. Constraint names and physical column order may differ.
 
 - Read shared annotations from the designated file even in a single-backend build of a portable service. Identical repetitions in the companion file are allowed. Reject conflicting or companion-only shared annotations.
+- Column and table `CHECK` constraints in `CREATE TABLE` need no annotation.
+  Matching names share one metadata entry with a predicate per dialect.
+  Checks may also be unnamed or exist in only one file. The live checker
+  matches unnamed checks by expression.
 - Read `@storage` independently in each file. Defaults, trigger bodies and generated expressions also belong to their own dialect.
 - Reject missing modeled objects, incompatible Rust representations, mismatched key semantics or different required input fields. Allow extra unmodeled backend objects.
 - For a service supporting only one database, its sole SQL file carries all annotations.

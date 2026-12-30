@@ -89,6 +89,7 @@ pub use merge::RenderedMerge;
 pub use merge::check_batch_preconditions as check_merge_preconditions;
 pub use model::AutoIncrement;
 pub use model::Cardinality;
+pub use model::CheckConstraint;
 pub use model::ColumnMeta;
 pub use model::DbType;
 pub use model::Deletable;

@@ -255,6 +255,30 @@ impl Schema {
                 ensure!(!o.pk.is_empty(), "{at}: {name} requires a primary key");
                 metadata.shape = Some(Shape::Table(name.to_owned()));
                 metadata.unique_keys = o.unique.clone();
+                for (i, source) in [pg_model, sq_model].into_iter().enumerate() {
+                    let Some(source) = source else { continue };
+                    for (name, sql) in &source.checks {
+                        if let Some(name) = name
+                            && let Some(check) = metadata
+                                .checks
+                                .iter_mut()
+                                .find(|c| c.name.as_ref().is_some_and(|n| n.value() == *name))
+                        {
+                            ensure!(
+                                check.expression[i].is_empty(),
+                                "{at}: duplicate check {name}"
+                            );
+                            check.expression[i] = sql.clone();
+                            continue;
+                        }
+                        let mut expression = [String::new(), String::new()];
+                        expression[i] = sql.clone();
+                        metadata.checks.push(CheckAnnotation {
+                            name: name.as_ref().map(|n| syn::LitStr::new(n, model.span())),
+                            expression,
+                        });
+                    }
+                }
             }
             if o.tags.has("tiebreaker") {
                 metadata.tiebreaker = Some(

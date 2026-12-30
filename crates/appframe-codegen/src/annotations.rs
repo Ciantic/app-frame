@@ -114,6 +114,7 @@ pub struct Annotations {
     pub sqlite_trigger_definitions: Vec<SqliteTriggerDefinition>,
     /// Unique keys in declaration order, from `#[db(unique)]`.
     pub unique_keys: Vec<Vec<String>>,
+    pub checks: Vec<CheckAnnotation>,
     /// Non-unique indexes in declaration order, from `#[db(index)]`.
     pub indexes: Vec<IndexAnnotation>,
     /// Optional `ORDER BY` tiebreaker columns, from `#[db(tiebreaker = [...])]`.
@@ -270,6 +271,12 @@ pub struct IndexAnnotation {
 }
 
 #[derive(Debug)]
+pub struct CheckAnnotation {
+    pub name: Option<LitStr>,
+    pub expression: [String; 2],
+}
+
+#[derive(Debug)]
 pub struct IndexInput {
     pub name: Option<String>,
     pub columns: Vec<String>,
@@ -400,6 +407,7 @@ pub struct ModelInput {
     pub triggers: Vec<TriggerInput>,
     pub sqlite_triggers: Vec<SqliteTriggerInput>,
     pub unique_keys: Vec<Vec<String>>,
+    pub checks: Vec<CheckAnnotation>,
     pub indexes: Vec<IndexInput>,
     pub tiebreaker: Option<Vec<String>>,
     pub query_permissions: Vec<String>,
@@ -447,6 +455,7 @@ pub(crate) fn resolve(input: &DeriveInput, mut model: ModelInput) -> syn::Result
         shape,
         fields: mut metadata,
         unique_keys: struct_unique_keys,
+        checks,
         indexes: index_inputs,
         tiebreaker,
         query_permissions,
@@ -980,6 +989,25 @@ pub(crate) fn resolve(input: &DeriveInput, mut model: ModelInput) -> syn::Result
         seen_unique_keys.push(sorted);
     }
 
+    if !table && !checks.is_empty() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "`#[db(check)]` is only legal on a table row",
+        ));
+    }
+    let mut check_names = std::collections::HashSet::new();
+    for check in &checks {
+        let Some(name) = &check.name else { continue };
+        if name.value().trim().is_empty() {
+            errors.push(syn::Error::new(
+                name.span(),
+                "`check` name must not be empty",
+            ));
+        } else if !check_names.insert(name.value()) {
+            errors.push(syn::Error::new(name.span(), "duplicate `check` name"));
+        }
+    }
+
     let indexes = resolve_indexes(index_inputs, model_table, &columns, &mut errors);
     if !table && !indexes.is_empty() {
         errors.push(syn::Error::new(
@@ -1117,6 +1145,7 @@ pub(crate) fn resolve(input: &DeriveInput, mut model: ModelInput) -> syn::Result
         postgres_trigger_definitions,
         sqlite_trigger_definitions,
         unique_keys,
+        checks,
         indexes,
         tiebreaker,
         query_permissions,
@@ -1282,6 +1311,7 @@ fn model_attributes(
         triggers,
         sqlite_triggers,
         unique_keys,
+        checks,
         indexes,
         tiebreaker,
         query_permissions,
@@ -1297,7 +1327,7 @@ fn model_attributes(
                 }
                 *shape = Some(Shape::Table(value.value()));
             } else if meta.path.is_ident("subquery") {
-                let sql = parse_dialect_sql(&meta, engine, "subquery")?;
+                let sql = parse_dialect_sql(&meta, engine, "subquery", None)?;
                 if shape.is_some() {
                     return Err(meta.error(shape_conflict(shape, "subquery")));
                 }
@@ -1331,6 +1361,14 @@ fn model_attributes(
                     );
                 };
                 unique_keys.push(columns);
+            } else if meta.path.is_ident("check") {
+                let mut name = None;
+                let expression = parse_dialect_sql(&meta, engine, "check", Some(&mut name))?;
+                let name = name.ok_or_else(|| meta.error("`check` requires `name`"))?;
+                checks.push(CheckAnnotation {
+                    name: Some(name),
+                    expression,
+                });
             } else if meta.path.is_ident("index") {
                 indexes.push(parse_index(meta)?);
             } else if meta.path.is_ident("tiebreaker") {
@@ -1356,8 +1394,8 @@ fn model_attributes(
             } else {
                 return Err(meta.error(
                     "unknown attribute; the struct accepts `table`, `subquery`, `fragment`, \
-                     `pg_trigger`, `unique`, `index`, `tiebreaker`, `query_permission` or \
-                     `relation`",
+                     `pg_trigger`, `unique`, `check`, `index`, `tiebreaker`, `query_permission` \
+                     or `relation`",
                 ));
             }
 
@@ -1521,7 +1559,7 @@ fn field_annotations(
             } else if meta.path.is_ident("generated") {
                 if annotations
                     .generated
-                    .replace(parse_dialect_sql(&meta, engine, "generated")?)
+                    .replace(parse_dialect_sql(&meta, engine, "generated", None)?)
                     .is_some()
                 {
                     return Err(meta.error("duplicate `generated`"));
@@ -1708,10 +1746,19 @@ fn parse_dialect_sql(
     meta: &syn::meta::ParseNestedMeta<'_>,
     engine: Option<&str>,
     kind: &str,
+    mut name: Option<&mut Option<LitStr>>,
 ) -> syn::Result<[String; 2]> {
     let mut postgres = None;
     let mut sqlite = None;
     meta.parse_nested_meta(|option| {
+        if option.path.is_ident("name")
+            && let Some(slot) = name.as_deref_mut()
+        {
+            if slot.replace(option.value()?.parse()?).is_some() {
+                return Err(option.error("duplicate `name`"));
+            }
+            return Ok(());
+        }
         let slot = if option.path.is_ident("postgres") {
             &mut postgres
         } else if option.path.is_ident("sqlite") {
@@ -4129,6 +4176,40 @@ mod tests {
             message.contains("`truncate` requires `level = statement`"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn checks_require_unique_names_and_sql_for_each_backend() {
+        let model = r#"
+            #[db(table = "item")]
+            #[db(check(name = "positive", postgres = "id > 0", sqlite = "id > 0"))]
+            struct Item {
+                #[db(primary_key)]
+                #[db(pgtype = "bigint")]
+                #[db(sqlite_type = "integer")]
+                id: i64,
+            }
+        "#;
+        let parsed = parse_model(model).unwrap();
+        assert_eq!(parsed.checks[0].name.as_ref().unwrap().value(), "positive");
+        assert_eq!(parsed.checks[0].expression, ["id > 0", "id > 0"]);
+        let single = model.replace(", sqlite = \"id > 0\"", "");
+        assert!(error(&single).contains("requires both"));
+        let pg = format!("#[db_backend(Postgres)] {single}");
+        assert_eq!(
+            parse_model(&pg).unwrap().checks[0].expression,
+            ["id > 0", ""]
+        );
+        assert!(error(&model.replace("positive", " ")).contains("name must not be empty"));
+        assert!(error(&model.replace("id > 0", " ")).contains("must not be empty"));
+        assert!(error(&model.replace("name = \"positive\", ", "")).contains("requires `name`"));
+        let duplicate =
+            format!(r#"#[db(check(name = "positive", postgres = "true", sqlite = "1"))] {model}"#);
+        assert!(error(&duplicate).contains("duplicate `check` name"));
+        let fragment = model
+            .replace("table = \"item\"", "fragment")
+            .replace("#[db(primary_key)]", "");
+        assert!(error(&fragment).contains("only legal on a table row"));
     }
 
     #[test]

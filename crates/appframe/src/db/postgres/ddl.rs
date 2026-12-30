@@ -59,6 +59,20 @@ pub(crate) fn generate_body(
     Ok(statements.join("\n\n"))
 }
 
+fn key_identifier(meta: &TableMeta, name: &str, problems: &mut Vec<String>) -> String {
+    if meta
+        .checks
+        .iter()
+        .any(|check| check.name == Some(name) && !check.expression.postgres.is_empty())
+    {
+        problems.push(format!(
+            "{}: check constraint \"{name}\" conflicts with a generated key",
+            meta.table
+        ));
+    }
+    identifier(name, problems)
+}
+
 fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
     let mut definitions = Vec::new();
     for column in meta.columns {
@@ -67,22 +81,37 @@ fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
     let primary_key = quoted_columns(meta.primary_key, problems);
     definitions.push(format!(
         "    constraint {} primary key ({primary_key})",
-        identifier(&format!("{}_pkey", meta.table), problems),
+        key_identifier(meta, &format!("{}_pkey", meta.table), problems),
     ));
     for key in meta.unique_keys {
         let name = format!("{}_{}_key", meta.table, key.columns.join("_"));
         definitions.push(format!(
             "    constraint {} unique ({})",
-            identifier(&name, problems),
+            key_identifier(meta, &name, problems),
             quoted_columns(key.columns, problems),
         ));
     }
+
+    definitions.extend(check_definitions(meta, problems));
 
     format!(
         "create table {} (\n{}\n);",
         identifier(meta.table, problems),
         definitions.join(",\n"),
     )
+}
+
+pub(super) fn check_definitions(meta: &TableMeta, problems: &mut Vec<String>) -> Vec<String> {
+    meta.checks
+        .iter()
+        .filter(|check| !check.expression.postgres.is_empty())
+        .map(|check| {
+            crate::db::ddl::check_definition(
+                check.name.map(|name| identifier(name, problems)),
+                check.expression.postgres,
+            )
+        })
+        .collect()
 }
 
 fn column_definition(column: &ColumnMeta, problems: &mut Vec<String>) -> String {
@@ -136,7 +165,7 @@ fn foreign_keys(
         let mut statement = format!(
             "alter table {} add constraint {} foreign key ({}) references {} ({})",
             identifier(meta.table, problems),
-            identifier(&name, problems),
+            key_identifier(meta, &name, problems),
             quoted_columns(foreign_key.columns, problems),
             identifier(foreign_key.table, problems),
             quoted_columns(foreign_key.referenced_columns, problems),

@@ -70,6 +70,7 @@ pub(super) fn read(input: &mut Input) -> Result<Objects> {
                 ..
             }) => {
                 let ranges = input.groups(start, end, false)?;
+                obj.checks = input.checks(&ranges, str::to_owned);
                 let mut ranges = ranges.iter();
                 for c in columns.iter() {
                     let key = name(c.col_name.0);

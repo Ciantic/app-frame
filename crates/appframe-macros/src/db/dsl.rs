@@ -261,6 +261,7 @@ struct ModelDef {
     without: Vec<Ident>,
     foreign_keys: Vec<ForeignKeyDef>,
     unique: Vec<Vec<Ident>>,
+    checks: Vec<CheckAnnotation>,
     indexes: Vec<IndexDef>,
     relations: Vec<RelationDef>,
     filters: Vec<FilterDef>,
@@ -540,6 +541,30 @@ impl Parse for ForeignKeyDef {
     }
 }
 
+struct CheckDef(CheckAnnotation);
+
+impl Parse for CheckDef {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let name = parse_ident_or_litstr(input)?;
+        input.parse::<Token![:]>()?;
+        let body;
+        braced!(body in input);
+        let expression = parse_dialect_sql(&body)?;
+        for sql in &expression {
+            if sql.value().trim().is_empty() {
+                return Err(syn::Error::new(
+                    sql.span(),
+                    "`check` expression must not be empty",
+                ));
+            }
+        }
+        Ok(Self(CheckAnnotation {
+            name: Some(name),
+            expression: expression.map(|sql| sql.value()),
+        }))
+    }
+}
+
 impl Parse for IndexDef {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         if input.peek(syn::token::Paren) {
@@ -792,6 +817,7 @@ impl ModelDef {
         let mut sql = None;
         let mut foreign_keys = None;
         let mut unique = None;
+        let mut checks = None;
         let mut indexes = None;
         let mut relations = None;
         let mut filters = None;
@@ -889,6 +915,12 @@ impl ModelDef {
                     }
                     unique = Some(items);
                 }
+                "checks" => {
+                    if checks.is_some() {
+                        return Err(syn::Error::new(section.span(), "duplicate `checks`"));
+                    }
+                    checks = Some(parse_bracketed_list::<CheckDef>(&body)?);
+                }
                 "indexes" => {
                     if indexes.is_some() {
                         return Err(syn::Error::new(section.span(), "duplicate `indexes`"));
@@ -969,6 +1001,11 @@ impl ModelDef {
             without: without.unwrap_or_default(),
             foreign_keys: foreign_keys.unwrap_or_default(),
             unique: unique.unwrap_or_default(),
+            checks: checks
+                .unwrap_or_default()
+                .into_iter()
+                .map(|check| check.0)
+                .collect(),
             indexes: indexes.unwrap_or_default(),
             relations: relations.unwrap_or_default(),
             filters: filters.unwrap_or_default(),
@@ -1165,6 +1202,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
     };
     let mut metadata = ModelInput {
         shape: Some(shape),
+        checks: model.checks,
         ..Default::default()
     };
     let names = |ids: &[Ident]| ids.iter().map(plain_name).collect::<Vec<_>>();

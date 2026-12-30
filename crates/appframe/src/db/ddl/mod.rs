@@ -25,7 +25,7 @@ pub struct DdlSchema {
 }
 
 impl DdlSchema {
-    /// Renders this service's tables, keys, indexes and triggers for `source`.
+    /// Renders this service's tables, keys, checks, indexes and triggers for `source`.
     pub fn generate(&self, source: &(impl HasDialect + ?Sized)) -> Result<String, Vec<String>> {
         match self.source {
             SchemaSource::Handwritten(_) => Err(vec![format!(
@@ -167,6 +167,56 @@ fn format_combined_sql(fragments: &[(&'static str, String)]) -> String {
         );
     }
     body
+}
+
+pub(crate) fn check_definition(name: Option<String>, expression: &str) -> String {
+    let prefix = name.map(|n| format!("constraint {n} ")).unwrap_or_default();
+    // A trailing line comment must end before the closing parenthesis.
+    let end = if expression.contains("--") {
+        "\n    "
+    } else {
+        ""
+    };
+    format!("    {prefix}check ({expression}{end})")
+}
+
+pub(crate) fn check_mismatches(
+    table: &str,
+    mut expected: Vec<(Option<String>, String)>,
+    mut live: Vec<(Option<String>, String)>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    // Match explicit names first, since PostgreSQL assigns names even to anonymous checks.
+    expected.sort_by_key(|(name, _)| name.is_none());
+    for (name, expression) in expected {
+        let Some(name) = name else {
+            if let Some(i) = live.iter().position(|(_, sql)| *sql == expression) {
+                live.remove(i);
+            } else {
+                problems.push(format!("{table}: missing check constraint {expression}"));
+            }
+            continue;
+        };
+        match live.iter().position(|(key, _)| key.as_ref() == Some(&name)) {
+            None => problems.push(format!("{table}: check constraint \"{name}\" is missing")),
+            Some(i) => {
+                let (_, actual) = live.remove(i);
+                if actual != expression {
+                    problems.push(format!(
+                        "{table}: check constraint \"{name}\" is {actual}, the model says \
+                         {expression}"
+                    ));
+                }
+            }
+        }
+    }
+    for (name, expression) in live {
+        let label = name.map(|n| format!("\"{n}\"")).unwrap_or(expression);
+        problems.push(format!(
+            "{table}: check constraint {label} has no model declaration"
+        ));
+    }
+    problems
 }
 
 /// Renders the `owned` tables for `source`, using `known` to validate cross-table targets.

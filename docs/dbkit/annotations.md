@@ -10,7 +10,8 @@ key, which one carries the optimistic-locking token, which ones are audit
 columns, which columns the database fills in from a default, which comparisons
 each column may be queried with, and whether it may be sorted. They also
 describe related non-column fields, foreign keys, unique keys, non-unique
-indexes, trigger definitions and generated columns. Every field carries both
+indexes, check constraints, trigger definitions and generated columns.
+Every field carries both
 `pgtype` and `sqlite_type` unless it is flattened, is a relation, or its type declares one with
 `#[derive(DbType)]`, and a table row needs a primary key; the other annotations
 are opt-in.
@@ -104,8 +105,8 @@ role-annotated fields never are.
   `fragment` makes it a column group.
 - `#[db(pg_trigger = "...")]` or `#[db(pg_trigger(...))]` on a table row or a
   scalar field of a table row, repeatable; `#[db(unique)]` on a field,
-  `#[db(unique(columns = [...]))]` and `#[db(index(columns = [...]))]` on a
-  table row.
+  `#[db(unique(columns = [...]))]`, `#[db(check(...))]` and
+  `#[db(index(columns = [...]))]` on a table row.
 - `#[db(relation(...))]` on a table row or subquery, repeatable; generates
   `Model::{NAME}` and registers includable edges in `QueryGraph::add_model`.
 - `#[db(pgtype = "...")]` on every field that is not `#[db(flatten)]`,
@@ -134,7 +135,7 @@ role-annotated fields never are.
 - One annotation per line, each in its own `#[db(...)]` attribute.
 - Put the role first, followed by `pgtype`, `sqlite_type`, `pgdefault`,
   `sqlite_default`, query operators, ordering and constraints.
-- Struct-level `pg_trigger`, `unique(columns = [...])` and
+- Struct-level `pg_trigger`, `check(...)`, `unique(columns = [...])` and
   `index(columns = [...])` follow the shape annotation.
 - `#[serde(...)]` attributes follow the `#[db(...)]` block.
 - A `#[db(flatten)]` field carries that annotation alone.
@@ -754,6 +755,48 @@ pub struct Invoice { /* ... */ }
 - The schema test compares `pg_index` unique, non-primary indexes in both
   directions, ignoring partial and expression indexes.
 
+## `check`
+
+Declare named constraints on the table. Each expression can refer to one or
+more columns. Supply just the predicate, without the surrounding `CHECK (...)`.
+The generator quotes the constraint name and inserts the selected SQL verbatim
+into `CREATE TABLE`.
+
+In a `db_model!` table, use an identifier or a string literal for each name.
+
+```rust
+checks: [
+    "chk-device-location": {
+        postgres: "num_nonnulls(space_id, estate_id, building_id, floor_id) <= 1",
+        sqlite: "(space_id is not null) + (estate_id is not null) +
+                 (building_id is not null) + (floor_id is not null) <= 1",
+    },
+    "chk-device-state": {
+        postgres: "jsonb_typeof(state) = 'object'",
+        sqlite: "json_type(state) = 'object'",
+    },
+]
+```
+
+With `DbModel`, put one attribute per constraint after `#[db(table = "...")]`.
+
+```rust
+#[db(check(
+    name = "chk-device-state",
+    postgres = "jsonb_typeof(state) = 'object'",
+    sqlite = "json_type(state) = 'object'"
+))]
+```
+
+- Names must be nonempty and unique within the table. Both expressions are
+  required unless the derive specifies a single backend with `#[db_backend(...)]`.
+- The database validates the SQL when it creates the table. A check permits a
+  null result, so use a non-nullable column when a value is required.
+- The live schema check reports missing, extra and changed constraints.
+  PostgreSQL compares definitions parsed by the server on a temporary table.
+  SQLite compares tokens from the stored table SQL, ignoring whitespace and
+  comments outside literals. Equivalent rewrites can still report drift.
+
 ## `index`
 
 Declares a non-unique index for metadata, the schema test and the schema
@@ -813,6 +856,7 @@ Every rule below produces a compile error.
 - A field-level `#[db(unique)]` is legal only on a scalar, non-primary-key field
   of a table row. The struct form needs a non-empty `columns` list of scalar
   columns, without repeats, and a key that is not exactly the primary key.
+- `#[db(check)]` requires a table row, a unique name and nonempty predicates.
 - `#[db(index)]` is legal only on a table row. It needs a non-empty `columns`
   list of scalar columns and an optional non-empty `name`; repeating a column
   or an index is an error.
@@ -841,7 +885,7 @@ Every rule below produces a compile error.
   error.
 - `orderable` appears at most once per field and takes no value.
 - The `DbModel` struct attribute accepts `table`, `subquery`, `fragment`,
-  `pg_trigger`, `sqlite_trigger`, `unique` and `index`. Fields accept
+  `pg_trigger`, `sqlite_trigger`, `unique`, `check` and `index`. Fields accept
   `pgtype`, `sqlite_type`, `pgdefault`, `sqlite_default`, `default_sql`,
   `query_ops`, `orderable`, `pg_trigger`, `generated`,
   `unique`, `foreign_key`, `relation`, `flatten` and the five roles. The
@@ -878,7 +922,7 @@ For reference when reading a compile failure:
 - `` `DbModel` can only be derived for structs ``
 - `` `DbModel` requires named fields ``
 - `` missing `#[db(table = "...")]`, `#[db(subquery(postgres = "...", sqlite = "..."))]` or `#[db(fragment)]` ``
-- ``unknown attribute; the struct accepts `table`, `subquery`, `fragment`, `pg_trigger`, `unique` or `index` ``
+- ``unknown attribute; the struct accepts `table`, `subquery`, `fragment`, `pg_trigger`, `unique`, `check` or `index` ``
 - `` `table` must not be empty ``
 - `` `subquery` must not be empty ``
 - `` `subquery` must not end with a semicolon; the query is wrapped in parentheses ``
@@ -995,6 +1039,8 @@ matches `Meta` and panics on the other variants:
   actions.
 - `unique_keys` — every field-level `#[db(unique)]` and struct-level
   `#[db(unique(columns = [...]))]`, with its column list.
+- `checks` — each `CheckConstraint` in declaration order, with an optional name and a `DialectSql` expression.
+  [Schema-first](schema-first.md) models can also include unnamed checks.
 - `indexes` — every `#[db(index)]` with its resolved name and column list.
 - `triggers` — every `#[db(pg_trigger)]` declaration in declaration order as a
   `appframe::db::TriggerRef { name, table }`. `table` is `on = "..."` or the model's
@@ -1549,7 +1595,7 @@ assert!(
 Each problem is one line naming the table and column, so a failing test says
 what to fix. The check covers names and nullability from
 `information_schema.columns`, tables without a model, types and defaults,
-generated columns, foreign keys and their actions, unique indexes, non-unique
+generated columns, check constraints, foreign keys and their actions, unique indexes, non-unique
 indexes, triggers, and a column declared more than once — which is what two
 `#[db(flatten)]` fragments sharing a column name produce.
 Types are compared structurally: the helper creates a temporary table whose
@@ -1605,9 +1651,8 @@ These are deliberately out of scope until a model needs them:
 - Marking a column unselectable: every column becomes a `<Model>Column`
   variant today, so restricting a sensitive column such as a token hash needs a
   new annotation.
-- Generating `schema.sql` covers tables, keys, indexes and triggers, but not
-  check constraints, domains, extensions or other unmodelled DDL. See
+- Generating `schema.sql` omits domains, extensions and other unmodelled DDL. See
   [Schema SQL generator](schema-generator.md).
 - Stored generated columns: `#[db(generated)]` describes a virtual column.
-- Propagating foreign keys, unique keys, indexes or triggers through
+- Propagating foreign keys, unique keys, checks, indexes or triggers through
   `#[db(flatten)]` fragments.

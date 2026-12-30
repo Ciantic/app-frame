@@ -270,6 +270,20 @@ pub(crate) fn expand(
                 })
                 .collect();
 
+            let checks = annotations.checks.iter().map(|check| {
+                let name = match &check.name {
+                    Some(name) => quote!(::core::option::Option::Some(#name)),
+                    None => quote!(::core::option::Option::None),
+                };
+                let [pg, sq] = &check.expression;
+                quote! {
+                    ::appframe::db::CheckConstraint {
+                        name: #name,
+                        expression: ::appframe::db::DialectSql { postgres: #pg, sqlite: #sq },
+                    }
+                }
+            });
+
             let indexes: Vec<TokenStream2> = annotations
                 .indexes
                 .iter()
@@ -457,6 +471,7 @@ pub(crate) fn expand(
                         columns: ::std::boxed::Box::leak(columns.into_boxed_slice()),
                         foreign_keys: ::std::boxed::Box::leak(foreign_keys.into_boxed_slice()),
                         unique_keys: ::std::boxed::Box::leak(unique_keys.into_boxed_slice()),
+                        checks: &[#(#checks),*],
                         indexes: ::std::boxed::Box::leak(indexes.into_boxed_slice()),
                         triggers: ::std::boxed::Box::leak(triggers.into_boxed_slice()),
                         postgres_trigger_definitions:

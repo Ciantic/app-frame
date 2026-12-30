@@ -99,6 +99,15 @@ fn create_table(meta: &TableMeta, known: &BTreeSet<&str>, problems: &mut Vec<Str
     for key in meta.unique_keys {
         definitions.push(format!("    unique ({})", quoted_columns(key.columns)));
     }
+    for check in meta.checks {
+        if check.expression.sqlite.is_empty() {
+            continue;
+        }
+        definitions.push(crate::db::ddl::check_definition(
+            check.name.map(identifier),
+            check.expression.sqlite,
+        ));
+    }
     definitions.extend(foreign_keys(meta, known, problems));
 
     format!(

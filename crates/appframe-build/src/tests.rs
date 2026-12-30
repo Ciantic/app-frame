@@ -359,3 +359,28 @@ fn single_backend_newtypes_have_branded_schemas() {
     #[cfg(feature = "sqlite")]
     check(compile("", sql).unwrap());
 }
+
+#[cfg(all(feature = "postgres", feature = "sqlite"))]
+#[test]
+fn preserves_named_and_backend_specific_checks() {
+    let pg = r#"-- @model
+CREATE TABLE item (
+    id BIGINT PRIMARY KEY,
+    CONSTRAINT "chk-item" CHECK (greatest(id, 0) > 0)
+);"#;
+    let sq = r#"CREATE TABLE item (
+    id INTEGER PRIMARY KEY CHECK (id != 42) CONSTRAINT Positive CHECK (id > 0),
+    CONSTRAINT "chk-item" CHECK (max(id, 0) > 0)
+);"#;
+    let code = compile(pg, sq).unwrap();
+    assert_eq!(code.matches("::CheckConstraint {").count(), 3);
+    assert!(code.contains("\"Positive\""));
+    for text in [
+        "chk-item",
+        "id != 42",
+        "greatest(id, 0) > 0",
+        "max(id, 0) > 0",
+    ] {
+        assert!(code.contains(text), "{code}");
+    }
+}

@@ -143,6 +143,7 @@ pub(super) fn read(input: &mut Input) -> Result<Objects> {
             }
         } else if let N::CreateStmt(t) = stmt {
             let ranges = input.groups(start, end, false)?;
+            obj.checks = input.checks(&ranges, str::to_ascii_lowercase);
             ensure!(
                 ranges.len() == t.table_elts.len(),
                 "unsupported table elements in {name}"

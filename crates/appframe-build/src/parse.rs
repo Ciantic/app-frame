@@ -105,6 +105,51 @@ impl Input<'_> {
         std::mem::take(&mut self.tokens[i].tags)
     }
 
+    fn checks(
+        &self,
+        ranges: &[std::ops::Range<usize>],
+        unquoted_name: fn(&str) -> String,
+    ) -> Vec<(Option<String>, String)> {
+        let mut checks = Vec::new();
+        for range in ranges {
+            let tokens = &self.tokens[range.clone()];
+            let mut depth = 0;
+            let mut check = None;
+            for (i, token) in tokens.iter().enumerate() {
+                match token.text {
+                    "(" => {
+                        if depth == 0 && i > 0 && tokens[i - 1].text.eq_ignore_ascii_case("check") {
+                            let name = (i >= 3
+                                && tokens[i - 3].text.eq_ignore_ascii_case("constraint"))
+                            .then(|| {
+                                let raw = tokens[i - 2].text;
+                                match raw.as_bytes()[0] {
+                                    b'"' => raw[1..raw.len() - 1].replace("\"\"", "\""),
+                                    b'\'' => raw[1..raw.len() - 1].replace("''", "'"),
+                                    b'`' => raw[1..raw.len() - 1].replace("``", "`"),
+                                    b'[' => raw[1..raw.len() - 1].to_owned(),
+                                    _ => unquoted_name(raw),
+                                }
+                            });
+                            check = Some((name, token.start + 1));
+                        }
+                        depth += 1;
+                    }
+                    ")" => {
+                        depth -= 1;
+                        if depth == 0
+                            && let Some((name, start)) = check.take()
+                        {
+                            checks.push((name, self.sql[start..token.start].to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        checks
+    }
+
     fn groups(&self, start: usize, end: usize, view: bool) -> Result<Vec<std::ops::Range<usize>>> {
         let mut depth = 0;
         let mut begin = None;

@@ -115,7 +115,7 @@ async fn column_mismatches(
 ) -> sqlx::Result<Vec<String>> {
     let mut problems = Vec::new();
     let probe = format!("pgtype_probe_{}", meta.table);
-    let definition: Vec<String> = meta
+    let mut definition: Vec<String> = meta
         .columns
         .iter()
         .map(|column| {
@@ -144,6 +144,7 @@ async fn column_mismatches(
             }
         })
         .collect();
+    definition.extend(super::ddl::check_definitions(meta, &mut problems));
     let generated = meta.columns.iter().any(|column| column.generated.is_some());
     let has_identity = meta
         .columns
@@ -190,12 +191,42 @@ async fn column_mismatches(
                 (false, true) => "`pgdefault` or `auto_increment`",
                 (false, false) => "`pgdefault`",
             };
+            let annotation = if meta.checks.is_empty() {
+                annotation.to_owned()
+            } else {
+                format!("{annotation} or `check`")
+            };
             format!(
                 "{}: {annotation} is not valid in a column definition: {error}",
                 meta.table
             )
         }]);
     }
+
+    let checks: Vec<(bool, String, String)> = sqlx::query_as(
+        "SELECT conrelid = to_regclass($1), conname, pg_get_constraintdef(oid)
+         FROM pg_constraint WHERE contype = 'c'
+           AND conrelid IN (to_regclass($1), to_regclass($2))
+         ORDER BY conname",
+    )
+    .bind(format!("pg_temp.\"{probe}\""))
+    .bind(format!("\"{}\"", meta.table))
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut expected = Vec::new();
+    let mut live = Vec::new();
+    for (is_probe, name, definition) in checks {
+        if is_probe {
+            let named = meta
+                .checks
+                .iter()
+                .any(|c| c.name == Some(name.as_str()) && !c.expression.postgres.is_empty());
+            expected.push((named.then_some(name), definition));
+        } else {
+            live.push((Some(name), definition));
+        }
+    }
+    problems.extend(crate::db::ddl::check_mismatches(meta.table, expected, live));
 
     let columns: Vec<ProbeColumn> = sqlx::query_as(
         "SELECT probe.attname AS name,

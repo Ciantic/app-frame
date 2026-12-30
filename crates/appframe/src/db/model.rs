@@ -134,6 +134,13 @@ pub struct UniqueKey {
     pub columns: &'static [&'static str],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckConstraint {
+    pub name: Option<&'static str>,
+    /// Schema-first models leave the expression empty for a dialect without this check.
+    pub expression: crate::db::DialectSql,
+}
+
 /// A non-unique index declared with `#[db(index(columns = [...]))]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Index {
@@ -285,6 +292,7 @@ pub struct TableMeta {
     pub foreign_keys: &'static [ForeignKey],
     /// Unique keys declared with `#[db(unique)]`, in declaration order.
     pub unique_keys: &'static [UniqueKey],
+    pub checks: &'static [CheckConstraint],
     /// Non-unique indexes declared with `#[db(index)]`, in declaration order.
     pub indexes: &'static [Index],
     /// Every trigger declaration in declaration order, including triggers installed on another table.

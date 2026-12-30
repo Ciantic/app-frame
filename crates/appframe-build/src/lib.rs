@@ -24,6 +24,7 @@ struct Object {
     columns: IndexMap<String, Column>,
     pk: Vec<String>,
     unique: Vec<Vec<String>>,
+    checks: Vec<(Option<String>, String)>,
     fks: Vec<Foreign>,
 }
 

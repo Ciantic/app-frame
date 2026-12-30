@@ -46,7 +46,7 @@ The header is followed by a blank line and the DDL.
 
 - Tables and columns in declaration order, including flattened columns.
 - Column types, nullability, defaults and virtual generated expressions.
-- Primary keys and unique keys.
+- Primary keys, unique keys and [named checks](annotations.md#check) with per-dialect predicates.
 - Non-unique indexes from `#[db(index(columns = [...], name = "..."))]`.
 - Foreign keys, including `on delete` and `on update` actions.
 - Trigger declarations and full definitions: target table, timing, events,
@@ -63,7 +63,7 @@ In `appframe::db::schema`:
 
 ```rust
 impl Schema {
-    /// Renders this service's tables, keys, indexes and triggers from its models.
+    /// Renders this service's tables, keys, checks, indexes and triggers from its models.
     pub fn generate(&self) -> Result<String, Vec<String>>;
 
     /// Generates this schema's SQL and writes it to `path`, creating parent directories if needed.
@@ -88,7 +88,7 @@ service once, so a diamond such as `C -> A, B` and `A -> B` applies `B` once.
 
 ## Output order
 
-1. Tables, with columns, primary keys and unique constraints inline.
+1. Tables, with columns, primary keys, unique constraints and checks inline.
 2. Foreign keys as `alter table ... add constraint ...`.
 3. Non-unique indexes.
 4. Trigger functions, deduplicated by name and sorted by name.
@@ -103,6 +103,7 @@ cycles do not affect the generated fragment. The generator does not emit
 - Primary key: `<table>_pkey`.
 - Unique key: `<table>_<columns>_key`.
 - Foreign key: `<table>_<columns>_fkey`.
+- The PostgreSQL generator rejects check names that collide with generated key names on the same table.
 - Index: the annotation's `name`, or `<table>_<columns>_idx`.
 - Function and trigger names come from the annotations.
 
@@ -171,7 +172,7 @@ applied through its `Schema`.
 
 The generator does not create:
 
-- Check or exclusion constraints.
+- Exclusion constraints.
 - Deferrable constraints.
 - Partial, expression, covering or concurrent indexes.
 - Stored generated columns; `generated` is virtual only.
@@ -180,7 +181,7 @@ The generator does not create:
 - Grants, row-level security, policies, comments, collations, partitioning or
   table storage parameters.
 
-A column default or generated expression may reference a function, domain or
+A check, column default or generated expression may reference a function, domain or
 extension that the generated file does not create. Those must exist before the
 schema is applied. The generated file is not a migration.
 

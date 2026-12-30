@@ -49,7 +49,8 @@ db_model! {
   Pair `#[db(pgdefault = "now()")]` with `#[db(sqlite_default = SQLITE_NOW_EXPR)]`.
   Both types are required on a `DbType`. Fields can inherit both types by
   omitting them and both defaults with `#[db(pgdefault = inherit)]`.
-- SQLite schema checks compare trigger definitions and generated expressions
+- Use [`checks`](annotations.md#check) for named table constraints with a predicate per dialect.
+- SQLite schema checks compare triggers, checks and generated expressions
   token by token. Equivalent rewrites can still report drift.
 - Use `virtual(postgres: "...", sqlite: "...")` for generated expressions and
   `sql: { postgres: "...", sqlite: "..." }` for a subquery's row source.
