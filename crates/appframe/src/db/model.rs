@@ -145,6 +145,7 @@ pub struct CheckConstraint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Index {
     pub name: &'static str,
+    pub sqlite_name: &'static str,
     pub columns: &'static [&'static str],
 }
 

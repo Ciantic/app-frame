@@ -289,10 +289,12 @@ pub(crate) fn expand(
                 .iter()
                 .map(|index| {
                     let name = &index.name;
+                    let sqlite_name = &index.sqlite_name;
                     let columns: Vec<&str> = index.columns.iter().map(String::as_str).collect();
                     quote! {
                         ::appframe::db::Index {
                             name: #name,
+                            sqlite_name: #sqlite_name,
                             columns: &[#(#columns),*],
                         }
                     }

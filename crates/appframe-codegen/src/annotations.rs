@@ -267,6 +267,7 @@ pub struct ResolvedForeignKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexAnnotation {
     pub name: String,
+    pub sqlite_name: String,
     pub columns: Vec<String>,
 }
 
@@ -1412,6 +1413,13 @@ fn model_attributes(
     {
         errors.push(syn::Error::new(span, "`table` must not be empty"));
     }
+    if let Some(Shape::Table(name)) = shape
+        && engine != Some("Sqlite")
+        && let Some((schema, table)) = name.split_once('.')
+        && (schema.trim().is_empty() || table.trim().is_empty() || table.contains('.'))
+    {
+        errors.push(syn::Error::new(span, "expected `table` or `schema.table`"));
+    }
     if let Some(Shape::SubQuery(sql)) = shape {
         if (engine != Some("Sqlite") && sql[0].trim().is_empty())
             || (engine != Some("Postgres") && sql[1].trim().is_empty())
@@ -2122,15 +2130,17 @@ fn resolve_indexes(
             seen.push(column.clone());
         }
 
-        let name = name.unwrap_or_else(|| {
-            let mut name = model_table.to_owned();
-            for column in &index_columns {
-                name.push('_');
-                name.push_str(column);
+        let (name, sqlite_name) = match name {
+            Some(name) => (name.clone(), name),
+            None => {
+                let table = model_table.rsplit('.').next().unwrap();
+                let suffix = index_columns.join("_");
+                (
+                    format!("{table}_{suffix}_idx"),
+                    format!("{model_table}_{suffix}_idx"),
+                )
             }
-            name.push_str("_idx");
-            name
-        });
+        };
         if indexes
             .iter()
             .any(|existing| existing.name == name || existing.columns == index_columns)
@@ -2140,6 +2150,7 @@ fn resolve_indexes(
 
         indexes.push(IndexAnnotation {
             name,
+            sqlite_name,
             columns: index_columns,
         });
     }
@@ -2564,6 +2575,19 @@ mod tests {
 
     fn error(source: &str) -> String {
         parse_model(source).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn rejects_malformed_qualified_tables() {
+        for table in [".device", "resources.", "db.resources.device"] {
+            let message = error(&format!(
+                r#"#[db(table = "{table}")] struct Device {{ #[db(primary_key)] id: i64 }}"#
+            ));
+            assert!(
+                message.contains("expected `table` or `schema.table`"),
+                "{message}"
+            );
+        }
     }
 
     fn names(idents: &[Ident]) -> Vec<String> {
@@ -4239,10 +4263,12 @@ mod tests {
             [
                 IndexAnnotation {
                     name: "widget_name_idx".to_owned(),
+                    sqlite_name: "widget_name_idx".to_owned(),
                     columns: vec!["name".to_owned()],
                 },
                 IndexAnnotation {
                     name: "widget_tenant_name_idx".to_owned(),
+                    sqlite_name: "widget_tenant_name_idx".to_owned(),
                     columns: vec!["tenant_id".to_owned(), "name".to_owned()],
                 },
             ]

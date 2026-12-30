@@ -36,6 +36,41 @@ and [Delete builder](delete-builder.md) document the generated queries. The
 same `#[derive(DbModel)]` expansion also generates the model's selectable
 column enum, `<Model>Column`. The accepted syntax stays as documented here.
 
+## Schema-qualified tables and views
+
+Use `#[db(table = "resources.device")]` or `table Device("resources.device")`
+in `db_model!`. Supply the names without SQL quotes. PostgreSQL renders
+`"resources"."device"` for queries, relation includes and writes. Unqualified
+names use the connection's search path. SQLite treats `resources.device` as
+one literal table name, even when a database named `resources` is attached.
+For an unnamed index on `name`, PostgreSQL uses `device_name_idx` in the
+table's schema and SQLite uses `resources.device_name_idx`. Explicit index
+names stay unchanged.
+
+For an updatable PostgreSQL view, declare the underlying key and mark computed
+columns with `#[db(readonly)]` or `= readonly` in `db_model!`. For example,
+
+```rust
+db_model! {
+    pub table Device("resources.device") {
+        columns: {
+            id: i64 as postgres("bigint") and sqlite("integer"),
+            name: String as postgres("text") and sqlite("text"),
+            breadcrumb: serde_json::Value as postgres("jsonb") and sqlite("text") = readonly,
+        }
+
+        primary_key: id,
+    }
+}
+```
+
+Create schemas and views in handwritten SQL. Generated DDL creates tables in
+existing schemas. Use the same qualified name in foreign keys, for example
+`device_id -> "inventory.device"(id)`. PostgreSQL schema checks look for
+unmodeled base tables in the schemas represented by the models. For views,
+they compare column names and types and skip base-table nullability, defaults,
+identity, generated expressions, foreign keys and indexes.
+
 ## Example
 
 ```rust

@@ -46,6 +46,28 @@ pub(crate) fn quoted(ident: &str) -> String {
     out
 }
 
+pub(super) fn table_parts(table: &str) -> (Option<&str>, &str) {
+    match table.split_once('.') {
+        Some((schema, name)) => (Some(schema), name),
+        None => (None, table),
+    }
+}
+
+pub(super) fn push_table(sql: &mut String, table: &str) {
+    let (schema, name) = table_parts(table);
+    if let Some(schema) = schema {
+        push_identifier(sql, schema);
+        sql.push('.');
+    }
+    push_identifier(sql, name);
+}
+
+pub(super) fn quoted_table(table: &str) -> String {
+    let mut sql = String::new();
+    push_table(&mut sql, table);
+    sql
+}
+
 /// Resolves and deduplicates requested and extra select columns, returning `None` for `SELECT *`.
 fn resolve_select_columns<'a>(
     columns: &[&'static dyn ErasedColumn],
@@ -205,7 +227,7 @@ pub(crate) fn push_select_list(
 /// The row source of a query: a quoted table, or a subquery wrapped in parentheses with an alias.
 pub(crate) fn push_source(meta: Meta, sql: &mut String) -> Result<(), Error> {
     match meta {
-        Meta::Table(meta) => push_identifier(sql, meta.table),
+        Meta::Table(meta) => push_table(sql, meta.table),
         Meta::SubQuery(subquery) => {
             sql.push('(');
             sql.push_str(subquery.sql.postgres);

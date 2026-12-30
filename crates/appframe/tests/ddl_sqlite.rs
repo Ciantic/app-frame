@@ -89,3 +89,39 @@ async fn sqlite_check_db_matches_generated_schema_and_detects_drift() {
         "{drift:?}"
     );
 }
+
+appframe::db::db_model! {
+    pub table InventoryDevice("inventory.device") {
+        columns: {
+            id: i64 as postgres("bigint") and sqlite("integer"),
+            name: String as postgres("text") and sqlite("text"),
+        }
+        primary_key: id,
+        indexes: [(name), inventory_explicit: (id, name)]
+    }
+
+    pub table ResourceDevice("resources.device") {
+        columns: {
+            id: i64 as postgres("bigint") and sqlite("integer"),
+            name: String as postgres("text") and sqlite("text"),
+        }
+        primary_key: id,
+        indexes: [(name)]
+    }
+}
+
+#[tokio::test]
+async fn dotted_table_names_keep_distinct_sqlite_indexes() {
+    let models = [
+        InventoryDevice::meta().into_table(),
+        ResourceDevice::meta().into_table(),
+    ];
+    let sql = appframe::db::ddl::generate(&appframe::db::Sqlite, &models, &models).unwrap();
+    assert!(sql.contains(r#""inventory.device_name_idx""#));
+    assert!(sql.contains(r#""resources.device_name_idx""#));
+    assert!(sql.contains(r#""inventory_explicit""#));
+    let db = appframe::db::SqliteDb::connect_memory().await.unwrap();
+    db.execute_raw(&sql).await.unwrap();
+    let problems = db.check_schema(&models).await.unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+}

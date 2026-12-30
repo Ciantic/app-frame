@@ -32,10 +32,10 @@ pub(crate) fn generate_body(
             ));
         }
         for index in meta.indexes {
-            if !index_names.insert(index.name) {
+            if !index_names.insert(index.sqlite_name) {
                 problems.push(format!(
                     "index name \"{}\" is declared more than once",
-                    index.name
+                    index.sqlite_name
                 ));
             }
         }
@@ -180,7 +180,7 @@ fn indexes(meta: &TableMeta) -> Vec<String> {
         .map(|index| {
             format!(
                 "create index {} on {} ({});",
-                identifier(index.name),
+                identifier(index.sqlite_name),
                 identifier(meta.table),
                 quoted_columns(index.columns),
             )

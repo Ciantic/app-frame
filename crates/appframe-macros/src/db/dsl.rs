@@ -25,6 +25,7 @@ mod kw {
     syn::custom_keyword!(fragment);
     syn::custom_keyword!(flatten);
     syn::custom_keyword!(inherit);
+    syn::custom_keyword!(readonly);
     syn::custom_keyword!(auto_increment);
     syn::custom_keyword!(none);
     syn::custom_keyword!(on);
@@ -95,6 +96,7 @@ impl quote::ToTokens for Storage {
 }
 
 enum DefaultSpec {
+    Readonly,
     None,
     Inherit,
     Sql([LitStr; 2]),
@@ -427,6 +429,9 @@ impl Parse for ColumnDef {
                     let inner;
                     braced!(inner in input);
                     default = DefaultSpec::Sql(parse_dialect_sql(&inner)?);
+                } else if input.peek(kw::readonly) {
+                    input.parse::<kw::readonly>()?;
+                    default = DefaultSpec::Readonly;
                 } else if input.peek(Token![virtual]) {
                     input.parse::<Token![virtual]>()?;
                     let inner;
@@ -1342,6 +1347,7 @@ fn expand_model(model: ModelDef) -> syn::Result<TokenStream2> {
             }
             match &col.default {
                 DefaultSpec::None => {}
+                DefaultSpec::Readonly => field.readonly = true,
                 DefaultSpec::Inherit => field.pg_default = Some(FieldDefault::Inherit),
                 DefaultSpec::Sql([pg, sq]) => {
                     field.pg_default = Some(FieldDefault::Declared(pg.value()));

@@ -400,15 +400,15 @@ async fn index_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<Vec<S
     }
 
     for declared in meta.indexes {
-        match live_indexes.get(declared.name) {
+        match live_indexes.get(declared.sqlite_name) {
             None => problems.push(format!(
                 "{}: index `{}` is declared but does not exist",
-                meta.table, declared.name
+                meta.table, declared.sqlite_name
             )),
             Some(cols) if !same_columns(cols, declared.columns) => problems.push(format!(
                 "{}: index `{}` is on ({}), the model says ({})",
                 meta.table,
-                declared.name,
+                declared.sqlite_name,
                 cols.join(", "),
                 declared.columns.join(", ")
             )),
@@ -416,7 +416,7 @@ async fn index_mismatches(db: &SqliteDb, meta: &TableMeta) -> sqlx::Result<Vec<S
         }
     }
     for (name, cols) in &live_indexes {
-        if !meta.indexes.iter().any(|d| d.name == name) {
+        if !meta.indexes.iter().any(|d| d.sqlite_name == name) {
             problems.push(format!(
                 "{}: index `{name}` on ({}) has no model declaration",
                 meta.table,

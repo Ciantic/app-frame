@@ -345,14 +345,13 @@ RETURNING "id"
 - `RETURNING` lists only the primary key columns, which decode into
   `{Model}PK`. The caller sees the ids the database generated and any
   key value it supplied; other generated columns are read back by key.
-- Every entry is its own `INSERT`, because entries can provide different
-  optional columns and a single multi-row statement would need one uniform
-  column list. Filling the differences with `NULL` would defeat the column
-  defaults.
-- Separate statements also preserve the input order of the returned keys, and
-  the transaction makes the batch all-or-nothing. Grouping entries with
-  identical columns into one multi-row `INSERT` is a possible later
-  optimization.
+- PostgreSQL normally binds multi-row inserts as arrays with `unnest`. When
+  a batch mixes explicit and omitted identity values, it uses one multi-row
+  `VALUES` clause with `DEFAULT` for missing cells. This lets PostgreSQL
+  generate identities through updatable views. Each supplied non-null value
+  uses one bind parameter, up to 65,535 per statement.
+- SQLite executes one `INSERT` per entry. Both backends return keys in input
+  order and roll back the batch if any entry fails.
 
 ### Imported timestamps
 

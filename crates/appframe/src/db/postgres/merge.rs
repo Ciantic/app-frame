@@ -1,5 +1,6 @@
 use super::render::push_identifier;
 use super::render::quoted;
+use super::render::quoted_table;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DbCodec;
@@ -143,8 +144,7 @@ where
                         }
                         push_identifier(&mut select_sql, col);
                     }
-                    let mut table_sql = String::new();
-                    push_identifier(&mut table_sql, meta.table);
+                    let table_sql = quoted_table(meta.table);
 
                     let mut args = Postgres.arguments();
                     let mut dummy = Vec::new();
@@ -427,7 +427,7 @@ pub(crate) fn render<P: PgMergeRow>(
     let sql = format!(
         "MERGE INTO {} AS _t USING unnest({}) AS _v({}) ON {} WHEN MATCHED{} THEN UPDATE SET {} \
          WHEN NOT MATCHED{} THEN INSERT ({}) VALUES ({}) RETURNING merge_action() AS {}, {}",
-        quoted(meta.table),
+        quoted_table(meta.table),
         unnest_args.join(", "),
         values_cols.join(", "),
         on_clauses.join(" AND "),

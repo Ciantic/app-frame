@@ -1,5 +1,7 @@
 use super::render::push_identifier;
+use super::render::push_table;
 use super::render::quoted;
+use super::render::quoted_table;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::DeleteExecutor;
@@ -114,8 +116,7 @@ where
                         select_sql.push_str("_t.");
                         push_identifier(&mut select_sql, col);
                     }
-                    let mut table_sql = String::new();
-                    push_identifier(&mut table_sql, meta.table);
+                    let table_sql = quoted_table(meta.table);
 
                     let mut args = Postgres.arguments();
                     let mut dummy = Vec::new();
@@ -341,7 +342,7 @@ pub(crate) fn render<K: PgDeleteKey>(
         .join(", ");
 
     sql.push_str("DELETE FROM ");
-    push_identifier(&mut sql, meta.table);
+    push_table(&mut sql, meta.table);
     sql.push_str(" AS _t USING unnest(");
     sql.push_str(&unnest_args.join(", "));
     sql.push_str(") AS _v(");
@@ -370,7 +371,7 @@ fn render_entry<K: DeleteKey>(
     let mut placeholders = 0usize;
 
     sql.push_str("DELETE FROM ");
-    push_identifier(&mut sql, meta.table);
+    push_table(&mut sql, meta.table);
     sql.push_str(" WHERE ");
 
     let before_id = values.len();

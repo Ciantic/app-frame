@@ -1,5 +1,7 @@
 use super::render::push_identifier;
+use super::render::push_table;
 use super::render::quoted;
+use super::render::quoted_table;
 use crate::db::Db;
 use crate::db::DbArguments;
 use crate::db::FromDbRow;
@@ -120,8 +122,7 @@ where
                         select_sql.push_str("_t.");
                         push_identifier(&mut select_sql, col);
                     }
-                    let mut table_sql = String::new();
-                    push_identifier(&mut table_sql, meta.table);
+                    let table_sql = quoted_table(meta.table);
 
                     let mut args = Postgres.arguments();
                     let mut dummy = Vec::new();
@@ -438,7 +439,7 @@ pub(crate) fn render<P: PgPatchRow>(
         .join(", ");
 
     sql.push_str("UPDATE ");
-    push_identifier(&mut sql, meta.table);
+    push_table(&mut sql, meta.table);
     sql.push_str(" AS _t SET ");
     sql.push_str(&set_clauses.join(", "));
     sql.push_str(" FROM unnest(");
@@ -479,7 +480,7 @@ fn render_entry<P: PatchRow>(
     let mut placeholders = 0usize;
 
     sql.push_str("UPDATE ");
-    push_identifier(&mut sql, meta.table);
+    push_table(&mut sql, meta.table);
     sql.push_str(" SET ");
 
     let mut first_set = true;

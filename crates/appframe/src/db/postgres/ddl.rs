@@ -1,3 +1,4 @@
+use super::render::table_parts;
 use crate::db::AutoIncrement;
 use crate::db::ColumnMeta;
 use crate::db::ForeignKeyAction;
@@ -30,7 +31,7 @@ pub(crate) fn generate_body(
             ));
         }
         for index in meta.indexes {
-            if !index_names.insert(index.name) {
+            if !index_names.insert((table_parts(meta.table).0, index.name)) {
                 problems.push(format!(
                     "index name \"{}\" is declared more than once",
                     index.name
@@ -74,6 +75,7 @@ fn key_identifier(meta: &TableMeta, name: &str, problems: &mut Vec<String>) -> S
 }
 
 fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
+    let (_, table) = table_parts(meta.table);
     let mut definitions = Vec::new();
     for column in meta.columns {
         definitions.push(column_definition(column, problems));
@@ -81,10 +83,10 @@ fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
     let primary_key = quoted_columns(meta.primary_key, problems);
     definitions.push(format!(
         "    constraint {} primary key ({primary_key})",
-        key_identifier(meta, &format!("{}_pkey", meta.table), problems),
+        key_identifier(meta, &format!("{}_pkey", table), problems),
     ));
     for key in meta.unique_keys {
-        let name = format!("{}_{}_key", meta.table, key.columns.join("_"));
+        let name = format!("{}_{}_key", table, key.columns.join("_"));
         definitions.push(format!(
             "    constraint {} unique ({})",
             key_identifier(meta, &name, problems),
@@ -96,7 +98,7 @@ fn create_table(meta: &TableMeta, problems: &mut Vec<String>) -> String {
 
     format!(
         "create table {} (\n{}\n);",
-        identifier(meta.table, problems),
+        table_identifier(meta.table, problems),
         definitions.join(",\n"),
     )
 }
@@ -151,6 +153,7 @@ fn foreign_keys(
 ) -> Vec<String> {
     let mut statements = Vec::new();
 
+    let (_, table) = table_parts(meta.table);
     for foreign_key in meta.foreign_keys {
         if !known.contains(foreign_key.table) {
             problems.push(format!(
@@ -161,13 +164,13 @@ fn foreign_keys(
             ));
         }
 
-        let name = format!("{}_{}_fkey", meta.table, foreign_key.columns.join("_"));
+        let name = format!("{}_{}_fkey", table, foreign_key.columns.join("_"));
         let mut statement = format!(
             "alter table {} add constraint {} foreign key ({}) references {} ({})",
-            identifier(meta.table, problems),
+            table_identifier(meta.table, problems),
             key_identifier(meta, &name, problems),
             quoted_columns(foreign_key.columns, problems),
-            identifier(foreign_key.table, problems),
+            table_identifier(foreign_key.table, problems),
             quoted_columns(foreign_key.referenced_columns, problems),
         );
         if foreign_key.on_delete != ForeignKeyAction::NoAction {
@@ -190,7 +193,7 @@ fn indexes(meta: &TableMeta, problems: &mut Vec<String>) -> Vec<String> {
             format!(
                 "create index {} on {} ({});",
                 identifier(index.name, problems),
-                identifier(meta.table, problems),
+                table_identifier(meta.table, problems),
                 quoted_columns(index.columns, problems),
             )
         })
@@ -271,7 +274,7 @@ fn trigger_statements(
             identifier(trigger.name, problems),
             trigger.timing.as_str(),
             events.join(" or "),
-            identifier(trigger.table, problems),
+            table_identifier(trigger.table, problems),
             trigger.level.as_str(),
         );
         if let Some(condition) = trigger.condition {
@@ -299,12 +302,24 @@ fn columns_text(columns: &[&str]) -> String {
     format!("({})", columns.join(", "))
 }
 
+fn table_identifier(table: &str, problems: &mut Vec<String>) -> String {
+    let (schema, name) = table_parts(table);
+    match schema {
+        Some(schema) => format!(
+            "{}.{}",
+            identifier(schema, problems),
+            identifier(name, problems)
+        ),
+        None => identifier(name, problems),
+    }
+}
+
 fn identifier(name: &str, problems: &mut Vec<String>) -> String {
     if name.len() > 63 {
         problems.push(format!("identifier `{name}` is longer than 63 bytes"));
     }
 
-    format!("\"{}\"", name.replace('"', "\"\""))
+    super::render::quoted(name)
 }
 
 fn dollar_tag(body: &str) -> String {

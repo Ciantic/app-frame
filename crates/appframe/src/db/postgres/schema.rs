@@ -1,3 +1,5 @@
+use super::render::quoted_table;
+use super::render::table_parts;
 use crate::db::AutoIncrement;
 use crate::db::ForeignKeyAction;
 use crate::db::PgDb;
@@ -36,14 +38,19 @@ pub async fn check_live_schema_against_models(
 ) -> sqlx::Result<Vec<String>> {
     let mut problems = Vec::new();
 
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name FROM information_schema.tables
-         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-
+    let current: Option<String> = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let mut schemas = BTreeSet::new();
+    let mut declared_tables = BTreeSet::new();
+    if models.is_empty() {
+        schemas.extend(current.as_deref());
+    }
     for meta in models {
+        let (schema, table) = table_parts(meta.table);
+        let schema = schema.or(current.as_deref()).unwrap_or_default();
+        schemas.insert(schema);
+        declared_tables.insert((schema, table));
         let mut declared = BTreeSet::new();
         let mut duplicates = false;
         for column in meta.columns {
@@ -56,16 +63,20 @@ pub async fn check_live_schema_against_models(
             }
         }
 
-        let schema_columns: Vec<(String, String)> = sqlx::query_as(
-            "SELECT column_name, is_nullable FROM information_schema.columns
-             WHERE table_schema = current_schema() AND table_name = $1",
+        let schema_columns: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT column_name, is_nullable, table_type = 'VIEW'
+             FROM information_schema.columns JOIN information_schema.tables USING (table_schema, \
+             table_name)
+             WHERE table_schema = $2 AND table_name = $1",
         )
-        .bind(meta.table)
+        .bind(table)
+        .bind(schema)
         .fetch_all(&mut *connection)
         .await?;
+        let view = schema_columns.first().is_some_and(|row| row.2);
         let schema_columns: BTreeMap<String, bool> = schema_columns
             .into_iter()
-            .map(|(name, nullable)| (name, nullable == "YES"))
+            .map(|(name, nullable, _)| (name, nullable == "YES"))
             .collect();
 
         for (column, nullable) in &schema_columns {
@@ -74,7 +85,7 @@ pub async fn check_live_schema_against_models(
                     "table \"{}\" has column \"{column}\" without a model field",
                     meta.table
                 )),
-                Some(model) if model.nullable != *nullable => problems.push(format!(
+                Some(model) if !view && model.nullable != *nullable => problems.push(format!(
                     "{}: column \"{column}\" is nullable = {nullable}, the model says {}",
                     meta.table, model.nullable
                 )),
@@ -91,17 +102,34 @@ pub async fn check_live_schema_against_models(
         }
 
         if !duplicates {
-            problems.extend(column_mismatches(connection, meta).await?);
+            problems.extend(column_mismatches(connection, meta, view).await?);
         }
-        problems.extend(foreign_key_mismatches(connection, meta).await?);
+        if view {
+            continue;
+        }
+        problems.extend(foreign_key_mismatches(connection, meta, current.as_deref()).await?);
         problems.extend(unique_key_mismatches(connection, meta).await?);
         problems.extend(index_mismatches(connection, meta).await?);
     }
     problems.extend(trigger_mismatches(connection, models).await?);
 
-    for table in tables {
-        if !models.iter().any(|meta| meta.table == table) {
-            problems.push(format!("table \"{table}\" has no model"));
+    for schema in schemas {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT table_name FROM information_schema.tables
+             WHERE table_schema = $1 AND table_type = 'BASE TABLE'",
+        )
+        .bind(schema)
+        .fetch_all(&mut *connection)
+        .await?;
+        for table in tables {
+            if !declared_tables.contains(&(schema, table.as_str())) {
+                let name = if Some(schema) == current.as_deref() {
+                    table
+                } else {
+                    format!("{schema}.{table}")
+                };
+                problems.push(format!("table \"{name}\" has no model"));
+            }
         }
     }
 
@@ -112,9 +140,10 @@ pub async fn check_live_schema_against_models(
 async fn column_mismatches(
     connection: &mut PgConnection,
     meta: &TableMeta,
+    view: bool,
 ) -> sqlx::Result<Vec<String>> {
     let mut problems = Vec::new();
-    let probe = format!("pgtype_probe_{}", meta.table);
+    let probe = format!("pgtype_probe_{}", meta.table.replace('"', "\"\""));
     let mut definition: Vec<String> = meta
         .columns
         .iter()
@@ -163,7 +192,7 @@ async fn column_mismatches(
 
     let create = format!(
         "CREATE TEMPORARY TABLE pg_temp.\"{probe}\" ({})",
-        definition.join(", ")
+        if view { &type_definition } else { &definition }.join(", ")
     );
     if let Err(error) = sqlx::raw_sql(AssertSqlSafe(create))
         .execute(&mut *connection)
@@ -210,7 +239,7 @@ async fn column_mismatches(
          ORDER BY conname",
     )
     .bind(format!("pg_temp.\"{probe}\""))
-    .bind(format!("\"{}\"", meta.table))
+    .bind(quoted_table(meta.table))
     .fetch_all(&mut *connection)
     .await?;
     let mut expected = Vec::new();
@@ -251,7 +280,7 @@ async fn column_mismatches(
            AND probe.attnum > 0 AND NOT probe.attisdropped",
     )
     .bind(format!("pg_temp.\"{probe}\""))
-    .bind(format!("\"{}\"", meta.table))
+    .bind(quoted_table(meta.table))
     .fetch_all(&mut *connection)
     .await?;
 
@@ -270,6 +299,9 @@ async fn column_mismatches(
             ));
         }
 
+        if view {
+            continue;
+        }
         if probe_column.probe_generated != probe_column.real_generated {
             problems.push(format!(
                 "{}: column \"{}\" generated is {}, the model says {}",
@@ -315,10 +347,12 @@ async fn column_mismatches(
 async fn foreign_key_mismatches(
     connection: &mut PgConnection,
     meta: &TableMeta,
+    current: Option<&str>,
 ) -> sqlx::Result<Vec<String>> {
     let live: Vec<LiveForeignKey> = sqlx::query_as(
         "SELECT con.conname AS name,
-                target.relname AS target,
+                CASE WHEN ns.nspname = current_schema() THEN target.relname::text
+                     ELSE ns.nspname || '.' || target.relname END AS target,
                 ARRAY(
                     SELECT att.attname
                     FROM unnest(con.conkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
@@ -339,6 +373,7 @@ async fn foreign_key_mismatches(
                 con.confupdtype::text AS on_update
          FROM pg_constraint con
          JOIN pg_class target ON target.oid = con.confrelid
+         JOIN pg_namespace ns ON ns.oid = target.relnamespace
          WHERE con.contype = 'f'
            AND con.conrelid = to_regclass($1)",
     )
@@ -358,7 +393,11 @@ async fn foreign_key_mismatches(
                 column_list(declared.columns),
             )),
             Some(live) => {
-                if live.target != declared.table
+                let target = match table_parts(declared.table) {
+                    (schema, table) if schema == current => table,
+                    _ => declared.table,
+                };
+                if live.target != target
                     || !same_columns(&live.referenced_columns, declared.referenced_columns)
                 {
                     problems.push(format!(
@@ -594,7 +633,7 @@ async fn probe_trigger_condition(
     declared: &PostgresTrigger,
     condition: &str,
 ) -> Result<Option<String>, String> {
-    let probe = format!("{}_trigger_probe", meta.table);
+    let probe = format!("{}_trigger_probe", meta.table.replace('"', "\"\""));
     let function = format!("{probe}_fn");
     let probe_table = format!("pg_temp.\"{probe}\"");
     let drop_table = format!("DROP TABLE IF EXISTS {probe_table}");
@@ -642,8 +681,8 @@ async fn probe_trigger_condition(
     let timing = declared.timing.as_str();
     let events: Vec<&str> = declared.events.iter().map(|event| event.as_str()).collect();
     let create_trigger = format!(
-        "CREATE TRIGGER \"{probe}\" {timing} {} ON {probe_table} FOR EACH ROW WHEN ({condition}) \
-         EXECUTE FUNCTION pg_temp.\"{function}\"()",
+        "CREATE TRIGGER appframe_probe {timing} {} ON {probe_table} FOR EACH ROW WHEN \
+         ({condition}) EXECUTE FUNCTION pg_temp.\"{function}\"()",
         events.join(" OR "),
     );
     let created = sqlx::raw_sql(AssertSqlSafe(create_trigger))
@@ -657,7 +696,7 @@ async fn probe_trigger_condition(
                  WHERE tgrelid = to_regclass($1) AND tgname = $2",
             )
             .bind(&probe_table)
-            .bind(&probe)
+            .bind("appframe_probe")
             .fetch_one(&mut *connection)
             .await
             .map_err(|error| error.to_string())?;
@@ -727,7 +766,7 @@ async fn unique_key_mismatches(
     meta: &TableMeta,
 ) -> sqlx::Result<Vec<String>> {
     let live: Vec<LiveIndex> = sqlx::query_as(
-        "SELECT idx.indexrelid::regclass::text AS name,
+        "SELECT index_class.relname AS name,
                 ARRAY(
                     SELECT att.attname
                     FROM unnest(idx.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
@@ -738,6 +777,7 @@ async fn unique_key_mismatches(
                     ORDER BY k.ord
                 ) AS columns
          FROM pg_index idx
+         JOIN pg_class index_class ON index_class.oid = idx.indexrelid
          WHERE idx.indrelid = to_regclass($1)
            AND idx.indisunique
            AND NOT idx.indisprimary
@@ -787,7 +827,7 @@ async fn index_mismatches(
     meta: &TableMeta,
 ) -> sqlx::Result<Vec<String>> {
     let live: Vec<LiveIndex> = sqlx::query_as(
-        "SELECT idx.indexrelid::regclass::text AS name,
+        "SELECT index_class.relname AS name,
                 ARRAY(
                     SELECT att.attname
                     FROM unnest(idx.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
@@ -798,6 +838,7 @@ async fn index_mismatches(
                     ORDER BY k.ord
                 ) AS columns
          FROM pg_index idx
+         JOIN pg_class index_class ON index_class.oid = idx.indexrelid
          WHERE idx.indrelid = to_regclass($1)
            AND NOT idx.indisunique
            AND NOT idx.indisprimary
@@ -844,10 +885,6 @@ async fn index_mismatches(
     }
 
     Ok(problems)
-}
-
-fn quoted_table(table: &str) -> String {
-    format!("\"{table}\"")
 }
 
 fn same_columns(live: &[String], declared: &[&str]) -> bool {
