@@ -1,7 +1,10 @@
 //! Compile-time capability, type-safety, and projection checks without spawning nested `cargo` builds.
 
+use appframe::db::ArrayElement;
 use appframe::db::Cardinality;
 use appframe::db::ColumnRef;
+use appframe::db::DbCodec;
+use appframe::db::DbJson;
 use appframe::db::DbModel;
 use appframe::db::DbProjection;
 use appframe::db::DbQuery;
@@ -13,10 +16,16 @@ use appframe::db::HasGte;
 use appframe::db::HasLike;
 use appframe::db::HasLt;
 use appframe::db::HasOrder;
+use appframe::db::Json;
 use appframe::db::QueryProjection;
 use appframe::db::Relation;
+use appframe::db::ScalarKind;
+use appframe::db::ValueKind;
+use appframe::schema::Schema;
+use appframe::validation::Validate;
 use chrono::DateTime;
 use chrono::Utc;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 macro_rules! assert_not_impl {
@@ -84,6 +93,91 @@ pub struct Order {
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 pub struct WidgetId(pub Uuid);
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Schema, Validate, DbJson,
+)]
+pub struct JsonPayload {
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Schema, DbJson)]
+#[db(pgtype = "json")]
+#[db(default_sql(
+    postgres = "'{\"kind\":\"idle\"}'::json",
+    sqlite = "'{\"kind\":\"idle\"}'"
+))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JsonStatus {
+    Idle,
+    Active { step: i32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, DbJson)]
+pub struct GenericJson<T> {
+    pub inner: T,
+}
+
+#[derive(DbModel, DbQuery)]
+#[db(table = "json_compile_items")]
+pub struct JsonCompileItem {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    pub id: Uuid,
+
+    #[db(query_ops(eq, any))]
+    pub payload: JsonPayload,
+
+    pub status: JsonStatus,
+
+    pub metadata: Json<BTreeMap<String, String>>,
+}
+
+assert_impl!(JsonPayload: DbType, DbCodec, ArrayElement, Schema, Validate);
+assert_impl!(JsonStatus: DbType, DbCodec, ArrayElement, Schema);
+assert_impl!(GenericJson<String>: DbType, DbCodec, ArrayElement);
+assert_impl!(Json<JsonPayload>: DbType, DbCodec, ArrayElement, Schema, Validate);
+assert_impl!(Json<BTreeMap<String, String>>: DbType, DbCodec, ArrayElement, Schema);
+assert_impl!(JsonCompileItemPayloadTag: HasEq<JsonCompileItemColumn>);
+assert_not_impl!(
+    JsonCompileItemPayloadTag:
+    HasGte<JsonCompileItemColumn>,
+    HasLike<JsonCompileItemColumn>,
+    HasBetween<JsonCompileItemColumn>,
+    HasOrder<JsonCompileItemColumn>,
+);
+
+#[test]
+fn db_json_type_metadata_and_overrides() {
+    assert_eq!(JsonPayload::SQL_TYPE.postgres, "jsonb");
+    assert_eq!(JsonPayload::SQL_TYPE.sqlite, "text");
+    assert_eq!(JsonPayload::DEFAULT_SQL, None);
+    assert_eq!(JsonPayload::VALUE_KIND, ValueKind::Scalar(ScalarKind::Json));
+
+    assert_eq!(JsonStatus::SQL_TYPE.postgres, "json");
+    assert_eq!(JsonStatus::SQL_TYPE.sqlite, "text");
+    assert_eq!(
+        JsonStatus::DEFAULT_SQL.map(|d| d.postgres),
+        Some("'{\"kind\":\"idle\"}'::json")
+    );
+    assert_eq!(
+        JsonStatus::DEFAULT_SQL.map(|d| d.sqlite),
+        Some("'{\"kind\":\"idle\"}'")
+    );
+
+    assert_eq!(
+        <Json<BTreeMap<String, String>> as DbType>::SQL_TYPE.postgres,
+        "jsonb"
+    );
+    assert_eq!(
+        <Json<BTreeMap<String, String>> as DbType>::SQL_TYPE.sqlite,
+        "text"
+    );
+    assert_eq!(
+        <Json<BTreeMap<String, String>> as DbType>::DEFAULT_SQL,
+        None
+    );
+}
 
 #[derive(DbModel, DbQuery)]
 #[db(table = "order_items")]

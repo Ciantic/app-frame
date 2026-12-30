@@ -6,6 +6,18 @@ pub use codec::PgColumn;
 pub(crate) use codec::PgValue;
 #[doc(hidden)]
 pub use codec::bind_column;
+#[doc(hidden)]
+pub use codec::bind_json_column;
+pub(crate) use codec::bind_json_list_refs_pg;
+pub(crate) use codec::bind_json_null_pg;
+pub(crate) use codec::bind_json_pg;
+#[doc(hidden)]
+pub use codec::bind_json_vec;
+#[doc(hidden)]
+pub use codec::bind_json_vec_null;
+pub(crate) use codec::decode_json_pg;
+#[doc(hidden)]
+pub use codec::decode_json_vec;
 pub mod ddl;
 pub(crate) mod delete;
 pub(crate) mod insert;

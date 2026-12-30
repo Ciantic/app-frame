@@ -3,6 +3,8 @@ use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::Utc;
 use rust_decimal::Decimal;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sqlx::Row;
 use sqlx::sqlite::SqliteArguments;
 use sqlx::sqlite::SqliteRow;
@@ -153,4 +155,37 @@ impl<E: crate::db::ArrayElement> SqliteValue for Vec<E> {
             "nested array list binding is not supported".into(),
         ))
     }
+}
+
+pub(crate) fn bind_json_sqlite<T: Serialize>(
+    value: &T,
+    args: &mut SqliteArguments,
+) -> sqlx::Result<()> {
+    let text = serde_json::to_string(value).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+    sqlite_add(args, text)
+}
+
+pub(crate) fn bind_json_null_sqlite(args: &mut SqliteArguments) -> sqlx::Result<()> {
+    sqlite_add(args, Option::<String>::None)
+}
+
+pub(crate) fn decode_json_sqlite<T: DeserializeOwned>(
+    row: &SqliteRow,
+    col: &str,
+) -> sqlx::Result<T> {
+    let text: String = row.try_get(col)?;
+    serde_json::from_str(&text).map_err(|err| sqlx::Error::ColumnDecode {
+        index: col.to_owned(),
+        source: Box::new(err),
+    })
+}
+
+pub(crate) fn bind_json_list_refs_sqlite<'a, T: Serialize + 'a>(
+    values: impl Iterator<Item = &'a T>,
+    args: &mut SqliteArguments,
+) -> sqlx::Result<()> {
+    for value in values {
+        bind_json_sqlite(value, args)?;
+    }
+    Ok(())
 }

@@ -368,6 +368,23 @@ pub struct UserSession {
 - A field whose type does not implement `DbType` and has no `pgtype` fails to
   compile with a trait-bound error naming the type.
 
+## `DbJson` and `Json<T>`
+
+Stores a serde-serializable struct or enum directly in a JSON column without
+falling back to `serde_json::Value`.
+
+- `#[derive(DbJson)]` works on structs and enums and implements `DbType`,
+  `DbCodec` (`ScalarKind::Json`), `PgColumn`, and `ArrayElement`.
+- Defaults to `pgtype = "jsonb"` and `sqlite_type = "text"`, with optional
+  `#[db(pgtype = "...")]`, `#[db(sqlite_type = "...")]`, `#[db(pgdefault = "...")]`,
+  `#[db(sqlite_default = "...")]`, and `#[db(default_sql(...))]` overrides on
+  the type.
+- Pair with `#[derive(Schema)]` (and optionally `#[derive(Validate)]`) to emit
+  typed wire schemas instead of `unknown`.
+- Use `appframe::db::Json<T>` for foreign or standard-library types (such as
+  `Json<BTreeMap<String, String>>` or `Json<Vec<Item>>` stored as a single JSON
+  array column).
+
 ## `pgtype`
 
 Declare the PostgreSQL type alongside `sqlite_type`. Each holds the DDL type for its database.

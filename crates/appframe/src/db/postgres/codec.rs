@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sqlx::Row;
 use sqlx::postgres::PgArguments;
 use sqlx::postgres::PgHasArrayType;
@@ -249,4 +250,63 @@ impl<E: ArrayElement> PgColumn for Vec<E> {
             .collect();
         pg_add(args, literals)
     }
+}
+
+pub(crate) fn bind_json_pg<T: Serialize>(value: &T, args: &mut PgArguments) -> sqlx::Result<()> {
+    pg_add(args, sqlx::types::Json(value))
+}
+
+pub(crate) fn bind_json_null_pg(args: &mut PgArguments) -> sqlx::Result<()> {
+    pg_add(args, Option::<serde_json::Value>::None)
+}
+
+pub(crate) fn decode_json_pg<T: DeserializeOwned>(row: &PgRow, col: &str) -> sqlx::Result<T> {
+    row.try_get::<sqlx::types::Json<T>, _>(col).map(|j| j.0)
+}
+
+pub(crate) fn bind_json_list_refs_pg<'a, T: Serialize + 'a>(
+    values: impl Iterator<Item = &'a T>,
+    args: &mut PgArguments,
+) -> sqlx::Result<()> {
+    let list: Vec<serde_json::Value> = values
+        .map(|v| serde_json::to_value(v).map_err(|err| sqlx::Error::Encode(Box::new(err))))
+        .collect::<sqlx::Result<_>>()?;
+    pg_add(args, list)
+}
+
+pub fn bind_json_column<'a, T: Serialize + 'a>(
+    values: impl Iterator<Item = Option<&'a T>>,
+    args: &mut PgArguments,
+) -> sqlx::Result<()> {
+    let list: Vec<Option<serde_json::Value>> = values
+        .map(|opt| {
+            opt.map(|v| serde_json::to_value(v).map_err(|err| sqlx::Error::Encode(Box::new(err))))
+                .transpose()
+        })
+        .collect::<sqlx::Result<_>>()?;
+    pg_add(args, list)
+}
+
+pub fn bind_json_vec<T: Serialize>(values: &[T], args: &mut PgArguments) -> sqlx::Result<()> {
+    let list: Vec<serde_json::Value> = values
+        .iter()
+        .map(|v| serde_json::to_value(v).map_err(|err| sqlx::Error::Encode(Box::new(err))))
+        .collect::<sqlx::Result<_>>()?;
+    pg_add(args, list)
+}
+
+pub fn bind_json_vec_null(args: &mut PgArguments) -> sqlx::Result<()> {
+    pg_add(args, Option::<Vec<serde_json::Value>>::None)
+}
+
+pub fn decode_json_vec<T: DeserializeOwned>(row: &PgRow, col: &str) -> sqlx::Result<Vec<T>> {
+    let raw: Vec<serde_json::Value> = row.try_get(col)?;
+    raw.into_iter()
+        .map(|v| {
+            serde_json::from_value(v).map_err(|err| sqlx::Error::ColumnDecode {
+                index: col.to_owned(),
+                source: Box::new(err),
+            })
+        })
+        .collect()
 }

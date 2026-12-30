@@ -53,6 +53,17 @@ pub fn derive_db_type(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Generates `DbType`, `DbCodec`, `PgColumn`, and `ArrayElement` for a JSON-serialized struct or enum.
+#[proc_macro_derive(DbJson, attributes(db))]
+pub fn derive_db_json(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    match db::json::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 /// Generates `<Model>Patch` and `Model::patch`.
 #[proc_macro_derive(DbPatch, attributes(db))]
 pub fn derive_db_patch(input: TokenStream) -> TokenStream {

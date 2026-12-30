@@ -1271,6 +1271,127 @@ pub fn parse_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
     })
 }
 
+/// Parses optional storage overrides on a `#[derive(DbJson)]` struct or enum.
+pub fn parse_json_type(input: &DeriveInput) -> syn::Result<TypeAnnotations> {
+    let mut errors = Vec::new();
+
+    match &input.data {
+        Data::Struct(data) => {
+            for field in &data.fields {
+                for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
+                    errors.push(syn::Error::new(
+                        attr.span(),
+                        "`DbJson` takes its annotations on the type, not on a field",
+                    ));
+                }
+            }
+        }
+        Data::Enum(data) => {
+            for variant in &data.variants {
+                for attr in variant
+                    .attrs
+                    .iter()
+                    .filter(|attr| attr.path().is_ident("db"))
+                {
+                    errors.push(syn::Error::new(
+                        attr.span(),
+                        "`DbJson` takes its annotations on the type, not on a variant",
+                    ));
+                }
+                for field in &variant.fields {
+                    for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
+                        errors.push(syn::Error::new(
+                            attr.span(),
+                            "`DbJson` takes its annotations on the type, not on a field",
+                        ));
+                    }
+                }
+            }
+        }
+        Data::Union(_) => {
+            errors.push(syn::Error::new(
+                input.span(),
+                "`DbJson` can only be derived for structs and enums",
+            ));
+        }
+    }
+
+    let mut pg_type = None;
+    let mut sqlite_type = None;
+    let mut pg_default = None;
+    let mut sqlite_default = None;
+    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("db")) {
+        let result = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("pgtype") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(meta.error("`pgtype` must not be empty"));
+                }
+                if pg_type.replace(value.value()).is_some() {
+                    return Err(meta.error("duplicate `pgtype`"));
+                }
+            } else if meta.path.is_ident("sqlite_type") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(meta.error("`sqlite_type` must not be empty"));
+                }
+                if sqlite_type.replace(value.value()).is_some() {
+                    return Err(meta.error("duplicate `sqlite_type`"));
+                }
+            } else if meta.path.is_ident("pgdefault") {
+                let value: LitStr = meta.value()?.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(meta.error("`pgdefault` must not be empty"));
+                }
+                if pg_default.replace(value.value()).is_some() {
+                    return Err(meta.error("duplicate `pgdefault`"));
+                }
+            } else if meta.path.is_ident("sqlite_default") {
+                if sqlite_default
+                    .replace(parse_sqlite_default(&meta)?)
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
+            } else if meta.path.is_ident("default_sql") {
+                let (pg, sq) = parse_default_sql(&meta)?;
+                if sqlite_default.replace(sq).is_some() {
+                    return Err(meta.error("duplicate `sqlite_default`"));
+                }
+                if pg_default.replace(pg).is_some() {
+                    return Err(meta.error("duplicate `pgdefault`"));
+                }
+            } else {
+                return Err(meta.error(
+                    "unknown attribute; `DbJson` accepts `pgtype`, `sqlite_type`, `pgdefault`, \
+                     `sqlite_default`, or `default_sql`",
+                ));
+            }
+
+            Ok(())
+        });
+
+        if let Err(error) = result {
+            errors.push(error);
+        }
+    }
+
+    if pg_default.is_some() != sqlite_default.is_some() {
+        errors.push(syn::Error::new(
+            input.span(),
+            "declare both `pgdefault` and `sqlite_default`",
+        ));
+    }
+    combine(errors)?;
+
+    Ok(TypeAnnotations {
+        pg_type: pg_type.unwrap_or_else(|| "jsonb".to_owned()),
+        sqlite_type: sqlite_type.unwrap_or_else(|| "text".to_owned()),
+        pg_default,
+        sqlite_default,
+    })
+}
+
 pub fn add_permission(query_permissions: &mut Vec<String>, item: &LitStr) -> syn::Result<()> {
     let perm = item.value();
     let valid = !perm.chars().any(char::is_whitespace)
