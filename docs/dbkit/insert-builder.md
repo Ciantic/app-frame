@@ -362,25 +362,22 @@ parameters.
 
 ## Errors
 
-```rust
-pub enum InsertError {
-    NotATable,
-    NotInserted { index: usize },
-    Sqlx(sqlx::Error),
-}
-```
+An empty or oversized batch returns `EmptyBatch` or `BatchTooLarge`.
+If an insert returns no primary key, `NotInserted` identifies the entry
+by index.
 
-- `NotATable` — the model is a fragment or a subquery. The generated table
-  method cannot reach it.
-- `NotInserted` — an `INSERT ... RETURNING <primary key>` returned no row;
-  `index` names the entry. A successful insert of one row returns exactly one
-  key.
-- `Sqlx` — encoding, execution, decoding, savepoint or commit failed. Unique,
-  foreign-key, check and not-null violations stay wrapped here; a handler
-  inspects `sqlx::Error::Database` to map a constraint to a status.
+### Mutation errors
 
-There is no `Empty` variant: `DEFAULT VALUES` is a valid insert, and an empty
-batch is a no-op.
+Insert, patch, merge and delete errors retain the database message in
+`detail` for these variants.
+
+- `PermissionDenied` covers PostgreSQL SQLSTATE `42501`, including missing
+  grants and row-level security rejections. CRUD returns HTTP 403.
+- `CheckViolation` and `NotNullViolation` return HTTP 422.
+- `Conflict` (unique constraint) and `ForeignKeyViolation` return HTTP 409.
+
+[HTTP and WebSocket problems](../httpkit.md#errors) omit database messages
+for all these variants. Unclassified SQLx errors remain available through `Sqlx`.
 
 ## What the builder does not do
 

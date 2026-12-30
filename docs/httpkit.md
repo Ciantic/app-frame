@@ -359,19 +359,36 @@ uniform field. Keep routing as plain axum:
 
 ## Errors
 
-`httpkit` defines one `ApiError` implementing `IntoResponse`:
+HTTP errors use `application/problem+json`. WebSocket errors carry the same
+problem object in `body`. Clients can branch on these stable `type` values.
 
-- query parse/render errors -> `400`;
-- validation errors -> `422` with summary `detail` and structured `errors` entries;
-- `PatchError::Empty` -> `400`;
-- `PatchError::NotUpdated` and `DeleteError::NotDeleted` -> `409`;
-- constraint violations -> `409` or `422` after inspecting the database error;
-- everything else -> `500`, logged, with a generic body;
-- missing session -> `401`, permission denial -> `403`.
+- `/problems/permission-denied` (403) covers application permission checks,
+  missing database grants and row-level security rejections.
+- `/problems/unique-violation` (409) indicates a duplicate value.
+- `/problems/foreign-key-violation` (409) indicates an invalid reference.
+- `/problems/version-conflict` (409) indicates a stale version.
+- `/problems/check-violation` (422) indicates a failed check constraint.
+- `/problems/not-null-violation` (422) indicates a missing required value.
 
-An empty insert, patch or delete batch is rejected with `400`.
+These problems have predefined `title` and `detail` strings. Database messages,
+constraint names and rejected values stay out of the response.
 
-Every error is `application/problem+json`.
+The TypeScript SDK exposes these failures as `ProblemError` through both
+`exec` and `safeExec`. Its `code` equals the full `body.type` path.
+
+```ts
+const result = await client.safeExec(operation);
+if (!result.ok && result.error instanceof ProblemError) {
+  if (result.error.code === "/problems/version-conflict") {
+    await reloadRecord();
+  }
+}
+```
+
+Other framework problems use `about:blank`. Invalid query input and empty
+batches return 400, missing authentication returns 401, and missing records
+return 404. Validation failures return 422 with structured `errors`.
+Internal errors are logged and return 500 without a detail message.
 
 ## Security notes
 

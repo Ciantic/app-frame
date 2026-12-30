@@ -17,7 +17,6 @@ use crate::db::patch::query::PatchLimits;
 use crate::db::patch::query::PatchRow;
 use crate::db::patch::query::RenderedPatch;
 use crate::db::patch::query::check_batch_preconditions;
-use crate::db::patch::query::map_constraint_error;
 use crate::db::patch::query::table_meta;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -73,10 +72,7 @@ where
             .map(|entry| key_string(&entry.extract_key()))
             .collect();
         self.transaction(|tx| async move {
-            let rows = tx
-                .fetch_all_raw(rendered.sql, rendered.arguments)
-                .await
-                .map_err(map_constraint_error)?;
+            let rows = tx.fetch_all_raw(rendered.sql, rendered.arguments).await?;
 
             let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
             for row in &rows {

@@ -16,7 +16,6 @@ use crate::db::delete::query::DeleteKey;
 use crate::db::delete::query::DeleteLimits;
 use crate::db::delete::query::RenderedDelete;
 use crate::db::delete::query::check_batch_preconditions;
-use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -65,10 +64,7 @@ where
             .map(|entry| key_string(&entry.extract_key()))
             .collect();
         self.transaction(|tx| async move {
-            let rows = tx
-                .fetch_all_raw(rendered.sql, rendered.arguments)
-                .await
-                .map_err(map_constraint_error)?;
+            let rows = tx.fetch_all_raw(rendered.sql, rendered.arguments).await?;
 
             let mut returned: HashMap<String, R> = HashMap::with_capacity(rows.len());
             for row in &rows {

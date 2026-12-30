@@ -12,7 +12,6 @@ use crate::db::Sqlite;
 use crate::db::SqliteDb;
 use crate::db::TableMeta;
 use crate::db::insert::query::check_batch_preconditions;
-use crate::db::insert::query::map_constraint_error;
 use crate::db::insert::query::table_meta;
 
 impl<P: InsertRow> InsertExecutor<P> for SqliteDb
@@ -43,7 +42,7 @@ where
                     Err(sqlx::Error::RowNotFound) => {
                         return Err(InsertError::NotInserted { index });
                     }
-                    Err(error) => return Err(map_constraint_error(error)),
+                    Err(error) => return Err(error.into()),
                 }
             }
             Ok(rows)

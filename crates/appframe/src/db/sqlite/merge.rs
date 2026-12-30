@@ -16,7 +16,6 @@ use crate::db::merge::query::MergeOutcome;
 use crate::db::merge::query::MergeRow;
 use crate::db::merge::query::RenderedMerge;
 use crate::db::merge::query::check_batch_preconditions;
-use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
 
 impl<P: MergeRow> MergeExecutor<P> for SqliteDb
@@ -51,15 +50,11 @@ where
                     };
                 let mut row = tx
                     .fetch_optional_raw(statement.sql, statement.arguments)
-                    .await
-                    .map_err(map_constraint_error)?;
+                    .await?;
                 if row.is_none()
                     && let Some(insert) = fallback
                 {
-                    row = tx
-                        .fetch_optional_raw(insert.sql, insert.arguments)
-                        .await
-                        .map_err(map_constraint_error)?;
+                    row = tx.fetch_optional_raw(insert.sql, insert.arguments).await?;
                     action = MergeAction::Inserted;
                 }
                 if let Some(row) = row {

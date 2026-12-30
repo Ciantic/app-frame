@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { SafeHttpResult } from "./client.ts";
-import { ApiError, type ErrorPayload, UnexpectedApiError } from "./errors.ts";
+import { type ErrorPayload, resolveError, UnexpectedApiError } from "./errors.ts";
 import type { HttpOperation, StreamKind, StreamOperation } from "./operations.ts";
 
 export interface WebSocketLike {
@@ -186,7 +186,7 @@ export class WsClient {
     return {
       ok: false,
       status: raw.status,
-      error: resolveWsError(raw.status, raw.body, operation.errors),
+      error: resolveError(raw.status, raw.body, operation.errors),
     };
   }
 
@@ -243,7 +243,7 @@ export class WsClient {
           wake();
         },
         onError: (status, body) => {
-          const err = resolveWsError(status, body, operation.errors);
+          const err = resolveError(status, body, operation.errors);
           if (!subscribed) {
             reject(err);
             return;
@@ -362,37 +362,4 @@ export class WsClient {
         return;
     }
   }
-}
-
-function resolveWsError<TErr extends ErrorPayload>(
-  status: number,
-  body: unknown,
-  errorSchemas: readonly z.core.$ZodType<TErr, unknown>[],
-): ([TErr] extends [never] ? never : ApiError<TErr>) | UnexpectedApiError {
-  const code = extractErrorCode(body);
-  if (code !== undefined) {
-    for (const schema of errorSchemas) {
-      const parsed = z.safeDecode(schema, body);
-      if (parsed.success) {
-        return new ApiError(status, parsed.data) as [TErr] extends [never]
-          ? never
-          : ApiError<TErr>;
-      }
-    }
-  }
-  return new UnexpectedApiError(status, body, code);
-}
-
-function extractErrorCode(body: unknown): string | undefined {
-  if (typeof body !== "object" || body === null) {
-    return undefined;
-  }
-  const record = body as Record<string, unknown>;
-  if (typeof record["error"] === "string" && record["error"].length > 0) {
-    return record["error"];
-  }
-  if (typeof record["title"] === "string" && record["title"].length > 0) {
-    return record["title"];
-  }
-  return undefined;
 }

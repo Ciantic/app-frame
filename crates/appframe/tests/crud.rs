@@ -891,3 +891,56 @@ async fn sqlite_live_crud_routes_handle_merge_patch_delete_and_conflicts() {
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
+
+#[test]
+fn mutation_problems_have_stable_types_and_safe_details() {
+    use appframe::db::DeleteError;
+    use appframe::db::InsertError;
+    use appframe::db::MergeError;
+    use appframe::db::PatchError;
+    use appframe::http::error_to_response;
+    let detail = || "private_table secret_value".to_owned();
+    let cases: [(ApiError, u16, &str); 6] = [
+        (
+            InsertError::PermissionDenied { detail: detail() }.into(),
+            403,
+            "permission-denied",
+        ),
+        (
+            InsertError::Conflict { detail: detail() }.into(),
+            409,
+            "unique-violation",
+        ),
+        (
+            DeleteError::ForeignKeyViolation { detail: detail() }.into(),
+            409,
+            "foreign-key-violation",
+        ),
+        (
+            PatchError::VersionConflict { detail: detail() }.into(),
+            409,
+            "version-conflict",
+        ),
+        (
+            MergeError::CheckViolation { detail: detail() }.into(),
+            422,
+            "check-violation",
+        ),
+        (
+            PatchError::NotNullViolation { detail: detail() }.into(),
+            422,
+            "not-null-violation",
+        ),
+    ];
+    for (error, status, kind) in cases {
+        let response = error_to_response(error);
+        assert_eq!(response.status, status);
+        let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body["type"], format!("/problems/{kind}"));
+        assert_eq!(body["status"], status);
+        assert!(body["title"].is_string());
+        assert!(body["detail"].is_string());
+        assert!(!body.to_string().contains("private_table"));
+        assert!(!body.to_string().contains("secret_value"));
+    }
+}

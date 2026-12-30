@@ -18,7 +18,6 @@ use crate::db::SqlDialect;
 use crate::db::TableMeta;
 use crate::db::batch::ColPresence;
 use crate::db::insert::query::check_batch_preconditions;
-use crate::db::insert::query::map_constraint_error;
 use crate::db::insert::query::table_meta;
 
 /// Macro-generated columnar batch-binding hooks for PostgreSQL `INSERT ... SELECT ... FROM unnest(...)`.
@@ -48,10 +47,7 @@ where
         let rendered = render(entries, returning_cols, limits)?;
         let expected_len = entries.len();
         self.transaction(|tx| async move {
-            let rows = tx
-                .fetch_all_raw(rendered.sql, rendered.arguments)
-                .await
-                .map_err(map_constraint_error)?;
+            let rows = tx.fetch_all_raw(rendered.sql, rendered.arguments).await?;
             if rows.len() != expected_len {
                 return Err(InsertError::NotInserted { index: rows.len() });
             }

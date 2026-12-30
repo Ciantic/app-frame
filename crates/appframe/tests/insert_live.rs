@@ -546,3 +546,137 @@ async fn sqlite_defaults_composite_keys_identities_and_rollback() {
     assert_eq!(always[0].id, 1);
     assert_eq!(always[1].id, 2);
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn missing_view_grants_and_rls_rejections_are_forbidden() {
+    use appframe::api::ApiError;
+    use appframe::http::error_to_response;
+
+    let db = database().await;
+    let result: Result<(), InsertError> = db
+        .transaction(|tx| async move {
+            tx.execute_raw(
+                "
+                create role widget_writer;
+                do $$ begin
+                    execute format('grant usage on schema %I to widget_writer', current_schema());
+                end $$;
+                alter table widget_live rename to widget_storage;
+                alter table widget_storage enable row level security;
+                create view widget_live with (security_invoker = true) as select * from \
+                 widget_storage;
+                grant select, insert on widget_storage to widget_writer;
+                set local role widget_writer;
+            ",
+            )
+            .await?;
+            let denied = tx
+                .transaction(
+                    |read| async move { read.execute_raw("select * from widget_live").await },
+                )
+                .await
+                .unwrap_err();
+            let query_error = appframe::db::query::Error::from(denied);
+            assert!(matches!(ApiError::from(query_error), ApiError::Forbidden));
+
+            for relation in ["widget_live", "widget_storage"] {
+                if relation == "widget_storage" {
+                    tx.execute_raw(
+                        "
+                        reset role;
+                        grant select, insert on widget_live to widget_writer;
+                        set local role widget_writer;
+                    ",
+                    )
+                    .await?;
+                }
+                let error = WidgetLive::insert([WidgetLiveInsert::new("one")])
+                    .execute(&tx)
+                    .await
+                    .unwrap_err();
+                let InsertError::PermissionDenied { ref detail } = error else {
+                    panic!("{error}");
+                };
+                assert!(detail.contains(relation), "{detail}");
+                let response = error_to_response(ApiError::from(error));
+                assert_eq!(response.status, 403);
+                assert!(
+                    !std::str::from_utf8(&response.body)
+                        .unwrap()
+                        .contains("widget_")
+                );
+            }
+            tx.execute_raw("reset role; drop owned by widget_writer; drop role widget_writer")
+                .await?;
+            Ok(())
+        })
+        .await;
+    result.unwrap();
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn check_and_not_null_violations_are_unprocessable() {
+    use appframe::http::error_to_response;
+
+    let db = SqliteDb::connect_memory().await.unwrap();
+    db.execute_raw(
+        "create table translation_live (lang text, key text, value text check (value <> ''), \
+         required text not null default 'ok', primary key(lang, key))",
+    )
+    .await
+    .unwrap();
+    let error = TranslationLive::insert([TranslationLiveInsert::new("en", "greeting", "")])
+        .execute(&db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, InsertError::CheckViolation { .. }),
+        "{error}"
+    );
+    assert_eq!(error_to_response(error.into()).status, 422);
+
+    let error = db
+        .execute_raw("insert into translation_live (required) values (null)")
+        .await
+        .unwrap_err();
+    let error = InsertError::from(error);
+    assert!(
+        matches!(error, InsertError::NotNullViolation { .. }),
+        "{error}"
+    );
+    assert_eq!(error_to_response(error.into()).status, 422);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn deferred_foreign_key_errors_hide_database_identifiers() {
+    let db = database().await;
+    db.execute_raw(
+        "
+        create table private_parent (id int primary key);
+        create table private_child (parent_id int constraint private_fk
+            references private_parent(id) deferrable initially deferred);
+    ",
+    )
+    .await
+    .unwrap();
+    let result: Result<(), InsertError> = db
+        .transaction(|tx| async move {
+            tx.execute_raw("insert into private_child values (1)")
+                .await
+                .unwrap();
+            Ok(())
+        })
+        .await;
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, InsertError::ForeignKeyViolation { detail } if detail.contains("private_fk"))
+    );
+    let response = appframe::http::error_to_response(error.into());
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(body["type"], "/problems/foreign-key-violation");
+    assert!(!body.to_string().contains("private_"));
+}

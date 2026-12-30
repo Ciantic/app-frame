@@ -5,6 +5,7 @@ import {
   ApiClient,
   ApiError,
   BatchRollbackError,
+  ProblemError,
   UnexpectedApiError,
   batch,
   encodeQueryParams,
@@ -387,4 +388,34 @@ test("rolled-back transaction without a failing leaf throws BatchRollbackError i
     () => client.exec(transaction([createOrder({ orderId: "ord-1", amount: money(100n) })])),
     (err: unknown) => err instanceof BatchRollbackError,
   );
+});
+
+test("framework problems decode independently of declared route errors", async () => {
+  const body = {
+    type: "/problems/unique-violation",
+    status: 409,
+    title: "Unique constraint violation",
+    detail: "A record with the same value already exists.",
+  };
+  const client = new ApiClient({
+    baseUrl: "https://example.test",
+    fetch: async () => jsonResponse(409, body),
+  });
+  const result = await client.safeExec(createOrder({ orderId: "ord-1", amount: money(100n) }));
+  assert.ok(!result.ok && result.error instanceof ProblemError);
+  assert.equal(result.error.code, body.type);
+  assert.equal(result.error.message, body.detail);
+});
+
+test("unknown problem types and mismatched statuses use the fallback", async () => {
+  for (const type of ["/problems/new-type", "/problems/permission-denied"]) {
+    const client = new ApiClient({
+      baseUrl: "https://example.test",
+      fetch: async () => jsonResponse(type === "/problems/new-type" ? 403 : 409, {
+        type, status: 403, title: "Denied", detail: "Denied",
+      }),
+    });
+    const result = await client.safeExec(createOrder({ orderId: "ord-1", amount: money(100n) }));
+    assert.ok(!result.ok && result.error instanceof UnexpectedApiError);
+  }
 });

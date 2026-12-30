@@ -14,7 +14,6 @@ use crate::db::patch::query::PatchLimits;
 use crate::db::patch::query::PatchRow;
 use crate::db::patch::query::RenderedPatch;
 use crate::db::patch::query::check_batch_preconditions;
-use crate::db::patch::query::map_constraint_error;
 use crate::db::patch::query::table_meta;
 
 impl<P: PatchRow> PatchExecutor<P> for SqliteDb
@@ -42,8 +41,7 @@ where
                 let rendered = render_entry(meta, entry, returning_cols)?;
                 let row = tx
                     .fetch_optional_raw(rendered.sql, rendered.arguments)
-                    .await
-                    .map_err(map_constraint_error)?;
+                    .await?;
                 if let Some(row) = row {
                     let row =
                         super::after_triggers(&tx, meta, &id_cols, returning_cols, row, |args| {

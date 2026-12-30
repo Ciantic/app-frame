@@ -68,8 +68,6 @@ permission methods are still placeholders.
   currently has no count query.
 - Insert returns keys only. Decide whether a client needs the inserted rows or a
   follow-up `GET` is enough.
-- Add a stable error `code` for clients; problem+json currently carries only
-  title, status and detail.
 - Map database constraint violations to field-level errors where possible.
 
 ## Macro and routing

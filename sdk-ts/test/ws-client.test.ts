@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
 import {
+  ProblemError,
   UnexpectedApiError,
   WsClient,
   type HttpOperation,
@@ -77,6 +78,23 @@ test("WsClient exec and safeExec handle wsRpc and responses", async () => {
     body: { text: "hi" },
   });
   assert.deepEqual(await execPromise, { text: "hi" });
+
+  const denied = client.safeExec(echoOp);
+  await new Promise((r) => setTimeout(r, 0));
+  socket.emitServerFrame({
+    kind: "response",
+    id: socket.sent[1]!["id"],
+    status: 403,
+    body: {
+      type: "/problems/permission-denied",
+      status: 403,
+      title: "Permission denied",
+      detail: "You do not have permission to perform this operation.",
+    },
+  });
+  const result = await denied;
+  assert.ok(!result.ok && result.error instanceof ProblemError);
+  assert.equal(result.error.code, "/problems/permission-denied");
 
   const noWsOp: HttpOperation<string, never, false, false> = {
     kind: "request",

@@ -281,31 +281,14 @@ The patch payload types are exposed as `&dyn Bind`, so a model field must be a
 
 ## Errors
 
-```rust
-pub enum PatchError {
-    Empty { index: usize },
-    KeyColumns { expected: usize, actual: usize },
-    VersionColumns,
-    TenantColumns,
-    NotATable,
-    NotUpdated { index: usize },
-    Sqlx(sqlx::Error),
-}
-```
+An empty or oversized batch returns `EmptyBatch` or `BatchTooLarge`.
+Repeated keys return `DuplicateKey`. A missing target returns `NotFound`
+and a stale version returns `VersionConflict`.
+An entry with no changed business column returns `EmptyPatch`. Clearing
+a required column returns `NullForNonNullable` before execution.
 
-- `Empty` — an entry has no changed business column. It is rejected rather than
-  bumping the version and `updated_at` for no reason.
-- `KeyColumns` — the generated key value count disagrees with
-  `TableMeta::primary_key`. This is a code-generation guard, not a request
-  error.
-- `VersionColumns` — the model has a version but the patch does not, or the
-  reverse. Also a code-generation guard.
-- `TenantColumns` — the model has a tenant column but the patch carries no
-  tenant value. Also a code-generation guard.
-- `NotATable` — the model is a fragment or subquery. Generated table patches
-  cannot reach this.
-- `NotUpdated` — an entry affected zero or more than one row.
-- `Sqlx` — encoding, execution, savepoint, or commit failed.
+See [mutation errors](insert-builder.md#mutation-errors) for permission
+and constraint failures shared by all builders.
 
 ## What the builder does not do
 

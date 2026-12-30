@@ -5,8 +5,6 @@ use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
-use crate::db::batch::DbConstraintError;
-use crate::db::batch::classify_db_error;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
 use crate::db::query::Bind;
@@ -134,16 +132,6 @@ pub(crate) fn table_meta<P: InsertRow>() -> Result<&'static TableMeta, InsertErr
     }
 }
 
-pub(crate) fn map_constraint_error(error: sqlx::Error) -> InsertError {
-    match classify_db_error(&error) {
-        Some(DbConstraintError::UniqueViolation(msg)) => InsertError::Conflict { detail: msg },
-        Some(DbConstraintError::ForeignKeyViolation(msg)) => {
-            InsertError::ForeignKeyViolation { detail: msg }
-        }
-        None => InsertError::Sqlx(error),
-    }
-}
-
 /// Validates batch preconditions: non-empty and within `max_batch_size`.
 pub fn check_batch_preconditions<P: InsertRow>(
     entries: &[P],
@@ -172,6 +160,15 @@ pub enum InsertError {
     Conflict {
         detail: String,
     },
+    CheckViolation {
+        detail: String,
+    },
+    NotNullViolation {
+        detail: String,
+    },
+    PermissionDenied {
+        detail: String,
+    },
     ForeignKeyViolation {
         detail: String,
     },
@@ -197,6 +194,15 @@ impl fmt::Display for InsertError {
                 "insert batch size {actual} exceeds maximum allowed {max}"
             ),
             InsertError::Conflict { detail } => write!(formatter, "insert conflict: {detail}"),
+            InsertError::CheckViolation { detail } => {
+                write!(formatter, "check violation: {detail}")
+            }
+            InsertError::NotNullViolation { detail } => {
+                write!(formatter, "not-null violation: {detail}")
+            }
+            InsertError::PermissionDenied { detail } => {
+                write!(formatter, "permission denied: {detail}")
+            }
             InsertError::ForeignKeyViolation { detail } => {
                 write!(formatter, "foreign key violation: {detail}")
             }
@@ -220,8 +226,4 @@ impl std::error::Error for InsertError {
     }
 }
 
-impl From<sqlx::Error> for InsertError {
-    fn from(error: sqlx::Error) -> Self {
-        InsertError::Sqlx(error)
-    }
-}
+crate::db::batch::impl_mutation_error!(InsertError);

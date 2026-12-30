@@ -4,7 +4,6 @@ use crate::api::ApiError;
 use crate::api::Response;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::json;
 use std::collections::HashMap;
 
 /// Incoming frame sent by a WebSocket client.
@@ -83,39 +82,14 @@ pub enum ServerFrame {
 }
 
 pub(crate) fn api_error_parts(error: ApiError) -> (u16, serde_json::Value) {
-    match error {
-        ApiError::BadRequest { detail } => (
-            400,
-            json!({ "title": "Bad Request", "status": 400, "detail": detail }),
-        ),
-        ApiError::Unauthorized => (401, json!({ "title": "Unauthorized", "status": 401 })),
-        ApiError::Forbidden => (403, json!({ "title": "Forbidden", "status": 403 })),
-        ApiError::NotFound => (404, json!({ "title": "Not Found", "status": 404 })),
-        ApiError::Conflict { detail } => (
-            409,
-            json!({ "title": "Conflict", "status": 409, "detail": detail }),
-        ),
-        ApiError::Unprocessable { detail } => (
-            422,
-            json!({ "title": "Unprocessable Entity", "status": 422, "detail": detail }),
-        ),
-        ApiError::Validation { errors } => (
-            422,
-            json!({
-                "title": "Unprocessable Entity",
-                "status": 422,
-                "detail": errors.to_string(),
-                "errors": errors,
-            }),
-        ),
-        ApiError::Internal { source } => {
-            tracing::error!(error = %source, "ws internal error");
-            (
-                500,
-                json!({ "title": "Internal Server Error", "status": 500 }),
-            )
-        }
+    if let ApiError::Internal { source } = &error {
+        tracing::error!(error = %source, "ws internal error");
     }
+    let (status, problem) = crate::http::error::problem_parts(&error);
+    (
+        status.as_u16(),
+        serde_json::to_value(problem).expect("problem details serialize to JSON"),
+    )
 }
 
 pub(crate) fn response_body_json(res: &Response) -> Option<serde_json::Value> {

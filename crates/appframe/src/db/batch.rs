@@ -1,4 +1,4 @@
-//! Shared helpers for set-based batch mutations: codec binding and constraint error mapping.
+//! Shared helpers for set-based batch mutations: codec binding and database error mapping.
 
 use crate::db::codec::DbArguments;
 use crate::db::codec::DbCodec;
@@ -32,25 +32,45 @@ where
     Ok(())
 }
 
-/// Constraint violations classified from `sqlx::Error` across PostgreSQL and SQLite.
+/// Mutation failures classified from `sqlx::Error` across PostgreSQL and SQLite.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbConstraintError {
     UniqueViolation(String),
     ForeignKeyViolation(String),
+    CheckViolation(String),
+    NotNullViolation(String),
+    PermissionDenied(String),
 }
 
-/// Classifies unique and foreign-key constraint errors via `sqlx::error::DatabaseError::kind()`.
 pub fn classify_db_error(error: &sqlx::Error) -> Option<DbConstraintError> {
-    let sqlx::Error::Database(db) = error else {
-        return None;
+    let db = error.as_database_error()?;
+    let classify = match db.kind() {
+        ErrorKind::UniqueViolation => DbConstraintError::UniqueViolation,
+        ErrorKind::ForeignKeyViolation => DbConstraintError::ForeignKeyViolation,
+        ErrorKind::CheckViolation => DbConstraintError::CheckViolation,
+        ErrorKind::NotNullViolation => DbConstraintError::NotNullViolation,
+        _ if db.code().as_deref() == Some("42501") => DbConstraintError::PermissionDenied,
+        _ => return None,
     };
-    match db.kind() {
-        ErrorKind::UniqueViolation => {
-            Some(DbConstraintError::UniqueViolation(db.message().to_owned()))
-        }
-        ErrorKind::ForeignKeyViolation => Some(DbConstraintError::ForeignKeyViolation(
-            db.message().to_owned(),
-        )),
-        _ => None,
-    }
+    Some(classify(db.message().to_owned()))
 }
+
+macro_rules! impl_mutation_error {
+    ($error:ty) => {
+        impl From<sqlx::Error> for $error {
+            fn from(error: sqlx::Error) -> Self {
+                use $crate::db::batch::DbConstraintError::*;
+                match $crate::db::batch::classify_db_error(&error) {
+                    Some(UniqueViolation(detail)) => Self::Conflict { detail },
+                    Some(ForeignKeyViolation(detail)) => Self::ForeignKeyViolation { detail },
+                    Some(CheckViolation(detail)) => Self::CheckViolation { detail },
+                    Some(NotNullViolation(detail)) => Self::NotNullViolation { detail },
+                    Some(PermissionDenied(detail)) => Self::PermissionDenied { detail },
+                    None => Self::Sqlx(error),
+                }
+            }
+        }
+    };
+}
+
+pub(crate) use impl_mutation_error;

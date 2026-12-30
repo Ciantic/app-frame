@@ -5,8 +5,6 @@ use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
-use crate::db::batch::DbConstraintError;
-use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
@@ -202,15 +200,6 @@ pub(crate) fn table_meta<K: DeleteKey>() -> Result<&'static TableMeta, DeleteErr
     }
 }
 
-pub(crate) fn map_constraint_error(error: sqlx::Error) -> DeleteError {
-    match classify_db_error(&error) {
-        Some(DbConstraintError::ForeignKeyViolation(msg)) => {
-            DeleteError::ForeignKeyViolation { detail: msg }
-        }
-        _ => DeleteError::Sqlx(error),
-    }
-}
-
 /// Validates batch preconditions: non-empty, `max_batch_size`, and no duplicate keys.
 pub fn check_batch_preconditions<K: DeleteKey>(
     entries: &[K],
@@ -248,6 +237,10 @@ pub enum DeleteError {
     NotATable,
     NotFound { detail: String },
     VersionConflict { detail: String },
+    CheckViolation { detail: String },
+    NotNullViolation { detail: String },
+    PermissionDenied { detail: String },
+    Conflict { detail: String },
     ForeignKeyViolation { detail: String },
     SqlError(String),
     Sqlx(sqlx::Error),
@@ -280,6 +273,16 @@ impl fmt::Display for DeleteError {
             DeleteError::VersionConflict { detail } => {
                 write!(formatter, "version conflict while deleting: {detail}")
             }
+            DeleteError::CheckViolation { detail } => {
+                write!(formatter, "check violation: {detail}")
+            }
+            DeleteError::NotNullViolation { detail } => {
+                write!(formatter, "not-null violation: {detail}")
+            }
+            DeleteError::PermissionDenied { detail } => {
+                write!(formatter, "permission denied: {detail}")
+            }
+            DeleteError::Conflict { detail } => write!(formatter, "delete conflict: {detail}"),
             DeleteError::ForeignKeyViolation { detail } => {
                 write!(formatter, "foreign key violation: {detail}")
             }
@@ -298,8 +301,4 @@ impl std::error::Error for DeleteError {
     }
 }
 
-impl From<sqlx::Error> for DeleteError {
-    fn from(error: sqlx::Error) -> Self {
-        DeleteError::Sqlx(error)
-    }
-}
+crate::db::batch::impl_mutation_error!(DeleteError);

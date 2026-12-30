@@ -6,8 +6,6 @@ use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
-use crate::db::batch::DbConstraintError;
-use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
@@ -277,16 +275,6 @@ pub(crate) fn table_meta<P: MergeRow>() -> Result<&'static TableMeta, MergeError
     }
 }
 
-pub(crate) fn map_constraint_error(error: sqlx::Error) -> MergeError {
-    match classify_db_error(&error) {
-        Some(DbConstraintError::UniqueViolation(msg)) => MergeError::Conflict { detail: msg },
-        Some(DbConstraintError::ForeignKeyViolation(msg)) => {
-            MergeError::ForeignKeyViolation { detail: msg }
-        }
-        None => MergeError::Sqlx(error),
-    }
-}
-
 /// Validates batch preconditions: non-empty, `max_batch_size`, no duplicate keys, valid nulls.
 pub fn check_batch_preconditions<P: MergeRow>(
     entries: &[P],
@@ -326,6 +314,9 @@ pub enum MergeError {
     NotFound { detail: String },
     VersionConflict { detail: String },
     Conflict { detail: String },
+    CheckViolation { detail: String },
+    NotNullViolation { detail: String },
+    PermissionDenied { detail: String },
     ForeignKeyViolation { detail: String },
     NotATable,
     SqlError(String),
@@ -355,6 +346,13 @@ impl fmt::Display for MergeError {
                 write!(formatter, "version conflict while merging: {detail}")
             }
             MergeError::Conflict { detail } => write!(formatter, "merge conflict: {detail}"),
+            MergeError::CheckViolation { detail } => write!(formatter, "check violation: {detail}"),
+            MergeError::NotNullViolation { detail } => {
+                write!(formatter, "not-null violation: {detail}")
+            }
+            MergeError::PermissionDenied { detail } => {
+                write!(formatter, "permission denied: {detail}")
+            }
             MergeError::ForeignKeyViolation { detail } => {
                 write!(formatter, "foreign key violation: {detail}")
             }
@@ -376,8 +374,4 @@ impl std::error::Error for MergeError {
     }
 }
 
-impl From<sqlx::Error> for MergeError {
-    fn from(error: sqlx::Error) -> Self {
-        MergeError::Sqlx(error)
-    }
-}
+crate::db::batch::impl_mutation_error!(MergeError);

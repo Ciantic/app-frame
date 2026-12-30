@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ApiClient,
   ApiError,
+  ProblemError,
   UnexpectedApiError,
   batch,
   transaction,
@@ -72,6 +73,11 @@ export async function verifyInference(
     if (safe.error instanceof UnexpectedApiError) {
       const _code: string = safe.error.code;
       void _code;
+    } else if (safe.error instanceof ProblemError) {
+      if (safe.error.body.type === "/problems/permission-denied") {
+        const status: 403 = safe.error.body.status;
+        void status;
+      }
     } else {
       const _typed: ApiError<OrderError> = safe.error;
       switch (_typed.body.error) {
@@ -88,8 +94,7 @@ export async function verifyInference(
 
   const standaloneSafe = await client.safeExec(standaloneOp);
   if (!standaloneSafe.ok) {
-    // When TErr is `never`, error narrows directly to UnexpectedApiError.
-    const _unexpected: UnexpectedApiError = standaloneSafe.error;
-    void _unexpected;
+    const error: ProblemError | UnexpectedApiError = standaloneSafe.error;
+    void error;
   }
 }

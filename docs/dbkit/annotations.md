@@ -1385,7 +1385,7 @@ let inserted: Vec<UserPK> = User::insert([insert]).execute(&pool).await?;
   `<Model>PK`. Other generated columns are read back by key.
 - A supplied `created_at` also supplies `updated_at` when the latter is omitted,
   so imported rows keep their creation time.
-- A constraint violation is `InsertError::Sqlx`; the whole batch rolls back.
+- A constraint violation rolls back the whole batch. See [mutation errors](insert-builder.md#mutation-errors).
 
 See [Insert builder](insert-builder.md) for the SQL shape, builders and error
 cases.

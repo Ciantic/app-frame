@@ -13,7 +13,6 @@ use crate::db::delete::query::DeleteKey;
 use crate::db::delete::query::DeleteLimits;
 use crate::db::delete::query::RenderedDelete;
 use crate::db::delete::query::check_batch_preconditions;
-use crate::db::delete::query::map_constraint_error;
 use crate::db::delete::query::table_meta;
 
 impl<K: DeleteKey> DeleteExecutor<K> for SqliteDb
@@ -41,8 +40,7 @@ where
                 let rendered = render_entry(meta, entry, returning_cols)?;
                 let row = tx
                     .fetch_optional_raw(rendered.sql, rendered.arguments)
-                    .await
-                    .map_err(map_constraint_error)?;
+                    .await?;
                 if let Some(row) = row {
                     out.push(R::from_db_row(&row)?);
                     continue;

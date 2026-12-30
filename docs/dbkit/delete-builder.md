@@ -211,31 +211,12 @@ impl<K: DeleteKey> DeleteQuery<K> {
 
 ## Errors
 
-```rust
-pub enum DeleteError {
-    KeyColumns { expected: usize, actual: usize },
-    VersionColumns,
-    TenantColumns,
-    NotATable,
-    NotDeleted { index: usize },
-    Sqlx(sqlx::Error),
-}
-```
+An empty or oversized batch returns `EmptyBatch` or `BatchTooLarge`.
+Repeated keys return `DuplicateKey`. A missing target returns `NotFound`
+and a stale version returns `VersionConflict`.
 
-- `KeyColumns` — the generated key value count disagrees with
-  `TableMeta::primary_key`. This is a code-generation guard, not a request
-  error.
-- `VersionColumns` — the model has a version but the key does not, or the
-  reverse. Also a code-generation guard.
-- `TenantColumns` — the model has a tenant column but the key carries no tenant
-  value. Also a code-generation guard.
-- `NotATable` — the model is a fragment or subquery. Generated table deletes
-  cannot reach this.
-- `NotDeleted` — an entry affected zero or more than one row. The batch is
-  rolled back.
-- `Sqlx` — encoding, execution, savepoint or commit failed. Foreign-key and
-  other constraint violations stay wrapped here; a handler inspects
-  `sqlx::Error::Database` to map a constraint to a status.
+See [mutation errors](insert-builder.md#mutation-errors) for permission
+and constraint failures shared by all builders.
 
 ## What the builder does not do
 

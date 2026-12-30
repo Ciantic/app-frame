@@ -19,7 +19,6 @@ use crate::db::merge::query::MergeOutcome;
 use crate::db::merge::query::MergeRow;
 use crate::db::merge::query::RenderedMerge;
 use crate::db::merge::query::check_batch_preconditions;
-use crate::db::merge::query::map_constraint_error;
 use crate::db::merge::query::table_meta;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -94,10 +93,7 @@ where
             .map(|entry| key_string(&entry.extract_key()))
             .collect();
         self.transaction(|tx| async move {
-            let rows = tx
-                .fetch_all_raw(rendered.sql, rendered.arguments)
-                .await
-                .map_err(map_constraint_error)?;
+            let rows = tx.fetch_all_raw(rendered.sql, rendered.arguments).await?;
 
             let mut returned: HashMap<String, MergeOutcome<R>> = HashMap::with_capacity(rows.len());
             for row in &rows {

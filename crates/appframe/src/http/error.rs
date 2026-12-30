@@ -11,7 +11,7 @@ use crate::validation::ValidationError;
 use serde::Serialize;
 
 #[derive(Serialize)]
-struct Problem {
+pub(crate) struct Problem {
     #[serde(rename = "type")]
     kind: &'static str,
     title: &'static str,
@@ -22,89 +22,71 @@ struct Problem {
     errors: Option<Vec<ValidationError>>,
 }
 
-fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
-    match error {
-        ApiError::BadRequest { detail } => (
-            StatusCode::BAD_REQUEST,
-            Problem {
-                kind: "about:blank",
-                title: "Bad Request",
-                status: 400,
-                detail: Some(detail.clone()),
-                errors: None,
-            },
-        ),
-        ApiError::Unauthorized => (
-            StatusCode::UNAUTHORIZED,
-            Problem {
-                kind: "about:blank",
-                title: "Unauthorized",
-                status: 401,
-                detail: None,
-                errors: None,
-            },
-        ),
+pub(crate) fn problem_parts(error: &ApiError) -> (StatusCode, Problem) {
+    let (status, kind, title) = match error {
+        ApiError::BadRequest { .. } => (StatusCode::BAD_REQUEST, "about:blank", "Bad Request"),
+        ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "about:blank", "Unauthorized"),
         ApiError::Forbidden => (
             StatusCode::FORBIDDEN,
-            Problem {
-                kind: "about:blank",
-                title: "Forbidden",
-                status: 403,
-                detail: None,
-                errors: None,
-            },
+            "/problems/permission-denied",
+            "Permission denied",
         ),
-        ApiError::NotFound => (
-            StatusCode::NOT_FOUND,
-            Problem {
-                kind: "about:blank",
-                title: "Not Found",
-                status: 404,
-                detail: None,
-                errors: None,
-            },
-        ),
-        ApiError::Conflict { detail } => (
+        ApiError::NotFound => (StatusCode::NOT_FOUND, "about:blank", "Not Found"),
+        ApiError::Conflict { .. } => (StatusCode::CONFLICT, "about:blank", "Conflict"),
+        ApiError::UniqueViolation => (
             StatusCode::CONFLICT,
-            Problem {
-                kind: "about:blank",
-                title: "Conflict",
-                status: 409,
-                detail: Some(detail.clone()),
-                errors: None,
-            },
+            "/problems/unique-violation",
+            "Unique constraint violation",
         ),
-        ApiError::Unprocessable { detail } => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Problem {
-                kind: "about:blank",
-                title: "Unprocessable Entity",
-                status: 422,
-                detail: Some(detail.clone()),
-                errors: None,
-            },
+        ApiError::ForeignKeyViolation => (
+            StatusCode::CONFLICT,
+            "/problems/foreign-key-violation",
+            "Foreign key violation",
         ),
-        ApiError::Validation { errors } => (
+        ApiError::VersionConflict => (
+            StatusCode::CONFLICT,
+            "/problems/version-conflict",
+            "Version conflict",
+        ),
+        ApiError::CheckViolation => (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Problem {
-                kind: "about:blank",
-                title: "Unprocessable Entity",
-                status: 422,
-                detail: Some(errors.to_string()),
-                errors: Some(errors.as_slice().to_vec()),
-            },
+            "/problems/check-violation",
+            "Check constraint violation",
+        ),
+        ApiError::NotNullViolation => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/not-null-violation",
+            "Not-null constraint violation",
+        ),
+        ApiError::Unprocessable { .. } | ApiError::Validation { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "about:blank",
+            "Unprocessable Entity",
         ),
         ApiError::Internal { .. } => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Problem {
-                kind: "about:blank",
-                title: "Internal Server Error",
-                status: 500,
-                detail: None,
-                errors: None,
-            },
+            "about:blank",
+            "Internal Server Error",
         ),
-    }
+    };
+    let detail = match error {
+        ApiError::Unauthorized | ApiError::NotFound | ApiError::Internal { .. } => None,
+        _ => Some(error.to_string()),
+    };
+    let errors = match error {
+        ApiError::Validation { errors } => Some(errors.as_slice().to_vec()),
+        _ => None,
+    };
+    (
+        status,
+        Problem {
+            kind,
+            title,
+            status: status.as_u16(),
+            detail,
+            errors,
+        },
+    )
 }
 
 /// Renders an `ApiError` into an RFC 9457 `application/problem+json` HTTP `Response`.

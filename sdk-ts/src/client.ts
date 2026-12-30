@@ -5,7 +5,8 @@ import {
   BatchEntryResultSchema,
 } from "./batch.ts";
 import {
-  ApiError,
+  type RequestError,
+  resolveError,
   BatchRollbackError,
   type ErrorPayload,
   UnexpectedApiError,
@@ -44,7 +45,7 @@ export type SafeHttpResult<TRes, TErr extends ErrorPayload = never> =
   | {
       readonly ok: false;
       readonly status: number;
-      readonly error: ([TErr] extends [never] ? never : ApiError<TErr>) | UnexpectedApiError;
+      readonly error: RequestError<TErr>;
     };
 
 export type SafeTransactionResult<TOps extends readonly TransactionChild[]> =
@@ -348,46 +349,6 @@ function unwrapTransaction(
   }
 
   return { committed: true, results: unwrapped };
-}
-
-function resolveError<TErr extends ErrorPayload>(
-  status: number,
-  body: unknown,
-  errorSchemas: readonly z.core.$ZodType<TErr, unknown>[],
-): ([TErr] extends [never] ? never : ApiError<TErr>) | UnexpectedApiError {
-  const code = extractErrorCode(body);
-
-  if (code !== undefined) {
-    for (const schema of errorSchemas) {
-      const parsed = z.safeDecode(schema, body);
-      if (parsed.success) {
-        return new ApiError(status, parsed.data) as [TErr] extends [never]
-          ? never
-          : ApiError<TErr>;
-      }
-    }
-  }
-
-  return new UnexpectedApiError(status, body, code);
-}
-
-/**
- * Reads `"error"` or RFC 7807 `"title"` from an error response payload.
- */
-function extractErrorCode(body: unknown): string | undefined {
-  if (typeof body !== "object" || body === null) {
-    return undefined;
-  }
-
-  const record = body as Record<string, unknown>;
-  if (typeof record["error"] === "string" && record["error"].length > 0) {
-    return record["error"];
-  }
-  if (typeof record["title"] === "string" && record["title"].length > 0) {
-    return record["title"];
-  }
-
-  return undefined;
 }
 
 async function readBodyOrUndefined(response: Response): Promise<unknown> {

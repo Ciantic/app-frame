@@ -402,6 +402,7 @@ async fn auth_and_guards_apply_to_both_rpc_and_stream_routes() {
     let stream_err = recv_json(&mut ws_viewer).await;
     assert_eq!(stream_err["kind"], "stream_error");
     assert_eq!(stream_err["status"], 403);
+    assert_eq!(stream_err["body"]["type"], "/problems/permission-denied");
 
     // 3. Admin role succeeds on both RPC and stream.
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();

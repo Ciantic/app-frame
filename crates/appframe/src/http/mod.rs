@@ -1,6 +1,6 @@
 //! HTTP transport adapter: `matchit` router, Hyper HTTP/1.1 server, and RFC 9457 error rendering.
 
-mod error;
+pub(crate) mod error;
 mod router;
 mod server;
 

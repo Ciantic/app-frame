@@ -1,7 +1,6 @@
-//! Transport-agnostic API error type and dbkit/sqlx mappings.
+//! Transport-agnostic API errors.
 
 use crate::validation::ValidationErrors;
-use sqlx::Error as SqlxError;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -15,6 +14,11 @@ pub enum ApiError {
     },
     Unauthorized,
     Forbidden,
+    UniqueViolation,
+    ForeignKeyViolation,
+    VersionConflict,
+    CheckViolation,
+    NotNullViolation,
     NotFound,
     Conflict {
         detail: String,
@@ -68,7 +72,20 @@ impl fmt::Display for ApiError {
             | Self::Unprocessable { detail } => formatter.write_str(detail),
             Self::Validation { errors } => errors.fmt(formatter),
             Self::Unauthorized => formatter.write_str("unauthorized"),
-            Self::Forbidden => formatter.write_str("forbidden"),
+            Self::Forbidden => {
+                formatter.write_str("You do not have permission to perform this operation.")
+            }
+            Self::UniqueViolation => {
+                formatter.write_str("A record with the same value already exists.")
+            }
+            Self::ForeignKeyViolation => {
+                formatter.write_str("The operation violates a reference between records.")
+            }
+            Self::VersionConflict => {
+                formatter.write_str("The record has been modified since it was retrieved.")
+            }
+            Self::CheckViolation => formatter.write_str("A value violates a data constraint."),
+            Self::NotNullViolation => formatter.write_str("A required value is missing."),
             Self::NotFound => formatter.write_str("not found"),
             Self::Internal { source } => source.fmt(formatter),
         }
@@ -93,28 +110,5 @@ impl From<serde_json::Error> for ApiError {
 impl From<ValidationErrors> for ApiError {
     fn from(errors: ValidationErrors) -> Self {
         Self::validation(errors)
-    }
-}
-
-impl From<SqlxError> for ApiError {
-    fn from(error: SqlxError) -> Self {
-        match &error {
-            SqlxError::Database(database) => match database.kind() {
-                sqlx::error::ErrorKind::UniqueViolation => {
-                    Self::conflict("a unique constraint rejected the write")
-                }
-                sqlx::error::ErrorKind::ForeignKeyViolation => {
-                    Self::conflict("a foreign key constraint rejected the write")
-                }
-                sqlx::error::ErrorKind::NotNullViolation => {
-                    Self::unprocessable("a not-null constraint rejected the write")
-                }
-                sqlx::error::ErrorKind::CheckViolation => {
-                    Self::unprocessable("a check constraint rejected the write")
-                }
-                _ => Self::internal(error),
-            },
-            _ => Self::internal(error),
-        }
     }
 }

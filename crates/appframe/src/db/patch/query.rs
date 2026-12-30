@@ -6,8 +6,6 @@ use crate::db::HasDialect;
 use crate::db::Meta;
 use crate::db::Model;
 use crate::db::TableMeta;
-use crate::db::batch::DbConstraintError;
-use crate::db::batch::classify_db_error;
 use crate::db::batch::key_string;
 use crate::db::codec::DbArguments;
 use crate::db::codec::FromDbRow;
@@ -235,16 +233,6 @@ pub(crate) fn table_meta<P: PatchRow>() -> Result<&'static TableMeta, PatchError
     }
 }
 
-pub(crate) fn map_constraint_error(error: sqlx::Error) -> PatchError {
-    match classify_db_error(&error) {
-        Some(DbConstraintError::UniqueViolation(msg)) => PatchError::Conflict { detail: msg },
-        Some(DbConstraintError::ForeignKeyViolation(msg)) => {
-            PatchError::ForeignKeyViolation { detail: msg }
-        }
-        None => PatchError::Sqlx(error),
-    }
-}
-
 /// Validates batch preconditions: non-empty, `max_batch_size`, no duplicate keys, non-empty patches, valid nulls.
 pub fn check_batch_preconditions<P: PatchRow>(
     entries: &[P],
@@ -291,6 +279,9 @@ pub enum PatchError {
     NotFound { detail: String },
     VersionConflict { detail: String },
     Conflict { detail: String },
+    CheckViolation { detail: String },
+    NotNullViolation { detail: String },
+    PermissionDenied { detail: String },
     ForeignKeyViolation { detail: String },
     SqlError(String),
     Sqlx(sqlx::Error),
@@ -331,6 +322,13 @@ impl fmt::Display for PatchError {
                 write!(formatter, "version conflict while patching: {detail}")
             }
             PatchError::Conflict { detail } => write!(formatter, "patch conflict: {detail}"),
+            PatchError::CheckViolation { detail } => write!(formatter, "check violation: {detail}"),
+            PatchError::NotNullViolation { detail } => {
+                write!(formatter, "not-null violation: {detail}")
+            }
+            PatchError::PermissionDenied { detail } => {
+                write!(formatter, "permission denied: {detail}")
+            }
             PatchError::ForeignKeyViolation { detail } => {
                 write!(formatter, "foreign key violation: {detail}")
             }
@@ -349,8 +347,4 @@ impl std::error::Error for PatchError {
     }
 }
 
-impl From<sqlx::Error> for PatchError {
-    fn from(error: sqlx::Error) -> Self {
-        PatchError::Sqlx(error)
-    }
-}
+crate::db::batch::impl_mutation_error!(PatchError);
