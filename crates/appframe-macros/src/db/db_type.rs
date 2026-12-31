@@ -45,20 +45,26 @@ fn sqlite_default_is_uuidv7(expr: Option<&syn::Expr>) -> bool {
     )
 }
 
+pub(crate) fn branded_field(input: &DeriveInput) -> Option<&syn::Field> {
+    let syn::Data::Struct(data) = &input.data else {
+        return None;
+    };
+    let syn::Fields::Unnamed(fields) = &data.fields else {
+        return None;
+    };
+    if fields.unnamed.len() != 1 || !input.generics.params.is_empty() {
+        return None;
+    }
+    fields.unnamed.first()
+}
+
 fn expand_type_schema(
     input: &DeriveInput,
     annotations: &annotations::TypeAnnotations,
 ) -> TokenStream2 {
-    let syn::Data::Struct(data) = &input.data else {
+    let Some(field) = branded_field(input) else {
         return quote!();
     };
-    let syn::Fields::Unnamed(fields) = &data.fields else {
-        return quote!();
-    };
-    if fields.unnamed.len() != 1 || !input.generics.params.is_empty() {
-        return quote!();
-    }
-    let field = &fields.unnamed[0];
     let inner_ty = &field.ty;
     let name = &input.ident;
     let is_uuidv7 = (annotations.pg_default.as_deref() == Some("uuidv7()")

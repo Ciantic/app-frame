@@ -11,46 +11,45 @@ use appframe::db::Selected;
 use appframe::db::SqlDialect;
 use appframe::db::db_model;
 use appframe::db::query;
+use appframe::payload;
 use appframe::schema::QueryRouteSpec;
 use appframe::schema::Schema;
 use appframe::schema::SchemaExpr;
 use appframe::schema::SchemaRegistry;
 use appframe::sdk::zod;
 use appframe::validation::Validate;
-use serde::Deserialize;
-use serde::Serialize;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema, Validate, DbJson,
-)]
+#[payload]
+#[derive(Default, DbJson)]
 pub struct Breadcrumb {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub estate: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub building: Option<String>,
+    pub collection: Option<String>,
+    pub album: Option<String>,
+    pub disc: Option<String>,
+    pub track: Option<String>,
+    pub artist: Option<String>,
 }
 
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema, Validate, DbJson,
-)]
+#[payload]
+#[derive(Default, Validate, DbJson)]
 #[db(default_sql(postgres = "'{}'::jsonb", sqlite = "'{}'"))]
 pub struct ResourceState {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, DbJson)]
+#[payload]
+#[derive(DbJson)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeviceMode {
     Auto,
     Manual { level: i32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, DbJson)]
+#[payload]
+#[derive(DbJson)]
 pub struct TagItem {
     pub key: String,
     pub value: String,
@@ -128,8 +127,9 @@ where
         note: Some("primary".into()),
     };
     let crumb_a = Breadcrumb {
-        estate: Some("North".into()),
-        building: Some("A".into()),
+        collection: Some("Jazz".into()),
+        album: Some("Blue Hour".into()),
+        ..Default::default()
     };
     let meta_a = BTreeMap::from([("env".to_owned(), "prod".to_owned())]);
     let tags_a = vec![
@@ -263,8 +263,8 @@ where
     merge_c.id = id_c;
     merge_c.name = "gamma".to_owned();
     merge_c.breadcrumb = Some(Breadcrumb {
-        estate: Some("South".into()),
-        building: None,
+        collection: Some("Folk".into()),
+        ..Default::default()
     });
     let merged = Resource::merge([merge_a, merge_c])
         .execute_returning(db)
@@ -275,8 +275,8 @@ where
     assert_eq!(
         merged[1].value.breadcrumb,
         Some(Breadcrumb {
-            estate: Some("South".into()),
-            building: None,
+            collection: Some("Folk".into()),
+            ..Default::default()
         })
     );
 
@@ -327,7 +327,8 @@ async fn db_json_roundtrip_postgres() {
     run_crud_and_query_suite(&db, &appframe::db::Postgres).await;
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema, DbJson)]
+#[payload]
+#[derive(Default, DbJson)]
 #[db(pgtype = "json")]
 #[db(default_sql(postgres = "'{}'::json", sqlite = "'{}'"))]
 pub struct PlainJsonDoc {
@@ -496,6 +497,12 @@ fn db_json_wire_schema_and_zod_emission() {
         ts.contains("BreadcrumbSchema"),
         "missing BreadcrumbSchema:\n{ts}"
     );
+    for field in ["collection", "album", "disc", "track", "artist"] {
+        assert!(
+            ts.contains(&format!("{field}: z.exactOptional(z.string())")),
+            "{ts}"
+        );
+    }
     assert!(
         ts.contains("DeviceModeSchema"),
         "missing DeviceModeSchema:\n{ts}"

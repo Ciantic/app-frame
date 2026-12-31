@@ -19,7 +19,8 @@ A model's insert separates columns the caller must supply from columns the
 database may fill.
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, DbModel, DbInsert)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(FromRow, DbModel, DbInsert)]
 #[db(table = "user")]
 pub struct User {
     #[db(primary_key)]
@@ -115,6 +116,7 @@ pub struct UserPKV {
 The common table shape therefore opts in explicitly:
 
 ```rust
+#[appframe::payload]
 #[derive(DbType, sqlx::Type)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]

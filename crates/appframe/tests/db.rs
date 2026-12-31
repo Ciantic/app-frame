@@ -13,13 +13,13 @@ use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
 use appframe::db::query::Relation;
+use appframe::payload;
 #[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow, DbModel, DbInsert, DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbInsert, DbQuery)]
 #[db(table = "db_parent")]
 struct DbParent {
     #[db(primary_key)]
@@ -32,9 +32,8 @@ struct DbParent {
     name: String,
 }
 
-#[derive(
-    Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow, DbModel, DbInsert, DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbInsert, DbQuery)]
 #[db(table = "db_child")]
 struct DbChild {
     #[db(primary_key)]

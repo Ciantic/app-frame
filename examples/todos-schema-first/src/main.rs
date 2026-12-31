@@ -104,6 +104,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use appframe::schema::Schema;
+    use appframe::schema::SchemaExpr;
+
+    #[test]
+    fn generated_newtypes_keep_distinct_brands() {
+        assert_eq!(
+            ListId::schema(),
+            SchemaExpr::brand_primitive("ListId", SchemaExpr::Int)
+        );
+        assert_eq!(
+            SyncAttempts::schema(),
+            SchemaExpr::brand_primitive("SyncAttempts", SchemaExpr::Int)
+        );
+    }
 
     appframe::db::db_model! {
         pub table DslList("todo_list") {
@@ -118,16 +132,9 @@ mod tests {
         }
     }
 
+    #[appframe::payload(skip(PartialEq))]
     #[derive(
-        Debug,
-        Clone,
-        serde::Serialize,
-        serde::Deserialize,
-        sqlx::FromRow,
-        appframe::schema::Schema,
-        appframe::db::DbModel,
-        appframe::db::DbInsert,
-        appframe::db::DbQuery,
+        sqlx::FromRow, appframe::db::DbModel, appframe::db::DbInsert, appframe::db::DbQuery,
     )]
     #[db(table = "todo_list")]
     pub struct DerivedList {

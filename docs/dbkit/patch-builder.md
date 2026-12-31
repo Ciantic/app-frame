@@ -24,7 +24,8 @@ A model's patch separates the three states of a field: not given, set to a
 value, and set to `NULL`.
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbPatch)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "user")]
 pub struct User {
     #[db(primary_key)]

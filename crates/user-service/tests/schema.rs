@@ -9,6 +9,8 @@ use appframe::db::PgDb;
 use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
+use appframe::schema::Schema;
+use appframe::schema::SchemaExpr;
 use chrono::Utc;
 #[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
@@ -131,6 +133,29 @@ const FIXTURES: &[Fixture] = &[
         },
     },
 ];
+
+#[test]
+fn user_payload_round_trips_without_absent_timestamps() {
+    let now = Utc::now();
+    let value = serde_json::json!({
+        "id": USER_ID,
+        "email": "sample@example.com",
+        "created_at": now,
+        "updated_at": now,
+        "version": 0,
+    });
+    let user: User = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(user).unwrap(), value);
+    assert_eq!(Email::schema(), SchemaExpr::Email);
+    let schema = User::schema();
+    let SchemaExpr::Object { fields, .. } = schema.unwrap_nominal() else {
+        panic!("expected a user object");
+    };
+    for name in ["email_verified_at", "deleted_at"] {
+        let field = fields.iter().find(|field| field.name == name).unwrap();
+        assert!(matches!(field.schema, SchemaExpr::ExactOptional(_)));
+    }
+}
 
 #[test]
 fn every_model_has_an_insert_fixture() {

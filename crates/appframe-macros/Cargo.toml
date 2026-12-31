@@ -2,7 +2,7 @@
 name = "appframe-macros"
 version = "0.1.0"
 edition.workspace = true
-description = "Proc-macro entry points for appframe: db_model!, DB derives, Stateful, Schema, Validate, ValidateFields, #[http_route], and #[ws_route]."
+description = "Proc-macro entry points for appframe: db_model!, DB derives, Stateful, Schema, Validate, ValidateFields, #[payload], #[http_route], and #[ws_route]."
 
 [lib]
 proc-macro = true

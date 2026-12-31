@@ -1,19 +1,8 @@
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 
 /// A session or magic-link token, stored only as its hash.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    appframe::validation::Validate,
-    appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Hash, sqlx::Type, appframe::validation::Validate, appframe::db::DbCodec)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct SessionToken(#[validate(length(min = 1))] pub String);

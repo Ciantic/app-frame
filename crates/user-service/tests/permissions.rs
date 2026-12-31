@@ -15,11 +15,11 @@ use appframe::db::DbModel;
 use appframe::db::Filter;
 use appframe::db::WriteGuardRow;
 use appframe::http::CompiledRouter;
+use appframe::payload;
 use appframe::state::Auth;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
 use serde::Deserialize;
-use serde::Serialize;
 use user_service::OwnerTenantIds;
 use user_service::db::models::tenant::TenantId;
 use user_service::db::models::user::UserId;
@@ -35,13 +35,13 @@ use user_service::permissions::tenant_scope;
 use user_service::tenant_permission;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, appframe::db::DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -259,15 +259,8 @@ fn rows_inside_the_session_tenant_are_allowed() {
     );
 }
 
-#[derive(
-    Debug,
-    Clone,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::FromRow,
-    appframe::db::DbModel,
-    appframe::db::DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, appframe::db::DbModel, appframe::db::DbQuery)]
 #[db(table = "gadget")]
 #[db(query_permission("gadget:custom_read"))]
 struct Gadget {
@@ -538,7 +531,8 @@ fn user(n: u128) -> UserId {
     UserId(Uuid::from_u128(n))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, appframe::db::DbQuery)]
 #[db(table = "user_pref")]
 struct UserPref {
     #[db(primary_key, pgtype = "uuid")]
@@ -548,7 +542,8 @@ struct UserPref {
     user_id: UserId,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, appframe::db::DbQuery)]
 #[db(table = "personal_note")]
 struct PersonalNote {
     #[db(primary_key, pgtype = "uuid")]
@@ -560,7 +555,8 @@ struct PersonalNote {
     user_id: UserId,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, appframe::db::DbQuery)]
 #[db(table = "unsupported_guard")]
 struct UnsupportedGuard {
     #[db(primary_key, pgtype = "uuid")]

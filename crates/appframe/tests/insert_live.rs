@@ -12,6 +12,7 @@ use appframe::db::PgDb;
 use appframe::db::SqlDialect;
 #[cfg(feature = "sqlite")]
 use appframe::db::SqliteDb;
+use appframe::payload;
 use chrono::DateTime;
 #[cfg(feature = "postgres")]
 use chrono::TimeZone;
@@ -20,9 +21,8 @@ use chrono::Utc;
 use pgtest_server::PgtestServer;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "gen_random_uuid()")]

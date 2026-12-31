@@ -1,10 +1,10 @@
 use appframe::db::DbModel;
 use appframe::db::DbType;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -12,7 +12,8 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 pub struct TenantId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel)]
 #[db(table = "tenant")]
 pub struct Tenant {
     #[db(primary_key)]

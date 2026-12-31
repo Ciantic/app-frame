@@ -1,12 +1,12 @@
 use appframe::db::DbModel;
 use appframe::db::DbType;
+use appframe::payload;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -14,7 +14,8 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 pub struct EmailId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel)]
 #[db(table = "email")]
 pub struct Email {
     #[db(primary_key)]
@@ -40,7 +41,6 @@ pub struct Email {
 
     #[db(pgtype = "timestamptz")]
     #[db(sqlite_type = "text")]
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<DateTime<Utc>>,
 
     #[db(created_at)]

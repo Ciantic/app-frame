@@ -529,10 +529,11 @@ impl Schema {
                         };
                         quote!(#[derive(appframe::db::DbType)] #[db(pgtype = #pg)] #[db(sqlite_type = #sq)] #defaults)
                     } else {
-                        quote!(#[derive(appframe::db::DbCodec,appframe::schema::Schema)] #[schema(brand)])
+                        quote!(#[derive(appframe::db::DbCodec)] #[schema(brand)])
                     };
                     code.extend(quote! {
-                        #[derive(Debug,Clone,#copy PartialEq,Eq,Hash,serde::Serialize, serde::Deserialize,sqlx::Type)]
+                        #[appframe::payload]
+                        #[derive(#copy Hash, sqlx::Type)]
                         #extra
                         #[sqlx(transparent)] #[serde(transparent)]
                         pub struct #new(pub #inner_ty);

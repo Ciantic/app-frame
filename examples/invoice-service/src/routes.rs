@@ -2,14 +2,13 @@ use crate::db::models::invoice::InvoiceId;
 use crate::db::models::invoice_sent::InvoiceSentId;
 use crate::db::schema::InvoiceDb;
 use appframe::api::http_route;
-use appframe::schema::Schema;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use user_service::OwnerTenantIds;
 use user_service::db::models::tenant::TenantId;
 use user_service::tenant_permission;
 
-#[derive(Debug, Clone, Serialize, Deserialize, OwnerTenantIds, Schema)]
+#[payload(skip(PartialEq))]
+#[derive(OwnerTenantIds)]
 pub struct SendInvoice {
     pub id: InvoiceId,
     pub tenant_id: TenantId,

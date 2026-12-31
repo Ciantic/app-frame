@@ -26,6 +26,7 @@ use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::DbType;
 use appframe::db::QueryGraph;
+use appframe::payload;
 use appframe::schema::Schema;
 use appframe::schema::SchemaExpr;
 use appframe::schema::SchemaField;
@@ -40,18 +41,8 @@ use appframe::state::Stateful;
 use appframe::state::WithCtx;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    DbType,
-)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -59,19 +50,8 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 struct ItemId(Uuid);
 
-#[derive(
-    Debug,
-    Clone,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbInsert,
-    DbPatch,
-    DbMerge,
-    DbDelete,
-    DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbInsert, DbPatch, DbMerge, DbDelete, DbQuery)]
 #[db(table = "item")]
 struct Item {
     #[db(primary_key)]
@@ -86,7 +66,6 @@ struct Item {
 
     #[db(pgtype = "text")]
     #[db(sqlite_type = "text")]
-    #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
 
     #[db(pgtype = "bigint")]

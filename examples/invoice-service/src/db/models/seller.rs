@@ -8,14 +8,14 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::DbType;
+use appframe::payload;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use user_service::db::models::tenant::TenantId;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -23,19 +23,8 @@ use uuid::Uuid;
 #[sqlx(transparent)]
 pub struct SellerId(pub Uuid);
 
-#[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbPatch,
-    DbInsert,
-    DbMerge,
-    DbDelete,
-    DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbPatch, DbInsert, DbMerge, DbDelete, DbQuery)]
 #[db(table = "seller")]
 #[db(unique(columns = [tenant_id, id]))]
 pub struct Seller {
@@ -57,13 +46,10 @@ pub struct Seller {
     #[db(sqlite_type = "text")]
     pub business_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_invoice_address: Option<EInvoiceAddress>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_invoice_operator: Option<EInvoiceOperator>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<Language>,
 
     #[db(created_at)]

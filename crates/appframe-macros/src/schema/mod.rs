@@ -648,11 +648,13 @@ fn build_tuple_item_expr(
     crate_path: &Path,
 ) -> Result<TokenStream2> {
     let attrs = parse_field_attrs(&field.attrs)?;
+    // A positional value cannot be omitted without shifting subsequent elements.
+    let inner = unwrap_option_type(&field.ty).filter(|_| attrs.with_expr.is_none());
     let base = if let Some(with_expr) = &attrs.with_expr {
         quote!(#with_expr)
     } else {
         build_type_schema_expr(
-            &field.ty,
+            inner.unwrap_or(&field.ty),
             attrs.recursive,
             self_ident,
             self_name_expr,
@@ -660,7 +662,7 @@ fn build_tuple_item_expr(
         )
     };
     let mut expr = apply_validate_refinements(base, &attrs, crate_path);
-    if attrs.schema_nullable {
+    if inner.is_some() || attrs.schema_nullable {
         expr = quote!(#crate_path::SchemaExpr::nullable(#expr));
     }
     Ok(expr)

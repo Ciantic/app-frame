@@ -2,6 +2,7 @@
 
 mod db;
 mod http;
+mod payload;
 mod schema;
 mod state;
 mod validation;
@@ -10,6 +11,15 @@ use proc_macro::TokenStream;
 use syn::DeriveInput;
 use syn::ItemFn;
 use syn::parse_macro_input;
+
+/// Derives Debug, Clone, PartialEq, Eq, Serialize, Deserialize, and Schema. Omits named fields set to `None`.
+#[proc_macro_attribute]
+pub fn payload(args: TokenStream, input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    payload::expand(args.into(), input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Generates a model and its database implementations from the schema DSL.
 #[proc_macro]

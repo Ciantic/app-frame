@@ -1,5 +1,6 @@
 use appframe::db::DbInsert;
 use appframe::db::DbModel;
+use appframe::payload;
 use appframe::validation::Validate;
 use chrono::DateTime;
 #[cfg(feature = "postgres")]
@@ -8,16 +9,8 @@ use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    appframe::db::DbType,
-)]
+#[payload]
+#[derive(sqlx::Type, appframe::db::DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -30,22 +23,14 @@ fn id() -> WidgetId {
     WidgetId(Uuid::from_u128(1))
 }
 
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    Validate,
-    appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(sqlx::Type, Validate, appframe::db::DbCodec)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct Label(#[validate(length(min = 3))] pub String);
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -82,7 +67,8 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "inherited_required")]
 pub struct InheritedRequired {
     #[db(primary_key)]
@@ -91,7 +77,8 @@ pub struct InheritedRequired {
     pub id: WidgetId,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "append_only")]
 pub struct AppendOnly {
     #[db(primary_key)]
@@ -104,7 +91,8 @@ pub struct AppendOnly {
     pub note: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "all_defaults")]
 pub struct AllDefaults {
     #[db(primary_key)]
@@ -120,7 +108,8 @@ pub struct AllDefaults {
     pub label: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "translation")]
 pub struct Translation {
     #[db(primary_key)]
@@ -139,7 +128,8 @@ pub struct Translation {
     pub value: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
@@ -151,7 +141,8 @@ pub struct Size {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbInsert)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert)]
 #[db(table = "frame")]
 pub struct Frame {
     #[db(primary_key)]

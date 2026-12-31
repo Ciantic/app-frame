@@ -2,23 +2,21 @@ use appframe::crud::filter_values;
 use appframe::crud::parse_query;
 use appframe::db::DbModel;
 use appframe::db::Filter;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct OwnerId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, appframe::db::DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, appframe::db::DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]

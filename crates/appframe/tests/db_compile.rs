@@ -21,6 +21,7 @@ use appframe::db::QueryProjection;
 use appframe::db::Relation;
 use appframe::db::ScalarKind;
 use appframe::db::ValueKind;
+use appframe::payload;
 use appframe::schema::Schema;
 use appframe::validation::Validate;
 use chrono::DateTime;
@@ -89,19 +90,20 @@ pub struct Order {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, DbType)]
+#[payload]
+#[derive(DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 pub struct WidgetId(pub Uuid);
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Schema, Validate, DbJson,
-)]
+#[payload]
+#[derive(Validate, DbJson)]
 pub struct JsonPayload {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Schema, DbJson)]
+#[payload]
+#[derive(DbJson)]
 #[db(pgtype = "json")]
 #[db(default_sql(
     postgres = "'{\"kind\":\"idle\"}'::json",
@@ -113,7 +115,8 @@ pub enum JsonStatus {
     Active { step: i32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, DbJson)]
+#[payload]
+#[derive(DbJson)]
 pub struct GenericJson<T> {
     pub inner: T,
 }

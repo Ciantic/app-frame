@@ -2,6 +2,7 @@ use appframe::db::DbModel;
 use appframe::db::DbType;
 use appframe::db::Model;
 use appframe::db::TableMeta;
+use appframe::payload;
 use appframe::schema::FilterOperator;
 use chrono::DateTime;
 use chrono::Utc;
@@ -106,7 +107,8 @@ struct SizeRow {
 }
 
 /// A value type that carries its column type and default.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]

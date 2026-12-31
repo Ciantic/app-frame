@@ -7,6 +7,7 @@ use appframe::api::http_route;
 use appframe::db::Patch;
 use appframe::http::CompiledRouter;
 use appframe::http::error_to_response;
+use appframe::payload;
 use appframe::schema::Schema;
 use appframe::sdk::zod::TimestampTarget;
 use appframe::sdk::zod::render as render_zod;
@@ -16,7 +17,6 @@ use appframe::validation::ValidationContext;
 use appframe::validation::ValidationError;
 use appframe::validation::ValidationErrors;
 use serde::Deserialize;
-use serde::Serialize;
 
 #[derive(Validate)]
 struct RulesDto {
@@ -143,7 +143,8 @@ fn email_edge_cases_match_strict_rules() {
     }
 }
 
-#[derive(Serialize, Deserialize, Validate)]
+#[payload]
+#[derive(Validate)]
 struct EmailNewtype(#[validate(email)] String);
 
 #[derive(Validate)]
@@ -191,7 +192,8 @@ fn option_patch_and_probe_skipping() {
     );
 }
 
-#[derive(Serialize, Deserialize, Validate)]
+#[payload]
+#[derive(Validate)]
 struct InnerItem {
     #[validate(non_empty)]
     name: String,
@@ -199,7 +201,8 @@ struct InnerItem {
     email: String,
 }
 
-#[derive(Serialize, Deserialize, Validate)]
+#[payload]
+#[derive(Validate)]
 #[serde(rename_all = "camelCase")]
 struct OuterDto {
     #[serde(rename = "customKey")]
@@ -265,7 +268,8 @@ struct Pair(
     #[validate(range(min = 1))] i32,
 );
 
-#[derive(Serialize, Deserialize, Validate)]
+#[payload]
+#[derive(Validate)]
 #[serde(rename_all = "camelCase")]
 enum Payload {
     Empty,
@@ -419,7 +423,8 @@ fn validation_error_json_omits_none_field_and_exposes_schema() {
     assert!(zod.contains("field: z.exactOptional(z.string())"), "{zod}");
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Validate)]
+#[payload(skip(PartialEq))]
+#[derive(Validate)]
 struct CreateAccount {
     #[validate(email)]
     email: String,

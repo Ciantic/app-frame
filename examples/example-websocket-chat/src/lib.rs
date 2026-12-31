@@ -13,6 +13,7 @@ use appframe::db::Model;
 use appframe::db::TableMeta;
 use appframe::db::ddl::DdlSchema;
 use appframe::db::ddl::SchemaSource;
+use appframe::payload;
 use appframe::schema::Schema;
 use appframe::state::Stateful;
 use chrono::DateTime;
@@ -20,7 +21,6 @@ use chrono::Utc;
 use futures_core::Stream;
 use futures_util::stream;
 use serde::Deserialize;
-use serde::Serialize;
 use std::sync::LazyLock;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -28,9 +28,8 @@ use uuid::Uuid;
 const HISTORY_LIMIT: u32 = 50;
 const BROADCAST_CAPACITY: usize = 64;
 
-#[derive(
-    Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery, DbInsert, Schema,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbQuery, DbInsert)]
 #[db(table = "chat_message")]
 pub struct ChatMessage {
     #[db(primary_key)]

@@ -6,12 +6,14 @@ use appframe::db::DbType;
 use appframe::db::ErasedColumn;
 use appframe::db::Model;
 use appframe::db::Queryable;
+use appframe::payload;
 use appframe::schema::FilterOperator;
 use chrono::DateTime;
 use chrono::Utc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]

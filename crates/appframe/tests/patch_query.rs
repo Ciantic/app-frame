@@ -2,19 +2,12 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::Patch;
 use appframe::db::PatchError;
+use appframe::payload;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(sqlx::Type, appframe::db::DbCodec)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
@@ -23,7 +16,8 @@ fn id() -> WidgetId {
     WidgetId(Uuid::from_u128(1))
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -55,7 +49,8 @@ pub struct Widget {
     version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "translation")]
 pub struct Translation {
     #[db(primary_key)]
@@ -78,7 +73,8 @@ pub struct Translation {
     version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "append_only")]
 pub struct AppendOnly {
     #[db(primary_key)]
@@ -96,7 +92,8 @@ pub struct AppendOnly {
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
@@ -108,7 +105,8 @@ pub struct Size {
     note: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "frame")]
 pub struct Frame {
     #[db(primary_key)]

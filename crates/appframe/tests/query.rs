@@ -10,15 +10,15 @@ use appframe::db::OrderDirection;
 use appframe::db::OrderTerm;
 use appframe::db::Query;
 use appframe::db::query::Error as QueryError;
+use appframe::payload;
 use appframe::schema::FilterOperator;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, DbValue, DbType)]
+#[payload]
+#[derive(sqlx::Type, DbValue, DbType)]
 #[sqlx(transparent)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
@@ -1461,7 +1461,8 @@ fn a_newtype_takes_a_borrow() {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "accounts")]
 struct Account {
     #[db(primary_key, pgtype = "uuid")]
@@ -1480,7 +1481,8 @@ struct Account {
     name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "projects")]
 struct Project {
     #[db(primary_key, pgtype = "uuid")]
@@ -1505,7 +1507,8 @@ struct Project {
     title: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbQuery, sqlx::FromRow)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbQuery, sqlx::FromRow)]
 #[db(table = "tasks")]
 struct Task {
     #[db(primary_key, pgtype = "uuid")]

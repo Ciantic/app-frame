@@ -12,13 +12,13 @@ use appframe::api::authenticate;
 use appframe::api::header;
 use appframe::api::http_route;
 use appframe::http::CompiledRouter;
+use appframe::payload;
 use appframe::sdk::ApiSpec;
 use appframe::state::Auth;
 use appframe::state::HasAuth;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
 use serde::Deserialize;
-use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
@@ -86,7 +86,7 @@ struct SearchParams {
     q: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[payload(skip(Clone))]
 struct EchoResult {
     label: String,
     scaled: i64,

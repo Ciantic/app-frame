@@ -1,43 +1,28 @@
 use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::Patch;
+use appframe::payload;
 use appframe::validation::Validate;
 use chrono::DateTime;
 use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(sqlx::Type, appframe::db::DbCodec)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
 /// A newtype that carries a rule, so its patch field dives into it.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    sqlx::Type,
-    Validate,
-    appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(sqlx::Type, Validate, appframe::db::DbCodec)]
 #[serde(transparent)]
 #[sqlx(transparent)]
 pub struct Label(#[validate(length(min = 3))] pub String);
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -73,7 +58,8 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "translation")]
 pub struct Translation {
     #[db(primary_key)]
@@ -96,7 +82,8 @@ pub struct Translation {
     pub version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "append_only")]
 pub struct AppendOnly {
     #[db(primary_key)]
@@ -277,7 +264,8 @@ fn model_without_version_has_no_version_field() {
 }
 
 /// A column group embedded in `Frame`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(fragment)]
 pub struct Size {
     #[db(pgtype = "int4")]
@@ -289,7 +277,8 @@ pub struct Size {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbPatch)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "frame")]
 pub struct Frame {
     #[db(primary_key)]

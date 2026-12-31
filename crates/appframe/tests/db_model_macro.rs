@@ -9,27 +9,14 @@ use appframe::db::TriggerEvent;
 use appframe::db::TriggerTiming;
 use appframe::db::UniqueKey;
 use appframe::db::db_model;
+use appframe::payload;
 use appframe::schema::FilterOperator;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    DbType,
-)]
+#[payload]
+#[derive(Copy, PartialOrd, Ord, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "numeric(10,2)")]
 #[db(sqlite_type = "decimal_text")]
 #[db(pgdefault = "0")]

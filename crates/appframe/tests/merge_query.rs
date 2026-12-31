@@ -3,25 +3,23 @@ use appframe::db::DbModel;
 use appframe::db::MergeError;
 use appframe::db::MergeLimits;
 use appframe::db::Patch;
+use appframe::payload;
 use chrono::DateTime;
 use chrono::Utc;
-use serde::Deserialize;
-use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct TenantId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbMerge)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbMerge)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -68,7 +66,8 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbMerge)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbMerge)]
 #[db(table = "translation")]
 pub struct Translation {
     #[db(primary_key)]

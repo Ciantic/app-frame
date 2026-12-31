@@ -4,6 +4,7 @@ use appframe::schema::Schema;
 use appframe::schema::SchemaExpr;
 use appframe::schema::SchemaField;
 use appframe::schema::SchemaRegistry;
+use appframe::sdk::render_ts_type;
 use appframe::sdk::zod::EmitOptions;
 use appframe::sdk::zod::TimestampTarget;
 use appframe::sdk::zod::render as render_zod;
@@ -223,6 +224,23 @@ struct BrandedEmail(#[validate(email)] String);
 
 #[derive(Serialize, Schema)]
 struct Pair(i32, bool);
+
+#[test]
+fn optional_tuple_slots_are_nullable_in_both_sdk_targets() {
+    #[derive(Serialize, Schema)]
+    struct Cue(Option<String>, bool);
+
+    let schema = Cue::schema();
+    let tuple = schema.unwrap_nominal();
+    assert_eq!(
+        render_ts_type(tuple, TimestampTarget::default()),
+        "[string | null, boolean]"
+    );
+    assert_eq!(
+        render_zod(tuple, TimestampTarget::default()),
+        "z.tuple([z.string().nullable(), z.boolean()])"
+    );
+}
 
 #[derive(Serialize, Schema)]
 struct Marker;

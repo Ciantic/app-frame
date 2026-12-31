@@ -3,12 +3,12 @@ use super::customer::CustomerId;
 use crate::db::primitives::money::Money;
 use appframe::db::DbModel;
 use appframe::db::DbQuery;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use user_service::db::models::tenant::TenantId;
 
 /// Read-only invoice totals per customer, aggregated over non-deleted invoices.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbQuery)]
 #[db(subquery(
     postgres = r#"
 SELECT

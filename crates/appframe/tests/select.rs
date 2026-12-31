@@ -2,11 +2,13 @@ use appframe::db::DbModel;
 use appframe::db::DbQuery;
 use appframe::db::DbType;
 use appframe::db::Selected;
+use appframe::payload;
 use chrono::DateTime;
 use chrono::Utc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(sqlx::Type, DbType)]
 #[sqlx(transparent)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]

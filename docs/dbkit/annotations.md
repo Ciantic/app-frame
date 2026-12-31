@@ -74,7 +74,8 @@ identity, generated expressions, foreign keys and indexes.
 ## Example
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, DbModel)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(FromRow, DbModel)]
 #[db(table = "email")]
 pub struct Email {
     #[db(primary_key)]
@@ -304,7 +305,8 @@ Splices the columns of a fragment into the enclosing table or subquery.
   `check_live_schema_against_models` reports a column declared more than once.
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, DbModel)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(FromRow, DbModel)]
 #[db(table = "frame")]
 pub struct Frame {
     #[db(primary_key)]
@@ -330,7 +332,8 @@ take the type from it and opt into the default with
 `#[db(pgdefault = inherit)]`.
 
 ```rust
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, sqlx::Type, DbType)]
+#[appframe::payload]
+#[derive(Copy, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[db(pgdefault = "uuidv7()")]
@@ -338,7 +341,8 @@ take the type from it and opt into the default with
 #[sqlx(transparent)]
 pub struct UserSessionId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, DbModel)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(FromRow, DbModel)]
 #[db(table = "user_session")]
 pub struct UserSession {
     #[db(primary_key)]
@@ -384,6 +388,40 @@ falling back to `serde_json::Value`.
 - Use `appframe::db::Json<T>` for foreign or standard-library types (such as
   `Json<BTreeMap<String, String>>` or `Json<Vec<Item>>` stored as a single JSON
   array column).
+
+## `#[payload]`
+
+Place `#[payload]` before other derives so they see the generated Serde attributes.
+
+```rust
+use appframe::db::DbJson;
+use appframe::payload;
+
+#[payload]
+#[derive(Default, DbJson)]
+pub struct PlaylistEntry {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub label: Option<String>,
+}
+```
+
+- Every payload implements `Serialize`, `Deserialize`, and `Schema`. On a non-generic
+  single-field tuple struct, `#[derive(DbType)]` supplies the branded schema.
+  Place `#[payload]` above that derive and omit an explicit `Schema` derive.
+- Use `#[payload(skip(Eq))]` for floating-point values or
+  `#[payload(skip(PartialEq))]` to omit both equality derives.
+  You can also skip `Debug` and `Clone`.
+- Named `Option<T>` fields on structs and enum variants omit `None` and appear
+  as optional properties in the SDK. Spell out `Option` or its standard path.
+  Type aliases cannot be resolved by the macro.
+- Explicit Serde skips, custom serializers and flattened fields retain their
+  behavior. Use `#[schema(with = ...)]` if a serializer changes the wire type.
+- Tuple structs and tuple variants keep positional `None` values as JSON `null`.
+- Add `#[derive(Default)]` explicitly when needed. For enums deriving `Default`,
+  mark a unit variant with `#[default]`.
 
 ## `pgtype`
 
@@ -1180,7 +1218,8 @@ subquery row cannot derive it: there is no table to update and no key to name
 a row with.
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbPatch)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch)]
 #[db(table = "user")]
 pub struct User {
     #[db(primary_key)]
@@ -1329,7 +1368,8 @@ and error cases.
 columns with a default and nullable columns are `Option` fields.
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, DbModel, DbInsert)]
+#[appframe::payload(skip(PartialEq))]
+#[derive(FromRow, DbModel, DbInsert)]
 #[db(table = "user")]
 pub struct User {
     #[db(primary_key)]

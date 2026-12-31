@@ -4,34 +4,25 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::DbQuery;
 use appframe::db::DbType;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[sqlx(transparent)]
 pub struct EstateId(pub Uuid);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, DbType)]
+#[payload]
+#[derive(Copy, Hash, sqlx::Type, DbType)]
 #[db(pgtype = "uuid")]
 #[db(sqlite_type = "text")]
 #[sqlx(transparent)]
 pub struct BuildingId(pub Uuid);
 
-#[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbQuery,
-    DbInsert,
-    DbPatch,
-    DbDelete,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbQuery, DbInsert, DbPatch, DbDelete)]
 #[db(table = "estate")]
 pub struct Estate {
     #[db(primary_key)]
@@ -45,18 +36,8 @@ pub struct Estate {
     pub name: String,
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbQuery,
-    DbInsert,
-    DbPatch,
-    DbDelete,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbQuery, DbInsert, DbPatch, DbDelete)]
 #[db(table = "building")]
 pub struct Building {
     #[db(primary_key)]

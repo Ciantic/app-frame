@@ -4,23 +4,21 @@ use appframe::db::DbModel;
 use appframe::db::DbPatch;
 use appframe::db::Model;
 use appframe::db::WriteGuardRow;
-use serde::Deserialize;
-use serde::Serialize;
+use appframe::payload;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct TenantId(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbInsert, DbPatch, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert, DbPatch, DbDelete)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -45,7 +43,8 @@ pub struct Widget {
     pub version: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbPatch, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbPatch, DbDelete)]
 #[db(table = "membership")]
 pub struct Membership {
     #[db(primary_key)]
@@ -293,7 +292,8 @@ fn a_tenant_primary_key_patch_does_not_repeat_the_predicate() {
     );
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, DbModel, DbInsert, DbPatch, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert, DbPatch, DbDelete)]
 #[db(table = "personal_note")]
 pub struct PersonalNote {
     #[db(primary_key)]

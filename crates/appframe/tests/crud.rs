@@ -38,41 +38,27 @@ use appframe::db::Mergeable;
 use appframe::db::Patchable;
 use appframe::db::QueryGraph;
 use appframe::http::CompiledRouter;
+use appframe::payload;
 use appframe::state::Auth;
 use appframe::state::HasDb;
 use appframe::state::Stateful;
 use appframe::state::WithCtx;
 #[cfg(feature = "postgres")]
 use pgtest_server::PgtestServer;
-use serde::Deserialize;
-use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct WidgetId(pub Uuid);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, appframe::db::DbCodec,
-)]
+#[payload]
+#[derive(Copy, sqlx::Type, appframe::db::DbCodec)]
 #[sqlx(transparent)]
 pub struct TenantId(pub Uuid);
 
-#[derive(
-    Debug,
-    Clone,
-    Serialize,
-    Deserialize,
-    sqlx::FromRow,
-    DbModel,
-    DbInsert,
-    DbPatch,
-    DbMerge,
-    DbDelete,
-    DbQuery,
-)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbInsert, DbPatch, DbMerge, DbDelete, DbQuery)]
 #[db(table = "widget")]
 pub struct Widget {
     #[db(primary_key)]
@@ -273,7 +259,8 @@ async fn the_full_router_builds_with_metadata() {
     assert!(query_route_spec.find_entity("Widget").is_some());
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, DbModel, DbQuery)]
+#[payload(skip(PartialEq))]
+#[derive(sqlx::FromRow, DbModel, DbQuery)]
 #[db(table = "gadget")]
 #[db(query_permission("gadget:read", "widget:read"))]
 struct Gadget {

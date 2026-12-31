@@ -350,7 +350,7 @@ fn single_backend_newtypes_have_branded_schemas() {
     let sql = "-- @model(query)\nCREATE TABLE task(\n-- @newtype(TaskId)\nid INTEGER PRIMARY KEY);";
     let check = |code: String| {
         let (wrapper, _) = code.split_once("pub struct TaskId").unwrap();
-        assert!(wrapper.contains("appframe::schema::Schema"));
+        assert!(wrapper.contains("appframe::payload"));
         assert!(wrapper.contains("schema(brand)"));
         assert!(wrapper.contains("appframe::db::DbCodec"));
     };

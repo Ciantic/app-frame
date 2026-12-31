@@ -1,9 +1,11 @@
 use appframe::db::DbDelete;
 use appframe::db::DbModel;
+use appframe::payload;
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbDelete)]
 #[db(table = "widget")]
 struct Widget {
     #[db(primary_key)]
@@ -21,7 +23,8 @@ struct Widget {
     version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbDelete)]
 #[db(table = "translation")]
 struct Translation {
     #[db(primary_key)]
@@ -44,7 +47,8 @@ struct Translation {
     version: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, DbModel, DbDelete)]
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbDelete)]
 #[db(table = "append_only")]
 struct AppendOnly {
     #[db(primary_key)]

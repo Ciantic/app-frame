@@ -1481,18 +1481,8 @@ fn expand_type(def: TypeDef) -> TokenStream2 {
 
     quote! {
         #(#attrs)*
-        #[derive(
-            Debug,
-            Clone,
-            #copy_derive
-            PartialEq,
-            Eq,
-            Hash,
-            ::serde::Serialize,
-            ::serde::Deserialize,
-            ::sqlx::Type,
-            ::appframe::db::DbType,
-        )]
+        #[::appframe::payload]
+        #[derive(#copy_derive Hash, ::sqlx::Type, ::appframe::db::DbType)]
         #storage
         #[sqlx(transparent)]
         #vis struct #name(#vis #inner_ty);
