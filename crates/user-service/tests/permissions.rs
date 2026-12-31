@@ -781,3 +781,174 @@ fn unsupported_write_guard_panics_on_update_meta() {
         &appframe::db::QueryGraph::new(),
     );
 }
+
+#[payload(skip(PartialEq))]
+#[derive(
+    DbModel,
+    appframe::db::DbInsert,
+    appframe::db::DbPatch,
+    appframe::db::DbMerge,
+    appframe::db::DbDelete,
+)]
+#[db(table = "hybrid_resource")]
+struct HybridResource {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+    #[db(write_guard)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant_id: Option<TenantId>,
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    name: String,
+}
+
+#[test]
+fn nullable_tenant_write_guard_authorizes_scoped_and_global_rows() {
+    assert_eq!(
+        GuardScope::from_model::<HybridResource>().unwrap(),
+        GuardScope::Tenant
+    );
+
+    let tenant_only = FullSession {
+        global: false,
+        tenants: vec![tenant(1)],
+        users: vec![],
+        tenant_users: vec![],
+    };
+    let global_admin = FullSession {
+        global: true,
+        tenants: vec![],
+        users: vec![],
+        tenant_users: vec![],
+    };
+
+    let row_id = Uuid::from_u128(1);
+    let scoped_insert = [HybridResourceInsert::new(row_id, "a").set_tenant_id(tenant(1))];
+    let global_insert = [HybridResourceInsert::new(row_id, "a")];
+    assert!(
+        authorize_rows(
+            &tenant_only,
+            &scoped_insert,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "create"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &tenant_only,
+            &global_insert,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "create"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+    assert!(
+        authorize_rows(
+            &global_admin,
+            &global_insert,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "create"
+        )
+        .is_ok()
+    );
+
+    let scoped_merge = [HybridResourceMerge {
+        id: row_id,
+        tenant_id: Some(tenant(1)),
+        name: "a".to_owned(),
+    }];
+    let global_merge = [HybridResourceMerge {
+        id: row_id,
+        tenant_id: None,
+        name: "a".to_owned(),
+    }];
+    assert!(
+        authorize_rows(
+            &tenant_only,
+            &scoped_merge,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "merge"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &tenant_only,
+            &global_merge,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "merge"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+    assert!(
+        authorize_rows(
+            &global_admin,
+            &global_merge,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "merge"
+        )
+        .is_ok()
+    );
+
+    let scoped_patch = [HybridResourcePatch::new(row_id)
+        .set_tenant_id(tenant(1))
+        .set_name("b")];
+    let global_patch = [HybridResourcePatch::new(row_id).set_name("b")];
+    assert!(
+        authorize_rows(
+            &tenant_only,
+            &scoped_patch,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "patch"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &tenant_only,
+            &global_patch,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "patch"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+
+    let scoped_delete = [HybridResourceDelete {
+        id: row_id,
+        tenant_id: Some(tenant(1)),
+    }];
+    let global_delete = [HybridResourceDelete {
+        id: row_id,
+        tenant_id: None,
+    }];
+    assert!(
+        authorize_rows(
+            &tenant_only,
+            &scoped_delete,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "delete"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        authorize_rows(
+            &tenant_only,
+            &global_delete,
+            GuardScope::Tenant,
+            "hybrid_resource",
+            "delete"
+        ),
+        Err(ApiError::Forbidden)
+    ));
+}

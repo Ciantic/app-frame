@@ -478,3 +478,179 @@ async fn sqlite_delete_conflict_not_found_rollback_and_order() {
         .unwrap();
     assert_eq!(note_count(&db).await, 1);
 }
+
+#[derive(Debug, Clone, DbModel, DbDelete, sqlx::FromRow)]
+#[db(table = "device_delete_live")]
+struct DeviceDeleteLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    space_id: Option<Uuid>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    estate_id: Option<Uuid>,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
+    #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
+    version: i64,
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_nullable_write_guard_delete_single_and_mixed_batch() {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
+    db.execute_raw(
+        r#"
+        create table "device_delete_live" (
+            "id" uuid primary key not null,
+            "space_id" uuid,
+            "estate_id" uuid,
+            "version" bigint not null default 0
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    for (row_id, space) in [(id(1), Some(s1)), (id(2), None)] {
+        let mut args = db.dialect().arguments();
+        row_id.bind_db(&mut args).unwrap();
+        space.bind_db(&mut args).unwrap();
+        db.execute_with(
+            r#"insert into "device_delete_live" ("id", "space_id", "version") values ($1, $2, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+
+    let err = DeviceDeleteLive::delete([DeviceDeleteLiveDelete {
+        id: id(2),
+        space_id: Some(s1),
+        estate_id: None,
+        version: 0,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DeleteError::NotFound { .. }), "{err}");
+
+    let err = DeviceDeleteLive::delete([DeviceDeleteLiveDelete {
+        id: id(1),
+        space_id: Some(s1),
+        estate_id: None,
+        version: 99,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DeleteError::VersionConflict { .. }), "{err}");
+
+    let deleted = DeviceDeleteLive::delete([
+        DeviceDeleteLiveDelete {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            version: 0,
+        },
+        DeviceDeleteLiveDelete {
+            id: id(2),
+            space_id: None,
+            estate_id: None,
+            version: 0,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert_eq!(deleted[0].space_id, Some(s1));
+    assert_eq!(deleted[1].space_id, None);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_nullable_write_guard_delete_single_and_batch() {
+    let db = SqliteDb::connect_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "device_delete_live" (
+            "id" text primary key not null,
+            "space_id" text,
+            "estate_id" text,
+            "version" integer not null default 0
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    for (row_id, space) in [(id(1), Some(s1)), (id(2), None)] {
+        let mut args = db.dialect().arguments();
+        row_id.bind_db(&mut args).unwrap();
+        space.bind_db(&mut args).unwrap();
+        db.execute_with(
+            r#"insert into "device_delete_live" ("id", "space_id", "version") values (?, ?, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+
+    let err = DeviceDeleteLive::delete([DeviceDeleteLiveDelete {
+        id: id(2),
+        space_id: Some(s1),
+        estate_id: None,
+        version: 0,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DeleteError::NotFound { .. }), "{err}");
+
+    let err = DeviceDeleteLive::delete([DeviceDeleteLiveDelete {
+        id: id(1),
+        space_id: Some(s1),
+        estate_id: None,
+        version: 99,
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DeleteError::VersionConflict { .. }), "{err}");
+
+    let deleted = DeviceDeleteLive::delete([
+        DeviceDeleteLiveDelete {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            version: 0,
+        },
+        DeviceDeleteLiveDelete {
+            id: id(2),
+            space_id: None,
+            estate_id: None,
+            version: 0,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert_eq!(deleted[0].space_id, Some(s1));
+    assert_eq!(deleted[1].space_id, None);
+}

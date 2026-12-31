@@ -678,7 +678,9 @@ pub(crate) fn resolve(input: &DeriveInput, mut model: ModelInput) -> syn::Result
                 "a subquery can carry only the `write_guard` role, because its rows are read-only",
             ));
         }
-        if field_roles.contains(&Role::WriteGuard) && annotations.pg_default.is_some() {
+        if field_roles.contains(&Role::WriteGuard)
+            && (annotations.pg_default.is_some() || annotations.sqlite_default.is_some())
+        {
             errors.push(syn::Error::new(
                 field.span(),
                 "`#[db(write_guard)]` field must not have a default",
@@ -2288,7 +2290,7 @@ fn check_field_type(role: Role, field: &Field, errors: &mut Vec<syn::Error>) {
         Role::WriteGuard => "write_guard",
     };
 
-    if is(&field.ty, "Option") {
+    if role != Role::WriteGuard && is(&field.ty, "Option") {
         errors.push(syn::Error::new(
             field.ty.span(),
             format!("`#[db({name})]` field must not be `Option`"),
@@ -4019,8 +4021,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_optional_write_guard_column() {
-        let message = error(
+    fn accepts_an_optional_write_guard_column() {
+        let model = parse_model(
             r#"
             #[db(table = "widget")]
             struct Widget {
@@ -4032,10 +4034,54 @@ mod tests {
                 tenant_id: Option<TenantId>,
             }
         "#,
+        )
+        .unwrap();
+
+        assert_eq!(names(&model.write_guards), ["tenant_id"]);
+        assert!(matches!(
+            &model.columns[1],
+            Column::Scalar { nullable: true, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_an_optional_primary_key_and_write_guard_column() {
+        let message = error(
+            r#"
+            #[db(table = "widget")]
+            struct Widget {
+                #[db(primary_key, write_guard, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
+                tenant_id: Option<TenantId>,
+            }
+        "#,
         );
 
         assert!(
-            message.contains("`#[db(write_guard)]` field must not be `Option`"),
+            message.contains("`#[db(primary_key)]` field must not be `Option`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_defaulted_optional_write_guard_column() {
+        let message = error(
+            r#"
+            #[db(table = "widget")]
+            struct Widget {
+                #[db(primary_key, pgtype = "uuid")]
+                #[db(sqlite_type = "text")]
+                id: WidgetId,
+                #[db(write_guard, pgtype = "uuid", pgdefault = "uuidv7()")]
+                #[db(sqlite_type = "text")]
+                #[db(sqlite_default = appframe::db::SQLITE_UUIDV7_EXPR)]
+                tenant_id: Option<TenantId>,
+            }
+        "#,
+        );
+
+        assert!(
+            message.contains("`#[db(write_guard)]` field must not have a default"),
             "{message}"
         );
     }

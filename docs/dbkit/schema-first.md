@@ -204,7 +204,7 @@ SQL determines storage, constraints, defaults, identity and generated expression
 
 ## Column behavior
 
-- `@write_guard` marks a required, non-defaulted guard column. Multiple guards are allowed. It retains app-frame's existing guard semantics and does not guarantee tenant isolation by itself.
+- `@write_guard` marks a non-defaulted guard column (nullable or non-nullable). Multiple guards are allowed. It retains app-frame's existing guard semantics and does not guarantee tenant isolation by itself.
 - `@version` selects the optimistic locking token.
 - `@created_at` and `@updated_at` select the audit timestamps.
 - `@readonly` omits a database-maintained value from insert, patch and merge inputs. Use it for trigger outputs. SQL generated columns are already read-only. The database must supply any required value.

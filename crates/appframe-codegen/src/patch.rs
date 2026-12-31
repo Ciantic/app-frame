@@ -235,14 +235,19 @@ pub fn expand(
             definitions.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[serde(rename = #sql_name)]
-                pub #field_name: ::core::option::Option<#ty>
+                pub #field_name: ::core::option::Option<#inner>
             });
             initializers.push(quote!(#field_name: ::core::option::Option::None));
-            empty_patch_fields
-                .push(quote!(#field_name: ::core::option::Option::Some(self.#field_name.clone())));
+            if nullable {
+                empty_patch_fields.push(quote!(#field_name: self.#field_name.clone()));
+            } else {
+                empty_patch_fields.push(
+                    quote!(#field_name: ::core::option::Option::Some(self.#field_name.clone())),
+                );
+            }
             setters.push(quote! {
                 #[doc = #doc]
-                pub fn #setter(mut self, value: impl ::core::convert::Into<#ty>) -> Self {
+                pub fn #setter(mut self, value: impl ::core::convert::Into<#inner>) -> Self {
                     self.#field_name = ::core::option::Option::Some(::core::convert::Into::into(value));
                     self
                 }
@@ -256,7 +261,7 @@ pub fn expand(
                         use ::appframe::schema::FallbackSchema as _;
                         #[allow(unused_imports)]
                         use ::appframe::schema::HasSchema as _;
-                        (&&::appframe::schema::SchemaProbe::<#ty>::new()).probe_schema()
+                        (&&::appframe::schema::SchemaProbe::<#inner>::new()).probe_schema()
                     },
                     true,
                 ));

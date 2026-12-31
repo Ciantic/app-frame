@@ -306,7 +306,21 @@ pub fn expand(
         .iter()
         .map(|wg| {
             let col = annotations.sql_name(wg);
-            quote!(#col => ::core::option::Option::Some(&self.#wg),)
+            let nullable = annotations.columns.iter().any(|column| {
+                matches!(
+                    column,
+                    Column::Scalar {
+                        name,
+                        nullable: true,
+                        ..
+                    } if name == wg
+                )
+            });
+            if nullable {
+                quote!(#col => self.#wg.as_ref().map(|v| v as &dyn ::appframe::db::Bind),)
+            } else {
+                quote!(#col => ::core::option::Option::Some(&self.#wg),)
+            }
         })
         .collect();
     let write_guard_row = quote! {

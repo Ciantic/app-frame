@@ -362,3 +362,159 @@ fn composite_write_guards_support_partial_and_full_predicates() {
          $2 AND \"tenant_id\" = $3 AND \"version\" = $4 RETURNING \"id\", \"version\""
     );
 }
+
+#[payload(skip(PartialEq))]
+#[derive(DbModel, DbInsert, DbPatch, appframe::db::DbMerge, DbDelete)]
+#[db(table = "scoped_device")]
+pub struct ScopedDevice {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    pub id: WidgetId,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    pub space_id: Option<TenantId>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    pub estate_id: Option<TenantId>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    pub name: String,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
+    #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
+    pub version: i64,
+}
+
+#[test]
+fn nullable_write_guard_row_returns_none_when_unset() {
+    let space = TenantId(Uuid::from_u128(10));
+    let insert = ScopedDeviceInsert::new(id(), "sensor").set_space_id(space);
+    assert!(insert.write_guard("space_id").is_some());
+    assert!(insert.write_guard("estate_id").is_none());
+
+    let model = ScopedDevice {
+        id: id(),
+        space_id: Some(space),
+        estate_id: None,
+        name: "sensor".to_owned(),
+        version: 1,
+    };
+
+    let patch = model.empty_patch().set_name("renamed");
+    assert_eq!(patch.space_id, Some(space));
+    assert_eq!(patch.estate_id, None);
+    assert!(patch.write_guard("space_id").is_some());
+    assert!(patch.write_guard("estate_id").is_none());
+
+    let merge = model.to_merge();
+    assert_eq!(merge.space_id, Some(space));
+    assert_eq!(merge.estate_id, None);
+    assert!(merge.write_guard("space_id").is_some());
+    assert!(merge.write_guard("estate_id").is_none());
+
+    let delete = model.to_delete();
+    assert_eq!(delete.space_id, Some(space));
+    assert_eq!(delete.estate_id, None);
+    assert!(delete.write_guard("space_id").is_some());
+    assert!(delete.write_guard("estate_id").is_none());
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn nullable_write_guard_patch_and_delete_render_predicates_when_present() {
+    let space = TenantId(Uuid::from_u128(10));
+    let p_guarded = ScopedDevicePatch::new(id(), 2)
+        .set_space_id(space)
+        .set_name("renamed");
+    let rendered = ScopedDevice::patch([p_guarded])
+        .render(&appframe::db::Postgres)
+        .unwrap();
+    assert_eq!(
+        rendered.sql,
+        "UPDATE \"scoped_device\" SET \"name\" = $1, \"version\" = \"version\" + 1 WHERE \"id\" = \
+         $2 AND \"space_id\" = $3 AND \"version\" = $4 RETURNING \"id\", \"version\""
+    );
+
+    let p_unguarded = ScopedDevicePatch::new(WidgetId(Uuid::from_u128(2)), 2).set_name("other");
+    let batch = ScopedDevice::patch([
+        ScopedDevicePatch::new(id(), 2)
+            .set_space_id(space)
+            .set_name("renamed"),
+        p_unguarded,
+    ])
+    .render(&appframe::db::Postgres)
+    .unwrap();
+    assert!(
+        batch
+            .sql
+            .contains("(_v.\"wg_0\" IS NULL OR _t.\"space_id\" = _v.\"wg_0\")"),
+        "{}",
+        batch.sql
+    );
+    assert!(!batch.sql.contains("\"estate_id\""), "{}", batch.sql);
+
+    let d1 = ScopedDeviceDelete {
+        id: id(),
+        space_id: Some(space),
+        estate_id: None,
+        version: 2,
+    };
+    let d2 = ScopedDeviceDelete {
+        id: WidgetId(Uuid::from_u128(2)),
+        space_id: None,
+        estate_id: None,
+        version: 2,
+    };
+    let rendered = ScopedDevice::delete([d1, d2])
+        .render(&appframe::db::Postgres)
+        .unwrap();
+    assert!(
+        rendered
+            .sql
+            .contains("(_v.\"wg_0\" IS NULL OR _t.\"space_id\" = _v.\"wg_0\")"),
+        "{}",
+        rendered.sql
+    );
+    assert!(!rendered.sql.contains("\"estate_id\""), "{}", rendered.sql);
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_nullable_write_guard_patch_and_delete_render_predicates_when_present() {
+    let space = TenantId(Uuid::from_u128(10));
+    let patch = ScopedDevicePatch::new(id(), 2)
+        .set_space_id(space)
+        .set_name("renamed");
+    let rendered = ScopedDevice::patch([patch])
+        .render(&appframe::db::Sqlite)
+        .unwrap();
+    assert_eq!(
+        rendered[0].sql,
+        "UPDATE \"scoped_device\" SET \"name\" = ?, \"version\" = \"version\" + 1 WHERE \"id\" = \
+         ? AND \"space_id\" = ? AND \"version\" = ? RETURNING \"id\", \"version\""
+    );
+
+    let delete = ScopedDeviceDelete {
+        id: id(),
+        space_id: None,
+        estate_id: Some(space),
+        version: 2,
+    };
+    let rendered = ScopedDevice::delete([delete])
+        .render(&appframe::db::Sqlite)
+        .unwrap();
+    assert_eq!(
+        rendered[0].sql,
+        "DELETE FROM \"scoped_device\" WHERE \"id\" = ? AND \"estate_id\" = ? AND \"version\" = ? \
+         RETURNING \"id\""
+    );
+}

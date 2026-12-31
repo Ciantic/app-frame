@@ -34,6 +34,7 @@ where
         R: FromDbRow + Send,
     {
         check_batch_preconditions(entries, limits)?;
+        let pk_cols = P::pk_columns();
         let id_cols = P::identity_columns();
 
         self.transaction(|tx| async move {
@@ -59,8 +60,8 @@ where
                 }
                 if let Some(row) = row {
                     let row =
-                        super::after_triggers(&tx, meta, &id_cols, returning_cols, row, |args| {
-                            entry.bind_single_identity(args, &mut Vec::new())
+                        super::after_triggers(&tx, meta, &pk_cols, returning_cols, row, |args| {
+                            entry.bind_single_pk(args, &mut Vec::new())
                         })
                         .await?;
                     out.push(MergeOutcome {
@@ -75,7 +76,17 @@ where
                     entry.bind_single_identity(&mut args, &mut Vec::new())?;
                     let predicate = id_cols
                         .iter()
-                        .map(|name| format!("{} = ?", quoted(name)))
+                        .map(|name| {
+                            if meta
+                                .column(name)
+                                .expect("column in table metadata")
+                                .nullable
+                            {
+                                format!("{} IS ?", quoted(name))
+                            } else {
+                                format!("{} = ?", quoted(name))
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(" AND ");
                     let sql = format!("SELECT 1 FROM {} WHERE {predicate}", quoted(meta.table));
@@ -172,7 +183,15 @@ fn render_update<P: MergeRow>(
     }
     for (idx, wg_col) in wg_cols.iter().enumerate() {
         entry.bind_single_write_guard(idx, &mut args, &mut dummy)?;
-        where_clauses.push(format!("{} = ?", quoted(wg_col)));
+        if meta
+            .column(wg_col)
+            .expect("column in table metadata")
+            .nullable
+        {
+            where_clauses.push(format!("{} IS ?", quoted(wg_col)));
+        } else {
+            where_clauses.push(format!("{} = ?", quoted(wg_col)));
+        }
     }
     if let Some(version_col) = meta.version {
         if !entry.bind_single_version(&mut args, &mut dummy)? {

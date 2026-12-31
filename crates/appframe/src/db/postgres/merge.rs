@@ -138,6 +138,7 @@ where
                         if idx > 0 {
                             select_sql.push_str(", ");
                         }
+                        select_sql.push_str("_t.");
                         push_identifier(&mut select_sql, col);
                     }
                     let table_sql = quoted_table(meta.table);
@@ -151,10 +152,17 @@ where
                             if idx > 0 {
                                 where_sql.push_str(" AND ");
                             }
+                            where_sql.push_str("_t.");
                             push_identifier(&mut where_sql, col);
-                            where_sql.push_str(&format!(" = ${}", idx + 1));
+                            let op = if meta.column(col).expect("column in table metadata").nullable
+                            {
+                                " IS NOT DISTINCT FROM $"
+                            } else {
+                                " = $"
+                            };
+                            where_sql.push_str(&format!("{op}{}", idx + 1));
                         }
-                        format!("SELECT {select_sql} FROM {table_sql} WHERE {where_sql}")
+                        format!("SELECT {select_sql} FROM {table_sql} AS _t WHERE {where_sql}")
                     } else if id_cols.len() == 1 {
                         let pg_ty = meta
                             .column(id_cols[0])
@@ -162,32 +170,43 @@ where
                             .sql_type
                             .postgres;
                         P::bind_identity_column(entries, 0, &mut args, &mut dummy)?;
-                        let mut col_sql = String::new();
+                        let mut col_sql = String::from("_t.");
                         push_identifier(&mut col_sql, id_cols[0]);
                         format!(
-                            "SELECT {select_sql} FROM {table_sql} WHERE {col_sql} = \
+                            "SELECT {select_sql} FROM {table_sql} AS _t WHERE {col_sql} = \
                              ANY($1::{pg_ty}[])"
                         )
                     } else {
-                        let mut col_list = String::new();
-                        let mut unnest_args = String::new();
+                        let mut unnest_args = Vec::new();
+                        let mut values_cols = Vec::new();
+                        let mut join_clauses = Vec::new();
                         for (idx, col) in id_cols.iter().enumerate() {
-                            let pg_ty = meta
-                                .column(col)
-                                .expect("column in table metadata")
-                                .sql_type
-                                .postgres;
-                            if idx > 0 {
-                                col_list.push_str(", ");
-                                unnest_args.push_str(", ");
-                            }
-                            push_identifier(&mut col_list, col);
+                            let col_meta = meta.column(col).expect("column in table metadata");
+                            let pg_ty = col_meta.sql_type.postgres;
+                            let alias = format!("id_{idx}");
                             P::bind_identity_column(entries, idx, &mut args, &mut dummy)?;
-                            unnest_args.push_str(&format!("${}::{pg_ty}[]", idx + 1));
+                            unnest_args.push(format!("${}::{pg_ty}[]", idx + 1));
+                            values_cols.push(quoted(&alias));
+                            if col_meta.nullable {
+                                join_clauses.push(format!(
+                                    "_t.{} IS NOT DISTINCT FROM _v.{}",
+                                    quoted(col),
+                                    quoted(&alias)
+                                ));
+                            } else {
+                                join_clauses.push(format!(
+                                    "_t.{} = _v.{}",
+                                    quoted(col),
+                                    quoted(&alias)
+                                ));
+                            }
                         }
                         format!(
-                            "SELECT {select_sql} FROM {table_sql} WHERE ({col_list}) IN (SELECT * \
-                             FROM unnest({unnest_args}))"
+                            "SELECT {select_sql} FROM {table_sql} AS _t JOIN unnest({}) AS _v({}) \
+                             ON {}",
+                            unnest_args.join(", "),
+                            values_cols.join(", "),
+                            join_clauses.join(" AND ")
                         )
                     };
 
@@ -286,17 +305,22 @@ pub(crate) fn render<P: PgMergeRow>(
     }
 
     for (idx, wg_col) in separate_write_guards.iter().enumerate() {
-        let wg_pg_ty = meta
-            .column(wg_col)
-            .expect("column in table metadata")
-            .sql_type
-            .postgres;
+        let wg_col_meta = meta.column(wg_col).expect("column in table metadata");
+        let wg_pg_ty = wg_col_meta.sql_type.postgres;
         let alias = format!("wg_{idx}");
         P::bind_write_guard_column(entries, idx, &mut arguments, &mut values)?;
         placeholders += 1;
         unnest_args.push(format!("${placeholders}::{wg_pg_ty}[]"));
         values_cols.push(quoted(&alias));
-        matched_guards.push(format!("_t.{} = _v.{}", quoted(wg_col), quoted(&alias)));
+        if wg_col_meta.nullable {
+            matched_guards.push(format!(
+                "_t.{} IS NOT DISTINCT FROM _v.{}",
+                quoted(wg_col),
+                quoted(&alias)
+            ));
+        } else {
+            matched_guards.push(format!("_t.{} = _v.{}", quoted(wg_col), quoted(&alias)));
+        }
         insert_col_names.push(quoted(wg_col));
         insert_val_exprs.push(format!("_v.{}", quoted(&alias)));
     }

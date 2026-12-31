@@ -384,3 +384,32 @@ CREATE TABLE item (
         assert!(code.contains(text), "{code}");
     }
 }
+
+#[cfg(all(feature = "postgres", feature = "sqlite"))]
+#[test]
+fn nullable_write_guard_generates_for_all_mutations() {
+    let pg = r#"-- @model(query, insert, patch, merge, delete)
+CREATE TABLE device (
+    id UUID PRIMARY KEY,
+    -- @write_guard
+    space_id UUID,
+    -- @write_guard
+    estate_id UUID,
+    name TEXT NOT NULL
+);"#;
+    let sq = r#"CREATE TABLE device (
+    id TEXT PRIMARY KEY,
+    space_id TEXT,
+    estate_id TEXT,
+    name TEXT NOT NULL
+);"#;
+    let code = compile(pg, sq).unwrap();
+    assert!(code.contains("pub space_id: Option<uuid::Uuid>"), "{code}");
+    assert!(
+        code.contains("pub struct DeviceInsert")
+            && code.contains("pub struct DevicePatch")
+            && code.contains("pub struct DeviceMerge")
+            && code.contains("pub struct DeviceDelete"),
+        "{code}"
+    );
+}

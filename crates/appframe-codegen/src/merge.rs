@@ -40,7 +40,7 @@ pub fn expand(
     let mut batch_cell_arms = Vec::new();
 
     let mut pk_fields: Vec<&Ident> = Vec::new();
-    let mut separate_write_guards: Vec<&Ident> = Vec::new();
+    let mut separate_write_guards: Vec<(&Ident, bool)> = Vec::new();
     let mut version_field: Option<&Ident> = None;
     let mut schema_pushes = Vec::new();
     let mut validate_stmts = Vec::new();
@@ -184,12 +184,21 @@ pub fn expand(
 
         if annotations.write_guards.contains(field_name) {
             let col = &sql_name;
-            definitions.push(quote! {
-                #[serde(rename = #sql_name)]
-                pub #field_name: #ty
-            });
+            if nullable {
+                definitions.push(quote! {
+                    #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
+                    #[serde(rename = #sql_name)]
+                    pub #field_name: ::core::option::Option<#inner>
+                });
+            } else {
+                definitions.push(quote! {
+                    #[serde(rename = #sql_name)]
+                    pub #field_name: #ty
+                });
+            }
             to_merge_fields.push(quote!(#field_name: self.#field_name.clone()));
-            separate_write_guards.push(field_name);
+            separate_write_guards.push((field_name, nullable));
+            let schema_ty = if nullable { inner } else { ty };
             schema_pushes.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
                     #col,
@@ -198,9 +207,9 @@ pub fn expand(
                         use ::appframe::schema::FallbackSchema as _;
                         #[allow(unused_imports)]
                         use ::appframe::schema::HasSchema as _;
-                        (&&::appframe::schema::SchemaProbe::<#ty>::new()).probe_schema()
+                        (&&::appframe::schema::SchemaProbe::<#schema_ty>::new()).probe_schema()
                     },
-                    false,
+                    #nullable,
                 ));
             });
             continue;
@@ -426,7 +435,14 @@ pub fn expand(
         .iter()
         .map(|wg| {
             let col = annotations.sql_name(wg);
-            quote!(#col => ::core::option::Option::Some(&self.#wg),)
+            let nullable = separate_write_guards
+                .iter()
+                .any(|&(f, is_null)| f == wg && is_null);
+            if nullable {
+                quote!(#col => self.#wg.as_ref().map(|v| v as &dyn ::appframe::db::Bind),)
+            } else {
+                quote!(#col => ::core::option::Option::Some(&self.#wg),)
+            }
         })
         .collect();
     let write_guard_row = quote! {
@@ -493,14 +509,14 @@ pub fn expand(
         })
         .collect();
 
-    let mut all_identity: Vec<&Ident> = pk_fields;
-    for f in &separate_write_guards {
-        all_identity.push(*f);
+    let mut all_identity: Vec<(&Ident, bool)> = pk_fields.into_iter().map(|f| (f, false)).collect();
+    for &(f, nullable) in &separate_write_guards {
+        all_identity.push((f, nullable));
     }
 
     let id_col_entries: Vec<TokenStream> = all_identity
         .iter()
-        .map(|f| {
+        .map(|(f, _)| {
             let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
@@ -509,7 +525,7 @@ pub fn expand(
 
     let single_id_binds: Vec<TokenStream> = all_identity
         .iter()
-        .map(|f| {
+        .map(|(f, _)| {
             quote! {
                 ::appframe::db::batch::bind_single_value(&self.#f, args, values)?;
             }
@@ -519,13 +535,15 @@ pub fn expand(
     let batch_id_arms: Vec<TokenStream> = all_identity
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
+        .map(|(idx, (f, nullable))| {
+            let iter_expr = if *nullable {
+                quote!(entries.iter().map(|e| e.#f.as_ref()))
+            } else {
+                quote!(entries.iter().map(|e| ::core::option::Option::Some(&e.#f)))
+            };
             quote! {
                 #idx => {
-                    ::appframe::db::postgres::bind_column(
-                        entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
-                        args,
-                    )?;
+                    ::appframe::db::postgres::bind_column(#iter_expr, args)?;
                     values.push(::appframe::db::serde_json::Value::Null);
                     ::core::result::Result::Ok(())
                 }
@@ -535,7 +553,7 @@ pub fn expand(
 
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|f| {
+        .map(|(f, _)| {
             let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
@@ -545,7 +563,7 @@ pub fn expand(
     let single_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
+        .map(|(idx, (f, _))| {
             quote! {
                 #idx => ::appframe::db::batch::bind_single_value(&self.#f, args, values),
             }
@@ -555,13 +573,15 @@ pub fn expand(
     let batch_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
+        .map(|(idx, (f, nullable))| {
+            let iter_expr = if *nullable {
+                quote!(entries.iter().map(|e| e.#f.as_ref()))
+            } else {
+                quote!(entries.iter().map(|e| ::core::option::Option::Some(&e.#f)))
+            };
             quote! {
                 #idx => {
-                    ::appframe::db::postgres::bind_column(
-                        entries.iter().map(|e| ::core::option::Option::Some(&e.#f)),
-                        args,
-                    )?;
+                    ::appframe::db::postgres::bind_column(#iter_expr, args)?;
                     values.push(::appframe::db::serde_json::Value::Null);
                     ::core::result::Result::Ok(())
                 }

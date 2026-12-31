@@ -414,3 +414,172 @@ async fn sqlite_batch_patch_conflict_savepoint_not_found_and_order() {
     assert_eq!(returned[1].version, 1);
     assert!(returned[1].updated_at > old_time());
 }
+
+#[derive(Debug, Clone, DbModel, DbPatch, sqlx::FromRow)]
+#[db(table = "device_patch_live")]
+struct DevicePatchLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    space_id: Option<Uuid>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    estate_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    name: String,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
+    #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
+    version: i64,
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_nullable_write_guard_patch_single_and_mixed_batch() {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
+    db.execute_raw(
+        r#"
+        create table "device_patch_live" (
+            "id" uuid primary key not null,
+            "space_id" uuid,
+            "estate_id" uuid,
+            "name" text not null,
+            "version" bigint not null default 0
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    let s2 = id(102);
+    for (row_id, space, name) in [(id(1), Some(s1), "one"), (id(2), None, "two")] {
+        let mut args = db.dialect().arguments();
+        appframe::db::DbCodec::bind_db(&row_id, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&space, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        db.execute_with(
+            r#"insert into "device_patch_live" ("id", "space_id", "name", "version") values ($1, $2, $3, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+
+    // Passing Some(s1) on a NULL row fails with NotFound.
+    let err = DevicePatchLive::patch([DevicePatchLivePatch::new(id(2), 0)
+        .set_space_id(s1)
+        .set_name("nope")])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PatchError::NotFound { .. }), "{err}");
+
+    // Passing wrong guard Some(s2) fails with NotFound, not VersionConflict.
+    let err = DevicePatchLive::patch([DevicePatchLivePatch::new(id(1), 99)
+        .set_space_id(s2)
+        .set_name("nope")])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PatchError::NotFound { .. }), "{err}");
+
+    // Stale version with matching guard reports VersionConflict.
+    let err = DevicePatchLive::patch([DevicePatchLivePatch::new(id(1), 99)
+        .set_space_id(s1)
+        .set_name("stale")])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PatchError::VersionConflict { .. }), "{err}");
+
+    // Mixed batch: guarded row + unguarded NULL row both succeed.
+    let rows = DevicePatchLive::patch([
+        DevicePatchLivePatch::new(id(1), 0)
+            .set_space_id(s1)
+            .set_name("one-v1"),
+        DevicePatchLivePatch::new(id(2), 0).set_name("two-v1"),
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(rows[0].name, "one-v1");
+    assert_eq!(rows[0].version, 1);
+    assert_eq!(rows[1].name, "two-v1");
+    assert_eq!(rows[1].version, 1);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_nullable_write_guard_patch_single_and_batch() {
+    let db = SqliteDb::connect_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "device_patch_live" (
+            "id" text primary key not null,
+            "space_id" text,
+            "estate_id" text,
+            "name" text not null,
+            "version" integer not null default 0
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    for (row_id, space, name) in [(id(1), Some(s1), "one"), (id(2), None, "two")] {
+        let mut args = db.dialect().arguments();
+        appframe::db::DbCodec::bind_db(&row_id, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&space, &mut args).unwrap();
+        appframe::db::DbCodec::bind_db(&name.to_owned(), &mut args).unwrap();
+        db.execute_with(
+            r#"insert into "device_patch_live" ("id", "space_id", "name", "version") values (?, ?, ?, 0)"#
+                .to_owned(),
+            args,
+        )
+        .await
+        .unwrap();
+    }
+
+    let err = DevicePatchLive::patch([DevicePatchLivePatch::new(id(2), 0)
+        .set_space_id(s1)
+        .set_name("nope")])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PatchError::NotFound { .. }), "{err}");
+
+    let err = DevicePatchLive::patch([DevicePatchLivePatch::new(id(1), 99)
+        .set_space_id(s1)
+        .set_name("stale")])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PatchError::VersionConflict { .. }), "{err}");
+
+    let rows = DevicePatchLive::patch([
+        DevicePatchLivePatch::new(id(1), 0)
+            .set_space_id(s1)
+            .set_name("one-v1"),
+        DevicePatchLivePatch::new(id(2), 0).set_name("two-v1"),
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(rows[0].name, "one-v1");
+    assert_eq!(rows[1].name, "two-v1");
+}

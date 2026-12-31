@@ -515,3 +515,91 @@ async fn sqlite_uses_declared_column_types_and_defaults() {
     assert_eq!(row.label.0, "sq");
     assert!(row.updated_at >= row.created_at);
 }
+
+db_model! {
+    pub type DeviceId(Uuid) as postgres("uuid") and sqlite("text");
+    pub type SpaceId(Uuid) as postgres("uuid") and sqlite("text");
+    pub type EstateId(Uuid) as postgres("uuid") and sqlite("text");
+    pub type ServiceId(Uuid) as postgres("uuid") and sqlite("text");
+    pub type BuildingId(Uuid) as postgres("uuid") and sqlite("text");
+    pub type FloorId(Uuid) as postgres("uuid") and sqlite("text");
+
+    pub table DeviceResource("resources.device") {
+        columns: {
+            id: DeviceId,
+            space_id: Option<SpaceId>,
+            estate_id: Option<EstateId>,
+            service_id: Option<ServiceId>,
+            building_id: Option<BuildingId>,
+            floor_id: Option<FloorId>,
+            name: String as postgres("varchar") and sqlite("text"),
+            state: serde_json::Value as postgres("jsonb" = "'{}'::jsonb") and sqlite("text" = "'{}'"),
+            breadcrumb: String as postgres("text") and sqlite("text") = readonly,
+        }
+
+        primary_key: id,
+        write_guards: (space_id, estate_id, service_id, building_id, floor_id),
+    }
+}
+
+#[test]
+fn nullable_write_guards_in_db_model_macro_work() {
+    use appframe::db::WriteGuardRow;
+
+    assert_eq!(
+        DeviceResource::meta().write_guards(),
+        &[
+            "space_id",
+            "estate_id",
+            "service_id",
+            "building_id",
+            "floor_id",
+        ]
+    );
+
+    let dev_id = DeviceId(Uuid::from_u128(1));
+    let space = SpaceId(Uuid::from_u128(2));
+
+    let insert = DeviceResourceInsert::new(dev_id, "Sensor").set_space_id(space);
+    assert!(insert.write_guard("space_id").is_some());
+    assert!(insert.write_guard("estate_id").is_none());
+    let insert_json = serde_json::to_value(&insert).unwrap();
+    assert!(insert_json.get("space_id").is_some());
+    assert!(insert_json.get("estate_id").is_none());
+
+    let model = DeviceResource {
+        id: dev_id,
+        space_id: Some(space),
+        estate_id: None,
+        service_id: None,
+        building_id: None,
+        floor_id: None,
+        name: "Sensor".to_owned(),
+        state: serde_json::json!({}),
+        breadcrumb: "root".to_owned(),
+    };
+
+    let patch = model.empty_patch().set_name("Renamed");
+    assert_eq!(patch.space_id, Some(space));
+    assert_eq!(patch.estate_id, None);
+    assert!(patch.write_guard("space_id").is_some());
+    assert!(patch.write_guard("estate_id").is_none());
+    let patch_json = serde_json::to_value(&patch).unwrap();
+    assert!(patch_json.get("estate_id").is_none());
+
+    let merge = model.to_merge();
+    assert_eq!(merge.space_id, Some(space));
+    assert_eq!(merge.estate_id, None);
+    assert!(merge.write_guard("space_id").is_some());
+    assert!(merge.write_guard("estate_id").is_none());
+    let merge_json = serde_json::to_value(&merge).unwrap();
+    assert!(merge_json.get("estate_id").is_none());
+
+    let delete = model.to_delete();
+    assert_eq!(delete.space_id, Some(space));
+    assert_eq!(delete.estate_id, None);
+    assert!(delete.write_guard("space_id").is_some());
+    assert!(delete.write_guard("estate_id").is_none());
+    let delete_json = serde_json::to_value(&delete).unwrap();
+    assert!(delete_json.get("estate_id").is_none());
+}

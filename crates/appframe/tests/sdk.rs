@@ -272,6 +272,58 @@ fn non_nullable_patch_fields_reject_null_in_schema() {
     assert!(rendered.contains("notes: z.exactOptional(z.string().nullable()),"));
 }
 
+#[derive(
+    Debug,
+    Clone,
+    serde::Serialize,
+    serde::Deserialize,
+    sqlx::FromRow,
+    DbModel,
+    DbInsert,
+    DbPatch,
+    DbMerge,
+    DbDelete,
+    appframe::schema::Schema,
+)]
+#[db(table = "guarded_device")]
+struct GuardedDevice {
+    #[db(primary_key, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard, pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[test]
+fn nullable_write_guard_schemas_are_optional_non_null_across_mutations() {
+    for expr in [
+        GuardedDeviceInsert::schema(),
+        GuardedDevicePatch::schema(),
+        GuardedDeviceMerge::schema(),
+        GuardedDeviceDelete::schema(),
+    ] {
+        let z = zod::render(&expr, zod::TimestampTarget::Date);
+        let ts = appframe::sdk::render_ts_type(expr.unwrap_nominal(), zod::TimestampTarget::Date);
+        assert!(z.contains("space_id: z.exactOptional(z.uuid()),"), "{z}");
+        assert!(ts.contains("space_id?: string;"), "{ts}");
+        assert!(!ts.contains("space_id?: string | null;"), "{ts}");
+    }
+
+    let patch_z = zod::render(&GuardedDevicePatch::schema(), zod::TimestampTarget::Date);
+    assert!(
+        patch_z.contains("note: z.exactOptional(z.string().nullable()),"),
+        "{patch_z}"
+    );
+}
+
 #[appframe::api::http_route(text, get, "/ping-http-only", no_ws)]
 fn ping_http_only() -> &'static str {
     "pong"

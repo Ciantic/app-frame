@@ -40,14 +40,14 @@ pub(crate) fn expand(
 
     let mut id_fields: Vec<&Ident> = Vec::new();
     for pk_field in &annotations.primary_key {
-        let _ = column_type(annotations, pk_field)?;
+        let _ = column_info(annotations, pk_field)?;
         id_fields.push(pk_field);
     }
-    let mut separate_write_guards: Vec<&Ident> = Vec::new();
+    let mut separate_write_guards: Vec<(&Ident, &syn::Type, bool)> = Vec::new();
     for wg_field in &annotations.write_guards {
         if !annotations.primary_key.contains(wg_field) {
-            let _ = column_type(annotations, wg_field)?;
-            separate_write_guards.push(wg_field);
+            let (ty, nullable) = column_info(annotations, wg_field)?;
+            separate_write_guards.push((wg_field, ty, nullable));
         }
     }
 
@@ -56,8 +56,12 @@ pub(crate) fn expand(
         .iter()
         .map(|f| quote!(#f: self.#f.clone()))
         .collect();
-    for wg in &separate_write_guards {
-        to_delete_fields.push(quote!(#wg: ::core::option::Option::Some(self.#wg.clone())));
+    for (wg, _, nullable) in &separate_write_guards {
+        if *nullable {
+            to_delete_fields.push(quote!(#wg: self.#wg.clone()));
+        } else {
+            to_delete_fields.push(quote!(#wg: ::core::option::Option::Some(self.#wg.clone())));
+        }
     }
     if let Some(version_field) = &annotations.version {
         to_delete_fields.push(quote!(#version_field: self.#version_field.clone()));
@@ -100,7 +104,7 @@ pub(crate) fn expand(
 
     let wg_col_entries: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|f| {
+        .map(|(f, _, _)| {
             let col = annotations.sql_name(f);
             let lit = syn::LitStr::new(&col, f.span());
             quote!(#lit)
@@ -109,13 +113,13 @@ pub(crate) fn expand(
 
     let wg_presence_exprs: Vec<TokenStream> = separate_write_guards
         .iter()
-        .map(|f| quote!(self.#f.is_some()))
+        .map(|(f, _, _)| quote!(self.#f.is_some()))
         .collect();
 
     let single_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
+        .map(|(idx, (f, _, _))| {
             quote! {
                 #idx => match &self.#f {
                     ::core::option::Option::Some(v) => {
@@ -131,7 +135,7 @@ pub(crate) fn expand(
     let batch_wg_arms: Vec<TokenStream> = separate_write_guards
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
+        .map(|(idx, (f, _, _))| {
             quote! {
                 #idx => {
                     ::appframe::db::postgres::bind_column(
@@ -179,7 +183,7 @@ pub(crate) fn expand(
         let mut schema_fields = Vec::new();
 
         for pk_field in &annotations.primary_key {
-            let ty = column_type(annotations, pk_field)?;
+            let (ty, _) = column_info(annotations, pk_field)?;
             let lit = syn::LitStr::new(&annotations.sql_name(pk_field), pk_field.span());
             field_defs.push(quote!(#[serde(rename=#lit)] pub #pk_field: #ty));
             schema_fields.push(quote! {
@@ -196,13 +200,13 @@ pub(crate) fn expand(
                 ));
             });
         }
-        for wg_field in &separate_write_guards {
-            let ty = column_type(annotations, wg_field)?;
+        for &(wg_field, ty, _) in &separate_write_guards {
+            let inner = non_optional(ty);
             let lit = syn::LitStr::new(&annotations.sql_name(wg_field), wg_field.span());
             field_defs.push(quote! {
                 #[serde(default, skip_serializing_if = "::core::option::Option::is_none")]
                 #[serde(rename = #lit)]
-                pub #wg_field: ::core::option::Option<#ty>
+                pub #wg_field: ::core::option::Option<#inner>
             });
             schema_fields.push(quote! {
                 fields.push(::appframe::schema::SchemaField::new(
@@ -212,14 +216,14 @@ pub(crate) fn expand(
                         use ::appframe::schema::FallbackSchema as _;
                         #[allow(unused_imports)]
                         use ::appframe::schema::HasSchema as _;
-                        (&&::appframe::schema::SchemaProbe::<#ty>::new()).probe_schema()
+                        (&&::appframe::schema::SchemaProbe::<#inner>::new()).probe_schema()
                     },
                     true,
                 ));
             });
         }
         if let Some(v) = &annotations.version {
-            let ty = column_type(annotations, v)?;
+            let (ty, _) = column_info(annotations, v)?;
             let lit = syn::LitStr::new(&annotations.sql_name(v), v.span());
             field_defs.push(quote!(#[serde(rename=#lit)] pub #v: #ty));
             schema_fields.push(quote! {
@@ -416,15 +420,17 @@ pub(crate) fn expand(
     })
 }
 
-fn column_type<'a>(
+fn column_info<'a>(
     annotations: &'a annotations::Annotations,
     field: &Ident,
-) -> syn::Result<&'a syn::Type> {
+) -> syn::Result<(&'a syn::Type, bool)> {
     annotations
         .columns
         .iter()
         .find_map(|column| match column {
-            Column::Scalar { name, ty, .. } if name == field => Some(ty),
+            Column::Scalar {
+                name, ty, nullable, ..
+            } if name == field => Some((ty, *nullable)),
             _ => None,
         })
         .ok_or_else(|| {
@@ -433,6 +439,25 @@ fn column_type<'a>(
                 "a primary key, write_guard, or version column must be a scalar field",
             )
         })
+}
+
+fn non_optional(ty: &syn::Type) -> &syn::Type {
+    let syn::Type::Path(path) = ty else {
+        return ty;
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return ty;
+    };
+    if segment.ident != "Option" {
+        return ty;
+    }
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return ty;
+    };
+    match arguments.args.first() {
+        Some(syn::GenericArgument::Type(inner)) => inner,
+        _ => ty,
+    }
 }
 
 #[cfg(test)]

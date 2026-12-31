@@ -440,3 +440,521 @@ async fn sqlite_merge_inserts_updates_conflicts_and_unversioned_upsert() {
     assert_eq!(unv2[0].action, MergeAction::Updated);
     assert_eq!(unv2[1].action, MergeAction::Inserted);
 }
+
+#[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
+#[db(table = "device_versioned_live")]
+struct DeviceVersionedLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    space_id: Option<Uuid>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    estate_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    name: String,
+
+    #[db(version)]
+    #[db(pgtype = "bigint")]
+    #[db(sqlite_type = "integer")]
+    #[db(pgdefault = "0")]
+    #[db(sqlite_default = "0")]
+    version: i64,
+}
+
+#[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
+#[db(table = "device_resource_live")]
+struct DeviceResourceLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    space_id: Option<Uuid>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    estate_id: Option<Uuid>,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    building_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    name: String,
+}
+
+#[cfg(feature = "sqlite")]
+#[derive(Debug, Clone, DbModel, DbMerge, sqlx::FromRow)]
+#[db(table = "device_trigger_live")]
+#[db(sqlite_trigger(
+    name = "device_trigger_live_upper",
+    timing = after,
+    events(insert, update),
+    body = r#"UPDATE "device_trigger_live" SET "label" = upper(NEW."name") WHERE "id" = NEW."id";"#
+))]
+#[db(pg_trigger(
+    name = "device_trigger_live_upper",
+    timing = before,
+    events(insert, update),
+    body = "NEW.label := upper(NEW.name); RETURN NEW;"
+))]
+struct DeviceTriggerLive {
+    #[db(primary_key)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    id: Uuid,
+
+    #[db(write_guard)]
+    #[db(pgtype = "uuid")]
+    #[db(sqlite_type = "text")]
+    space_id: Option<Uuid>,
+
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    name: String,
+
+    #[db(readonly)]
+    #[db(pgtype = "text")]
+    #[db(sqlite_type = "text")]
+    label: String,
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_nullable_write_guard_merge_versioned_and_unversioned_and_grant_update() {
+    let db = PgDb::from(PgtestServer::start().await.database().await);
+    db.execute_raw(
+        r#"
+        create table "device_versioned_live" (
+            "id" uuid primary key not null,
+            "space_id" uuid,
+            "estate_id" uuid,
+            "name" text not null,
+            "version" bigint not null default 0
+        );
+        create table "device_resource_live" (
+            "id" uuid primary key not null,
+            "space_id" uuid,
+            "estate_id" uuid,
+            "building_id" uuid,
+            "name" text not null,
+            check (num_nonnulls("space_id", "estate_id", "building_id") <= 1)
+        );
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    let e1 = id(102);
+
+    // Versioned batch insert with NULL and non-NULL guard combinations.
+    let inserted = DeviceVersionedLive::merge([
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "space-dev".to_owned(),
+            version: None,
+        },
+        DeviceVersionedLiveMerge {
+            id: id(2),
+            space_id: None,
+            estate_id: Some(e1),
+            name: "estate-dev".to_owned(),
+            version: None,
+        },
+        DeviceVersionedLiveMerge {
+            id: id(3),
+            space_id: None,
+            estate_id: None,
+            name: "unattached-dev".to_owned(),
+            version: None,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(inserted.len(), 3);
+    assert_eq!(inserted[0].action, MergeAction::Inserted);
+    assert_eq!(inserted[0].value.space_id, Some(s1));
+    assert_eq!(inserted[0].value.estate_id, None);
+    assert_eq!(inserted[2].value.space_id, None);
+    assert_eq!(inserted[2].value.estate_id, None);
+
+    // Matching NULL guards update cleanly via IS NOT DISTINCT FROM.
+    let updated = DeviceVersionedLive::merge([
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "space-dev-v1".to_owned(),
+            version: Some(0),
+        },
+        DeviceVersionedLiveMerge {
+            id: id(3),
+            space_id: None,
+            estate_id: None,
+            name: "unattached-dev-v1".to_owned(),
+            version: Some(0),
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(updated[0].action, MergeAction::Updated);
+    assert_eq!(updated[0].value.version, 1);
+    assert_eq!(updated[1].action, MergeAction::Updated);
+    assert_eq!(updated[1].value.version, 1);
+
+    // Guard mismatch returns NotFound (not VersionConflict) for Some->None, None->Some, Some->other.
+    for mismatch in [
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: None,
+            estate_id: None,
+            name: "wrong".to_owned(),
+            version: Some(1),
+        },
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: Some(e1),
+            name: "wrong".to_owned(),
+            version: Some(1),
+        },
+        DeviceVersionedLiveMerge {
+            id: id(3),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "wrong".to_owned(),
+            version: Some(1),
+        },
+    ] {
+        let err = DeviceVersionedLive::merge([mismatch])
+            .execute(&db)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MergeError::NotFound { .. }), "{err}");
+    }
+
+    // Single-row version conflict with NULL guards reports VersionConflict.
+    let single_conflict = DeviceVersionedLive::merge([DeviceVersionedLiveMerge {
+        id: id(3),
+        space_id: None,
+        estate_id: None,
+        name: "stale".to_owned(),
+        version: Some(0),
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(single_conflict, MergeError::VersionConflict { .. }),
+        "{single_conflict}"
+    );
+
+    // Multi-row version conflict with NULL guards exercises JOIN unnest diagnostic branch.
+    let multi_conflict = DeviceVersionedLive::merge([
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "stale-1".to_owned(),
+            version: Some(0),
+        },
+        DeviceVersionedLiveMerge {
+            id: id(3),
+            space_id: None,
+            estate_id: None,
+            name: "stale-3".to_owned(),
+            version: Some(0),
+        },
+    ])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(multi_conflict, MergeError::VersionConflict { .. }),
+        "{multi_conflict}"
+    );
+
+    // Unversioned DeviceResource under column-level GRANT UPDATE (name).
+    let role = format!("wg_limited_{}", Uuid::now_v7().simple());
+    db.execute_raw(&format!(
+        r#"
+        do $$
+        declare
+            s text := current_schema();
+        begin
+            execute format('create role %I nologin', '{role}');
+            execute format('grant usage on schema %I to %I', s, '{role}');
+            execute format('grant select, insert, update ("name") on %I.device_resource_live to %I', s, '{role}');
+        end
+        $$;
+        "#
+    ))
+    .await
+    .unwrap();
+
+    let res = db
+        .transaction(|tx| {
+            let role = role.clone();
+            async move {
+                tx.execute_raw(&format!(r#"set local role "{role}""#))
+                    .await?;
+
+                let first = DeviceResourceLive::merge([
+                    DeviceResourceLiveMerge {
+                        id: id(10),
+                        space_id: Some(s1),
+                        estate_id: None,
+                        building_id: None,
+                        name: "Sensor A".to_owned(),
+                    },
+                    DeviceResourceLiveMerge {
+                        id: id(11),
+                        space_id: None,
+                        estate_id: None,
+                        building_id: None,
+                        name: "Sensor B".to_owned(),
+                    },
+                ])
+                .execute_returning(&tx)
+                .await
+                .unwrap();
+                assert_eq!(first[0].action, MergeAction::Inserted);
+                assert_eq!(first[1].action, MergeAction::Inserted);
+
+                let second = DeviceResourceLive::merge([
+                    DeviceResourceLiveMerge {
+                        id: id(10),
+                        space_id: Some(s1),
+                        estate_id: None,
+                        building_id: None,
+                        name: "Sensor A Renamed".to_owned(),
+                    },
+                    DeviceResourceLiveMerge {
+                        id: id(11),
+                        space_id: None,
+                        estate_id: None,
+                        building_id: None,
+                        name: "Sensor B Renamed".to_owned(),
+                    },
+                ])
+                .execute_returning(&tx)
+                .await
+                .unwrap();
+                assert_eq!(second[0].action, MergeAction::Updated);
+                assert_eq!(second[0].value.name, "Sensor A Renamed");
+                assert_eq!(second[1].action, MergeAction::Updated);
+                assert_eq!(second[1].value.name, "Sensor B Renamed");
+
+                let mismatched = DeviceResourceLive::merge([DeviceResourceLiveMerge {
+                    id: id(10),
+                    space_id: None,
+                    estate_id: Some(e1),
+                    building_id: None,
+                    name: "Attempted Move".to_owned(),
+                }])
+                .execute(&tx)
+                .await
+                .unwrap_err();
+                assert!(
+                    matches!(mismatched, MergeError::NotFound { .. }),
+                    "{mismatched}"
+                );
+
+                Ok::<_, sqlx::Error>(())
+            }
+        })
+        .await;
+    res.unwrap();
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_nullable_write_guard_merge_versioned_unversioned_and_after_trigger() {
+    let db = SqliteDb::connect_memory().await.unwrap();
+    db.execute_raw(
+        r#"
+        create table "device_versioned_live" (
+            "id" text primary key not null,
+            "space_id" text,
+            "estate_id" text,
+            "name" text not null,
+            "version" integer not null default 0
+        );
+        create table "device_resource_live" (
+            "id" text primary key not null,
+            "space_id" text,
+            "estate_id" text,
+            "building_id" text,
+            "name" text not null
+        );
+        create table "device_trigger_live" (
+            "id" text primary key not null,
+            "space_id" text,
+            "name" text not null,
+            "label" text not null default ''
+        );
+        create trigger "device_trigger_live_upper_ins" after insert on "device_trigger_live"
+        begin
+            update "device_trigger_live" set "label" = upper(NEW."name") where "id" = NEW."id";
+        end;
+        create trigger "device_trigger_live_upper_upd" after update on "device_trigger_live"
+        begin
+            update "device_trigger_live" set "label" = upper(NEW."name") where "id" = NEW."id";
+        end;
+        "#,
+    )
+    .await
+    .unwrap();
+
+    let s1 = id(101);
+    let e1 = id(102);
+
+    let inserted = DeviceVersionedLive::merge([
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "space-dev".to_owned(),
+            version: None,
+        },
+        DeviceVersionedLiveMerge {
+            id: id(2),
+            space_id: None,
+            estate_id: None,
+            name: "unattached-dev".to_owned(),
+            version: None,
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(inserted[0].action, MergeAction::Inserted);
+    assert_eq!(inserted[1].action, MergeAction::Inserted);
+
+    let updated = DeviceVersionedLive::merge([
+        DeviceVersionedLiveMerge {
+            id: id(1),
+            space_id: Some(s1),
+            estate_id: None,
+            name: "space-dev-v1".to_owned(),
+            version: Some(0),
+        },
+        DeviceVersionedLiveMerge {
+            id: id(2),
+            space_id: None,
+            estate_id: None,
+            name: "unattached-dev-v1".to_owned(),
+            version: Some(0),
+        },
+    ])
+    .execute_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(updated[0].action, MergeAction::Updated);
+    assert_eq!(updated[0].value.version, 1);
+    assert_eq!(updated[1].action, MergeAction::Updated);
+    assert_eq!(updated[1].value.version, 1);
+
+    // Guard mismatch returns NotFound, not VersionConflict.
+    let mismatch = DeviceVersionedLive::merge([DeviceVersionedLiveMerge {
+        id: id(1),
+        space_id: None,
+        estate_id: Some(e1),
+        name: "wrong".to_owned(),
+        version: Some(1),
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(mismatch, MergeError::NotFound { .. }),
+        "{mismatch}"
+    );
+
+    // Stale version with matching NULL guards returns VersionConflict.
+    let conflict = DeviceVersionedLive::merge([DeviceVersionedLiveMerge {
+        id: id(2),
+        space_id: None,
+        estate_id: None,
+        name: "stale".to_owned(),
+        version: Some(0),
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(conflict, MergeError::VersionConflict { .. }),
+        "{conflict}"
+    );
+
+    // Unversioned upsert inserts, updates on matching NULL guards, and rejects guard mismatch.
+    let res = DeviceResourceLive::merge([DeviceResourceLiveMerge {
+        id: id(10),
+        space_id: Some(s1),
+        estate_id: None,
+        building_id: None,
+        name: "Sensor".to_owned(),
+    }])
+    .execute_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(res.action, MergeAction::Inserted);
+
+    let res = DeviceResourceLive::merge([DeviceResourceLiveMerge {
+        id: id(10),
+        space_id: Some(s1),
+        estate_id: None,
+        building_id: None,
+        name: "Sensor v2".to_owned(),
+    }])
+    .execute_one_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(res.action, MergeAction::Updated);
+    assert_eq!(res.value.name, "Sensor v2");
+
+    let err = DeviceResourceLive::merge([DeviceResourceLiveMerge {
+        id: id(10),
+        space_id: None,
+        estate_id: Some(e1),
+        building_id: None,
+        name: "Move".to_owned(),
+    }])
+    .execute(&db)
+    .await
+    .unwrap_err();
+    assert!(matches!(err, MergeError::NotFound { .. }), "{err}");
+
+    // AFTER trigger refetch succeeds when nullable write guard is NULL.
+    let trig = DeviceTriggerLive::merge([DeviceTriggerLiveMerge {
+        id: id(20),
+        space_id: None,
+        name: "hello".to_owned(),
+    }])
+    .execute_one_returning(&db)
+    .await
+    .unwrap();
+    assert_eq!(trig.action, MergeAction::Inserted);
+    assert_eq!(trig.value.label, "HELLO");
+}
