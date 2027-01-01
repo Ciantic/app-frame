@@ -261,7 +261,7 @@ fn dev_session_checks_global_and_tenant_permissions() {
 }
 
 #[test]
-fn send_invoice_route_requires_invoice_send_tenant_permission() {
+fn send_invoices_route_requires_invoice_send_tenant_permission() {
     let router = build_router(dev_authenticator(TenantId(Uuid::nil())));
     let route = router
         .routes()
@@ -272,22 +272,22 @@ fn send_invoice_route_requires_invoice_send_tenant_permission() {
                 .as_ref()
                 .is_some_and(|http| http.path == "/api/invoices/send")
         })
-        .expect("send_invoice route is mounted");
+        .expect("send_invoices route is mounted");
     assert_eq!(route.metadata.scoped_permissions, vec!["invoice:send"]);
     assert!(route.metadata.transactional);
     assert_eq!(route.metadata.database_slots, ["business"]);
 }
 
 #[tokio::test]
-async fn send_invoice_route_checks_tenant_permission() {
+async fn send_invoices_route_checks_tenant_permission() {
     let (router, state, ids) = setup().await;
     let x_user = header::HeaderName::from_static("x-user");
 
     let invoices: invoice_service::db::schema::InvoiceDb = state.business.for_schema();
-    assert!(invoice_service::routes::send_invoice(invoices, vec![]).is_empty());
+    assert!(invoice_service::operations::invoice::send_invoices(invoices, vec![]).is_empty());
 
     let mut body = [ids.invoice1_id, ids.invoice2_id, ids.invoice1_id].map(|id| {
-        invoice_service::routes::SendInvoice {
+        invoice_service::operations::invoice::SendInvoice {
             id,
             tenant_id: ids.tenant_id,
         }

@@ -19,6 +19,9 @@ Demonstration of invoices in the app frame; not a production billing system.
 
 ## Layout
 
+- [router.rs](./src/router.rs) — registers CRUD routes, the read-only customer
+  invoice summary query and the send operation for the example backend.
+- [operations](./src/operations) — custom invoice operations and their inputs.
 - [schema.rs](./src/db/schema.rs) — exposes `invoice_service::db::schema::SCHEMA`,
   which generates the tables, tenant-scoped foreign keys and triggers on demand.
 - [models](./src/db/models) — the model structs and their id newtypes.
@@ -43,7 +46,7 @@ every writer, including a dbkit patch, sees the same values:
 - Changing a row bumps its invoice's `updated_at` and `version`.
 
 The `customer` and `rows` relation fields are filled by the caller; dbkit does
-not load them. Watch subscriptions, upsert, REST routes and default query
+not load them. Watch subscriptions, upsert and default query
 filters from the source schema have no counterpart in this repository yet; a
 query that hides trashed invoices passes `deleted_at.is_null()` explicitly.
 

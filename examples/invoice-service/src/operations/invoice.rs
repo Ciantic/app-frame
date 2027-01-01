@@ -16,7 +16,7 @@ pub struct SendInvoice {
 
 #[tenant_permission("invoice:send")]
 #[http_route(post, "/api/invoices/send")]
-pub fn send_invoice(#[database] _db: InvoiceDb, invoices: Vec<SendInvoice>) -> Vec<InvoiceSentId> {
+pub fn send_invoices(#[database] _db: InvoiceDb, invoices: Vec<SendInvoice>) -> Vec<InvoiceSentId> {
     let placeholder = InvoiceSentId(uuid::uuid!("01950000-0000-7000-8000-000000000000"));
     vec![placeholder; invoices.len()]
 }
